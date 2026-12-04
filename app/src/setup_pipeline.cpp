@@ -205,7 +205,7 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
 
     // Before the build files go: the list's "exefs:" shaders are read from the exporter's NSOs.
     const QString pipelineList = QFileInfo(HotListFor(paths.hotList, updateName)).dir().filePath(QStringLiteral("pipelines.txt"));
-    if (QFileInfo::exists(pipelineList) && !Cancelled(cancel)) {
+    if (!in.skipPipelinePrecompile && QFileInfo::exists(pipelineList) && !Cancelled(cancel)) {
         report(990, QCoreApplication::translate("Messages", "Preparing the shaders"));
         PreparePipelines(pipelineList, layout, paths, report, cancel);
     }
