@@ -1,0 +1,51 @@
+# Low-spec engineering backlog
+
+Target: Intel N100, 4 E-cores / 4 threads, 3.5 GiB usable RAM, LPDDR5-4800 (effective bus width unknown), Intel ANV; Arch Linux. No JIT, interpreter fallback, missing-block bypass, speed reduction, or publication of game-derived files. Main remains untouched. M1 menu, M2 3-lap 1P race without OOM/crash or swap-induced >200 ms stalls, M3 mean >=30 native FPS, 1% low >=24 FPS, normal simulation speed. Then investigate 60 FPS.
+
+## Status (2026-12-04)
+
+Baseline main 365f2f3e; initial low-spec branch 3946f783. No real N100 run yet. No game dump, keys or firmware in engineering environment. Container has Python/Clang/CMake/Ninja but no Qt6 and GitHub DNS resolution failed; remote source read/write works via GitHub connector. No Qt/engine compilation or CTest result claimed. Existing manual Actions workflows not dispatched. No measured game FPS/RAM delta. Changes are isolated to this branch until tested.
+
+| ID | Status / evidence |
+|---|---|
+| B1 | External Linux build + private transfer recommended; verify exact engine stamp and x86-64-v3 support on target. |
+| B2 | Initial 360p/240p internal presets committed, not compiled or validated. No temporal FG for baseline. |
+| B3/B9 | --nolauncher still creates Qt MainWindow; direct AppRun engine path confirmed. Measure PSS difference. |
+| B4 | Existing KARTRECOMP_NO_DIRECT_MEM=1 at Setup time; compare two separately built module sets. No default change. Linux uses direct memory by default. |
+| B5 | Existing pipeline preparation; list present for 4.0.1. GPU/driver caches must be generated locally, not transferred. |
+| B6 | FRAMERATE.md documents frame-counted simulation; no proven 30 FPS real-time single-player mode. Compare game timer and wall time. Do not skip graphics commands blindly. |
+| B7 | Original 3 commits: linker concurrency, streaming hashes, presets and regression test. Qt build/CTest pending. |
+| B8 | Renderer audit: NATIVE_GPU.md identifies a historical 256 MB upload ring, dedicated staging for large textures, and two frames in flight. Confirm actual code and measure before changes; do not assume upstream emulator caches. |
+| B10 | TargetArch override exists; verify N100 x86-64-v3, no -march=native for transferred modules. |
+| B11 | Cold -O1 option exists; historical 1.3 GB -> 0.7 GB modules, ~70 MB RSS saved, longer build. A/B pending. |
+| B12 | Existing PGO; tools/recomp/hot_from_profile.py supports adding sampled blocks to list, not dropping unobserved blocks. Docs/PGO.md reports historical CPU gains; no N100 gain established. |
+| B13 | Disk-backed TMPDIR if /tmp is tmpfs; measure, not assumed. |
+| B14 | Both build and setup reject MemAvailable <3 GiB; no bypass added. External build first. |
+| B15 | 2978bfe1 / 55a87508: UnitSplit uses ranges into one line table, bounded output buffer, atomic writes, validation of malformed declarations/parts. Expected lower transient allocations; no Qt benchmark or test execution yet. Byte-exact and error regression tests added. |
+| B16 | 21cd166f / 67eba0bf: tools/low-spec-metrics.py, tests/test_low_spec_metrics.py. Local Python 3.13.5: 5 unittest cases passed, py_compile passed, live process sampling and CSV smoke passed. Synthetic/host tests only. |
+| B17 | efbd8257: kartrecomp-setup verify reuses VerifyBuild on compatible stamped installation without rebuilding; C++ compilation and N100 boot pending. |
+
+## Measurement protocol
+
+Use identical engine stamp, game update, input recording, settings, no mods/FG, same course and race interval; at least three runs per configuration, alternate A/B; report individual runs, median and spread. Do not call the 1% tail of per-second FPS log samples a per-frame 1% low (legacy replay-benchmark.py does this). Use actual native-frame durations. Do not count interpolated frames. Record the game clock vs wall clock, and compare native frames only. Separate cold-cache and warm-cache runs, separate Vulkan validation pass.
+
+On Linux with game running (choose the actual engine PID, do not kill by process name):
+```sh
+pgrep -a -x mk8d-engine
+python3 tools/low-spec-metrics.py memory PID local/n100-memory.csv --seconds 180 --interval 1
+python3 tools/low-spec-metrics.py frames local/native-frametimes-ms.txt
+python3 tests/test_low_spec_metrics.py
+```
+Replace PID with actual numeric PID. The frame file must contain one measured native frame duration in milliseconds per line; no source of such a file has yet been certified for this release. Memory CSV contains process-tree PSS, SwapPss, MemAvailable and system page-in/out counters. PSS is proportional, not total GPU memory; do not sum it blindly with DRM/Vulkan allocations. Missing samples are reported. Sampling may miss transient peaks and perturb timing; use separate measured passes. System swap counters include other processes, so cannot attribute a hitch solely to the game. Save logs locally, not in Git.
+
+## Next steps / blockers
+
+1. Validate launcher CMake/CTest on Linux or manual CI with Qt6; compare split output against real generated units locally (never publish them).
+2. Obtain matching Linux AppImage, build externally with user's own files, transfer modules privately. Re-run the formal verifier using the fork's compiled setup executable: `kartrecomp-setup verify` (or AppRun setup verify once packaged), then actual graphical boot. Do not modify module stamp manually.
+3. N100: measure clean RAM, disk, swap, Vulkan heap, CPU/iGPU clocks, thermal/PL1, cold/warm race, coverage and timer. M1-M3 all pending.
+4. Measure direct memory off/on, 720p 100/50/33%, low effects, direct engine vs launcher, then single vs two frames in flight only if indicated. Document before/after.
+5. Reconstruct patched source tree using packaging/windows/fetch-fork.sh on a networked development machine (script removes destination first; use fresh path). Inspect NVN renderer actual allocation sizes/types and lifetimes, shader worker concurrency and frame pacing. No speculative renderer change merged without evidence.
+6. Investigate native 30 FPS output at normal 60 Hz simulation only if baseline requires it. Preserve all resource/state updates and simulation timing.
+7. PGO and locality experiments only against measured CPU bottleneck. Keep a known-good baseline.
+
+Discarded or deferred: duplicate zero-page release, generic cache rewrites, new upscaler, unverified driver tweaks, lowering simulation speed, reducing hot list without evidence, disabling memory safety gate. Historical negative results: shared dispatch cache +7% core-0 samples, hot inline loads no meaningful gain (NATIVE_PERF.md); do not repeat without new evidence.
