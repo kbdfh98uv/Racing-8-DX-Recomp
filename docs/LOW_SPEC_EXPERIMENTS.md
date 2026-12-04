@@ -24,7 +24,7 @@ KARTRECOMP_NO_DIRECT_MEM=0 /usr/bin/time -v bash tools/low-spec-use-release.sh "
 KARTRECOMP_NO_DIRECT_MEM=1 /usr/bin/time -v bash tools/low-spec-use-release.sh "$APPDIR" build "$HOME/kr-B" setup "${ARGS[@]}"
 ~~~
 
-Linux direct memory is enabled by default when fast code is enabled. The original 3 GiB free-RAM gate remains. Inspect each local data/kartrecomp/module/build-variant.json (requested options, not proof that extra flags do not override them) and module.json before private transfer. Do not overwrite either engine stamp. Verify and play both using the same original engine and corresponding XDG profile on the N100. Preserve saves/inputs privately. Keep Vulkan caches local and use identical warm/cold conditions.
+Linux direct memory is enabled by default when fast code is enabled. Upstream v0.2.5b lowers the available-RAM gate to 2 GiB, allowing one compile worker at this threshold. Actual peak RAM and completion on the N100 remain unmeasured. Inspect each local data/kartrecomp/module/build-variant.json (requested options, not proof that extra flags do not override them) and module.json before private transfer. Do not overwrite either engine stamp. Verify and play both using the same original engine and corresponding XDG profile on the N100. Preserve saves/inputs privately. Keep Vulkan caches local and use identical warm/cold conditions.
 
 ## Next experiments — one change at a time
 
