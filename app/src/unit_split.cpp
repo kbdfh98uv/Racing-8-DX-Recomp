@@ -5,6 +5,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <algorithm>
 
 namespace UnitSplit {
 
@@ -24,6 +26,10 @@ bool Fail(QString* error, const QString& message) {
 } // namespace
 
 QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QByteArray>& hot, int parts, QString* error) {
+    if (parts <= 0) {
+        Fail(error, QStringLiteral("invalid number of cold pieces"));
+        return {};
+    }
     QFile in(unitPath);
     if (!in.open(QIODevice::ReadOnly)) {
         Fail(error, QStringLiteral("cannot read %1").arg(unitPath));
@@ -40,7 +46,8 @@ QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QB
         Fail(error, QStringLiteral("%1 is not a generated unit (no block functions or no block table)").arg(unitPath));
         return {};
     }
-    const QList<QByteArray> head = lines.mid(0, first), body = lines.mid(first, table - first), tail = lines.mid(table);
+    // Keep one line table. Function ranges reference it instead of allocating a second list per block.
+    const QList<QByteArray> head = lines.mid(0, first);
     static const QRegularExpression seen_re(QStringLiteral("^static uint32_t recomp_gg_seen\\[(\\d+)\\];$"));
     qsizetype seen_line = -1;
     int seen_matches = 0;
@@ -62,15 +69,23 @@ QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QB
     ident.replace(QRegularExpression(QStringLiteral("\\W")), QStringLiteral("_"));
     const QString glob_name = QStringLiteral("recomp_gg_seen_") + ident;
 
-    struct Func { QByteArray name; QList<QByteArray> lines; };
+    struct Func { QByteArray name; qsizetype begin, end, bytes; };
     QList<Func> funcs;
     static const QRegularExpression name_re(QStringLiteral("^void (blk_\\w+)\\("));
-    for (qsizetype i = 0; i < body.size();) {
-        if (!body[i].startsWith("void blk_")) { ++i; continue; }
+    for (qsizetype i = first; i < table;) {
+        if (!lines[i].startsWith("void blk_")) { ++i; continue; }
         qsizetype j = i + 1;
-        while (j < body.size() && !body[j].startsWith("void blk_")) ++j;
-        const auto m = name_re.match(QString::fromLatin1(body[i]));
-        funcs.append({m.captured(1).toLatin1(), body.mid(i, j - i)});
+        qsizetype bytes = lines[i].size() + 1;
+        while (j < table && !lines[j].startsWith("void blk_")) {
+            bytes += lines[j].size() + 1;
+            ++j;
+        }
+        const auto m = name_re.match(QString::fromLatin1(lines[i]));
+        if (!m.hasMatch()) {
+            Fail(error, QStringLiteral("invalid block declaration in %1").arg(unitPath));
+            return {};
+        }
+        funcs.append({m.captured(1).toLatin1(), i, j, bytes});
         i = j;
     }
     QList<const Func*> cold, hot_funcs;
@@ -90,8 +105,7 @@ QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QB
         QList<QList<const Func*>> chunks{{}};
         qsizetype bytes = 0;
         for (const Func* f : hot_funcs) {
-            qsizetype size = 0;
-            for (const QByteArray& l : f->lines) size += l.size() + 1;
+            const qsizetype size = f->bytes;
             // A two-function block (blk_X_f + blk_X) is never cut apart.
             if (bytes + size > kHotPieceBytes && !chunks.last().isEmpty() && !chunks.last().last()->name.endsWith("_f")) {
                 chunks.append(QList<const Func*>{});
@@ -117,21 +131,43 @@ QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QB
                 if (m.hasMatch()) l = QStringLiteral("extern %1 %2;").arg(m.captured(1), m.captured(2)).toLatin1();
             }
         }
-        QList<QByteArray> text = h;
-        for (const Func* f : groups[k].funcs) text += f->lines;
-        if (k == groups.size() - 1) {
-            for (const Func& f : funcs) text.append("void " + f.name + (f.name.endsWith("_f") ? "(GuestContext*,unsigned);" : "(GuestContext*);"));
-            text += tail;
-        }
-        QFile out(QDir(outDir).filePath(groups[k].name));
-        if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QSaveFile out(QDir(outDir).filePath(groups[k].name));
+        if (!out.open(QIODevice::WriteOnly)) {
             Fail(error, QStringLiteral("cannot write %1").arg(out.fileName()));
             return {};
         }
-        out.write(text.isEmpty() ? QByteArray() : text.first());
-        for (qsizetype i = 1; i < text.size(); ++i) {
-            out.write("\n", 1);
-            out.write(text[i]);
+        // Emit the same newline-separated bytes, with bounded buffering and no assembled piece list.
+        QByteArray buffer;
+        constexpr qsizetype kBufferBytes = 64 * 1024;
+        buffer.reserve(kBufferBytes);
+        bool firstLine = true, ok = true;
+        const auto flush = [&] {
+            if (ok && !buffer.isEmpty()) ok = out.write(buffer) == buffer.size();
+            buffer.clear();
+        };
+        const auto emitLine = [&](const QByteArray& line) {
+            if (!ok) return;
+            if (!firstLine) buffer.append('\n');
+            firstLine = false;
+            if (line.size() >= kBufferBytes) {
+                flush();
+                if (ok) ok = out.write(line) == line.size();
+            } else {
+                buffer.append(line);
+                if (buffer.size() >= kBufferBytes) flush();
+            }
+        };
+        for (const QByteArray& line : h) emitLine(line);
+        for (const Func* f : groups[k].funcs)
+            for (qsizetype i = f->begin; i < f->end; ++i) emitLine(lines[i]);
+        if (k == groups.size() - 1) {
+            for (const Func& f : funcs) emitLine("void " + f.name + (f.name.endsWith("_f") ? "(GuestContext*,unsigned);" : "(GuestContext*);"));
+            for (qsizetype i = table; i < lines.size(); ++i) emitLine(lines[i]);
+        }
+        flush();
+        if (!ok || !out.commit()) {
+            Fail(error, QStringLiteral("cannot write %1").arg(out.fileName()));
+            return {};
         }
         pieces.append({groups[k].name, groups[k].hot});
     }
