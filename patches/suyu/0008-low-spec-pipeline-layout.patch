@@ -14,7 +14,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +    /// `out` keeps its capacity across draws, including the pipeline prebuild walk.
      static void ComputeVertexLayoutInto(const ProgramEntry::Stage& vs, const DrawState& st, VertexLayout& out) {
          out.attrs.clear();
-@@ -3527,8 +3521,9 @@
+@@ -3527,14 +3521,16 @@
              const ProgramEntry* prog;
              DrawState st;
 -            VkPrimitiveTopology topology;
@@ -27,8 +27,6 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        };
 +        std::vector<Job> jobs;
          // Jobs retain discovery order; this set only suppresses duplicate keys.
-         std::unordered_set<std::string> queued;
-@@ -3534,7 +3529,8 @@
          std::unordered_set<std::string> queued;
          // Reuse lookup storage across draws; only new jobs own copies.
 -        std::vector<u64> program_key;
