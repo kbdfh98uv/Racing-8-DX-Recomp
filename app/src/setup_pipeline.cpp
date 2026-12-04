@@ -26,8 +26,9 @@ QString FileText(const QString& path) {
 }
 QString FileHash(const QString& path) {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return {};
-    return QString::fromLatin1(QCryptographicHash::hash(f.readAll(), QCryptographicHash::Sha256).toHex().left(16));
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!f.open(QIODevice::ReadOnly) || !hash.addData(&f)) return {};
+    return QString::fromLatin1(hash.result().toHex().left(16));
 }
 // Shader preparation (docs/PRECOMPILE.md): the engine creates the pipelines of a recorded list into the game's pipeline cache, so
 // they are not compiled in a race the first time they are drawn. It runs as the game does (same settings, same cache folder), with the
@@ -108,6 +109,12 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     if (!BuildRunner::HasDiskSpace(layout.cacheRoot, limits.cacheBytes))
         return {false, QCoreApplication::translate("Messages", "Not enough free disk space in %1: the build needs about 6 GB there.").arg(layout.cacheRoot)};
     const qint64 copied = limits.dataBytes > 0 ? BytesCopiedAcrossDisks(in, layout) : 0;
+    // Cache and final modules coexist until after test boot. Two separate checks on the same filesystem
+    // can both pass although their combined space is unavailable (especially small eMMC installations).
+    const bool sameDisk = DiskOf(layout.cacheRoot) == DiskOf(layout.dataRoot);
+    if (sameDisk && !BuildRunner::HasDiskSpace(layout.dataRoot, limits.cacheBytes + limits.dataBytes + copied)) {
+        return {false, QCoreApplication::translate("Messages", "Not enough combined free disk space in %1 for build files and the installed game.").arg(layout.dataRoot)};
+    }
     if (!BuildRunner::HasDiskSpace(layout.dataRoot, limits.dataBytes + copied)) {
         const double gb = static_cast<double>(limits.dataBytes + copied) / 1e9;
         return {false, copied > 0 ? QCoreApplication::translate("Messages", "Not enough free disk space in %1: the game needs about %2 GB there (your game files are on another disk and are copied over).").arg(layout.dataRoot).arg(gb, 0, 'f', 0)
