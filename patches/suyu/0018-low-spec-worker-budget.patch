@@ -1,0 +1,131 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -648,13 +648,14 @@
+             std::scoped_lock lock{m};
+             base = dst_base;
+             next.store(0, std::memory_order_relaxed);
+-            pending = split.size();
+-            ++generation;
++            pending = split.size();
++            participants = workers.size() + 1;
++            ++generation;
+         }
+         cv.notify_all();
+         Drain();
+         std::unique_lock lock{m};
+-        done_cv.wait(lock, [this] { return pending == 0; });
++        done_cv.wait(lock, [this] { return pending == 0 && participants == 0; });
+     }
+ 
+     /// Ranges that could not be read since the last call (zero_fill pools).
+@@ -676,11 +677,12 @@
+             Copy(split[i], base);
+             ++finished;
+         }
+-        if (finished) {
+-            std::scoped_lock lock{m};
+-            pending -= finished;
+-            if (pending == 0) done_cv.notify_all();
+-        }
++        // Every helper, even if it took no jobs, must exit this generation
++        // before Run modifies split, base or next for the next submission.
++        std::scoped_lock lock{m};
++        pending -= finished;
++        --participants;
++        if (pending == 0 && participants == 0) done_cv.notify_all();
+     }
+     void Work() {
+         KrPlatform::SetCurrentThreadName("NativeSnapCopy");
+@@ -702,8 +704,9 @@
+     std::vector<Job> split;
+     u8* base = nullptr;
+     std::atomic<size_t> next{0};
+-    size_t pending = 0;
+-    u64 generation = 0;
++    size_t pending = 0;
++    size_t participants = 0;
++    u64 generation = 0;
+     bool stop = false;
+     std::mutex m;
+     std::condition_variable cv, done_cv;
+@@ -1204,17 +1207,12 @@
+             std::printf("PROGRESS %d %s %zu/%zu\n", lo + (hi - lo) * step / 50, what, done, total);
+             std::fflush(stdout);
+         };
+-        const u32 worker_count = std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16);
+-        const auto run_workers = [worker_count](size_t count, const auto& job) {
+-            std::atomic<size_t> next{0};
+-            std::vector<std::thread> workers;
+-            for (u32 w = 0; w < std::min<size_t>(worker_count, count); ++w) {
+-                workers.emplace_back([&] {
+-                    for (size_t i; (i = next.fetch_add(1)) < count;) job(i);
+-                });
+-            }
+-            for (auto& t : workers) t.join();
+-        };
++        const u32 worker_count = BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_PRECOMPILE_WORKERS"),
++            std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16), 16);
++        const auto run_workers = [worker_count](size_t count, const auto& job) {
++            LowSpec::RunJobs(count, worker_count, job);
++        };
+ 
+         // The list (format at RecordPipeline; build-list.py adds each stage's game file and the offset of its 0x30-byte prefix).
+         struct StageRef {
+@@ -2181,8 +2179,10 @@
+         void* mapped = nullptr;
+         if (vk.vkMapMemory(device, ring_memory, 0, ring_size, 0, &mapped) != VK_SUCCESS || !mapped)
+             return Fail("upload ring map");
+-        ring_ptr = static_cast<u8*>(mapped);
+-        return true;
++        ring_ptr = static_cast<u8*>(mapped);
++        // Published by the first queued job under the upload pool mutex.
++        upload_stream.SetBase(ring_ptr);
++        return true;
+     }
+ 
+     bool CreateDescriptorPool() {
+@@ -3132,8 +3132,7 @@
+         }
+         static const bool defer_on = [] { const char* v = std::getenv("KARTRECOMP_DEFER_UPLOADS"); return !(v && *v == '0'); }();
+         if (defer && defer_on) {
+-            upload_stream.SetBase(ring_ptr);
+-            upload_stream.Push({gpu, *offset, size});
++            upload_stream.Push({gpu, *offset, size});
+         } else if (!Core::NvnHost::ReadGpuMemory(gpu, ring_ptr + *offset, size)) {
+             std::memset(ring_ptr + *offset, 0, size);
+             ++unmapped_reads;
+@@ -3651,7 +3650,9 @@
+         if (jobs.size() < 2 || no_parallel) {
+             return; // one program: building it inline costs the same
+         }
+-        const u32 workers = std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8);
++        const u32 workers = BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
++            std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
+         std::vector<ProgramEntry> results(jobs.size());
+         LowSpec::RunJobs(jobs.size(), workers, [&](size_t i) {
+             results[i] = BuildProgram(jobs[i].first, jobs[i].second);
+@@ -3740,7 +3741,9 @@
+             return;
+         }
+         std::vector<VkPipeline> results(jobs.size());
+-        const u32 count = std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8);
++        const u32 count = BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
++            std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
+         LowSpec::RunJobs(jobs.size(), count, [&](size_t i) {
+             const Job& j = jobs[i];
+             results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);
+@@ -3787,7 +3790,9 @@
+         }();
+         const auto start = std::chrono::steady_clock::now();
+         const auto elapsed_ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+-        const u32 count = std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16);
++        const u32 count = BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_TEXTURE_WORKERS"),
++            std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16), 16);
+         // Limit simultaneously retained decoded payloads on memory-constrained
+         // systems, without changing the decode/create order or original default.
+         static const u32 batch_limit = BoundedMemorySetting(

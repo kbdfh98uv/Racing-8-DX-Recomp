@@ -49,7 +49,62 @@ def main():
         apply('dynamic-state.patch', (patches / '0015-low-spec-dynamic-state.patch').read_text())
         apply('linear-transfer.patch', (patches / '0016-low-spec-linear-transfer.patch').read_text())
         apply('memory-bounds.patch', (patches / '0017-low-spec-memory-bounds.patch').read_text())
+        apply('worker-budget.patch', (patches / '0018-low-spec-worker-budget.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert source.count('upload_stream.SetBase(ring_ptr);') == 1
+        assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
+        assert source.count('KARTRECOMP_NATIVE_TEXTURE_WORKERS') == 1
+        assert source.count('KARTRECOMP_NATIVE_PRECOMPILE_WORKERS') == 1
+        begin = source.index('class SnapshotCopyPool {')
+        end = source.index('\nclass SnapshotBuffer', begin)
+        snap = root / 'snapshot_test.cpp'
+        snap.write_text(r'''
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include <cassert>
+using u8=std::uint8_t; using u32=std::uint32_t; using u64=std::uint64_t;
+namespace KrPlatform { void SetCurrentThreadName(const char*) {} }
+namespace Core::NvnHost {
+bool ReadGpuMemory(u64 gpu, u8* dst, u64 bytes) {
+    for (u64 i=0; i<bytes; ++i) dst[i]=static_cast<u8>((gpu+i)*31u);
+    return true;
+}
+void ReadGpuMemoryInSubmit(u64 gpu,u8* dst,u64 bytes) {
+    ReadGpuMemory(gpu,dst,bytes);
+}
+}
+''' + source[begin:end] + r'''
+int main() {
+    for (bool zero_fill : {false,true}) {
+        SnapshotCopyPool p(zero_fill);
+        for (unsigned n=0;n<150;++n) {
+            size_t size=(n%3==0?4096:65536)+(n%13);
+            unsigned count=4+n%5;
+            std::vector<SnapshotCopyPool::Job> jobs;
+            std::vector<u8> out(size*count,0x5a);
+            for (unsigned j=0;j<count;++j)
+                jobs.push_back({u64(n)*100003+j*101,size*j,size});
+            p.Run(jobs,out.data());
+            for (const auto& j:jobs)
+                for (u64 i=0;i<j.bytes;++i)
+                    assert(out[j.at+i]==static_cast<u8>((j.gpu+i)*31u));
+            assert(p.TakeFailures()==0);
+        }
+    }
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', str(snap), '-o', str(root / 'snapshot_test')], check=True)
+        for workers in ('0','1','2','3'):
+            env_snap = dict(os.environ, KARTRECOMP_SNAP_THREADS=workers)
+            subprocess.run([str(root / 'snapshot_test')], env=env_snap, check=True, timeout=60)
         assert source.count('predecoded_bytes -= ') == 2
         assert source.count('predecoded_bytes += ') == 1
         assert 'predecoded_bytes -= entry.tex.output.capacity();' in source
@@ -577,7 +632,7 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(key_test), '-o', str(root / 'key_test')], check=True)
         subprocess.run([str(root / 'key_test')], check=True)
-        assert source.count('LowSpec::RunJobs(') == 3
+        assert source.count('LowSpec::RunJobs(') == 4
         assert 'std::unordered_set<u32> seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
         assert 'std::unordered_set<std::string> queued;' in source
