@@ -43,7 +43,59 @@ def main():
         apply('pipeline-state.patch', (patches / '0009-low-spec-pipeline-state.patch').read_text())
         apply('shader-storage.patch', (patches / '0010-low-spec-shader-storage.patch').read_text())
         apply('index-scratch.patch', (patches / '0011-low-spec-index-scratch.patch').read_text())
+        apply('index-sse2.patch', (patches / '0012-low-spec-index-sse2.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert 'highest = HighestIndex16(index_scratch.data(), count);' in source
+        begin = source.index('static u32 HighestIndex16(')
+        end = source.index('\n}', begin) + len('\n}')
+        scan = source[begin:end]
+        headers = r'''
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+#include <random>
+#include <cassert>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <emmintrin.h>
+#endif
+using u8 = std::uint8_t;
+using u16 = std::uint16_t;
+using u32 = std::uint32_t;
+'''
+        cases = r'''
+int main() {
+    std::mt19937 rng(31337);
+    std::vector<u16> v(257);
+    for (size_t n = 0; n < 257; ++n) {
+        for (int mode = 0; mode < 5; ++mode) {
+            for (size_t j = 0; j < n; ++j) {
+                v[j] = mode == 0 ? static_cast<u16>(-1) : mode == 1 ? 0 :
+                       mode == 2 ? static_cast<u16>(rng()) :
+                       mode == 3 ? static_cast<u16>((j % 3) ? -1 : rng()) : static_cast<u16>(j);
+            }
+            u32 expected = 0;
+            for (size_t j = 0; j < n; ++j)
+                if (v[j] != 0xFFFF) expected = std::max<u32>(expected, v[j]);
+            std::vector<u8> b(n * sizeof(u16) + 1);
+            std::memcpy(b.data() + 1, v.data(), n * sizeof(u16));
+            assert(HighestIndex16(b.data() + 1, n) == expected);
+        }
+    }
+    // Boundary across the signed 16-bit range and restart sentinel.
+    const u16 edge[] = {0, 32767, 32768, 65534, 65535};
+    std::vector<u16> repeated;
+    for (int i = 0; i < 19; ++i) repeated.insert(repeated.end(), edge, edge + 5);
+    assert(HighestIndex16(reinterpret_cast<const u8*>(repeated.data()), repeated.size()) == 65534);
+}
+'''
+        for variant, body in [('native', scan), ('scalar', scan.replace(
+                '#if defined(__x86_64__) || defined(_M_X64)', '#if 0'))]:
+            scan_test = root / ('scan_' + variant + '.cpp')
+            scan_test.write_text(headers + body + cases)
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                            '-Werror', str(scan_test), '-o', str(root / ('scan_' + variant))], check=True)
+            subprocess.run([str(root / ('scan_' + variant))], check=True)
         assert source.count('ring_head = flight * (ring_size / kFlights);') == 1
         assert 'ring_head = flight * (ring_size / kFlights);\n        zero_vertex_offset.reset();' in source
         assert source.count('ZeroVertexOffset()') == 2

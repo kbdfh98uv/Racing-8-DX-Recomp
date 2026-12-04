@@ -1,0 +1,68 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -24,8 +24,11 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
+-#include <bit>
+-#if defined(__x86_64__) && !defined(_MSC_VER)
++#include <bit>
++#if defined(__x86_64__) || defined(_M_X64)
++#include <emmintrin.h>
++#endif
++#if defined(__x86_64__) && !defined(_MSC_VER)
+ #include <x86intrin.h>
+ #endif
+ #include <chrono>
+@@ -933,8 +936,36 @@
+     u64 content_hash = 0;
+ };
+ 
+-struct DescriptorRef {
+-    VkDescriptorType type;
++// Preserve the old 16-bit scan's restart exclusion, including all-restart input.
++static u32 HighestIndex16(const u8* bytes, size_t count) {
++    size_t i = 0;
++    u32 highest = 0;
++#if defined(__x86_64__) || defined(_M_X64)
++    // SSE2 is baseline on x86-64 (including the N100). No AVX requirement.
++    if (count >= 32) {
++        __m128i best = _mm_setzero_si128();
++        const __m128i ones = _mm_set1_epi32(-1);
++        for (; count - i >= 8; i += 8) {
++            __m128i v;
++            std::memcpy(&v, bytes + i * sizeof(u16), sizeof(v));
++            v = _mm_andnot_si128(_mm_cmpeq_epi16(v, ones), v);
++            best = _mm_add_epi16(best, _mm_subs_epu16(v, best));
++        }
++        u16 maxima[8];
++        std::memcpy(maxima, &best, sizeof(best));
++        for (u16 v : maxima) highest = std::max<u32>(highest, v);
++    }
++#endif
++    for (; i < count; ++i) {
++        u16 v;
++        std::memcpy(&v, bytes + i * sizeof(u16), sizeof(v));
++        if (v != 0xFFFF) highest = std::max<u32>(highest, v);
++    }
++    return highest;
++}
++
++struct DescriptorRef {
++    VkDescriptorType type;
+     u32 binding;
+     u32 count;
+     int stage_index; ///< index into ProgramEntry::stages
+@@ -4695,10 +4726,7 @@
+                     return false;
+                 }
+                 if (isize == 2) {
+-                    const auto* src = reinterpret_cast<const u16*>(index_scratch.data());
+-                    for (u32 i = 0; i < count; ++i) {
+-                        if (src[i] != 0xFFFF) highest = std::max<u32>(highest, src[i]);
+-                    }
++                    highest = HighestIndex16(index_scratch.data(), count);
+                 } else {
+                     const auto* src = reinterpret_cast<const u32*>(index_scratch.data());
+                     for (u32 i = 0; i < count; ++i) {
