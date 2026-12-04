@@ -1,0 +1,103 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -964,7 +964,44 @@
+     return highest;
+ }
+ 
+-struct DescriptorRef {
++// Dynamic state is valid only after an ordinary pipeline bind and its first
++// corresponding state command. Compare explicit fields, preserving float bits.
++struct DrawDynamicState {
++    u32 valid = 0;
++    std::array<u32, 6> viewport{};
++    std::array<u32, 4> scissor{};
++    std::array<u32, 3> bias{};
++    std::array<u32, 4> blend{};
++
++    template <size_t N>
++    bool Changed(u32 bit, std::array<u32, N>& saved, const std::array<u32, N>& next) {
++        static const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
++        if (!force && (valid & bit) && saved == next) return false;
++        saved = next;
++        valid |= bit;
++        return true;
++    }
++
++    bool Viewport(const VkViewport& v) {
++        return Changed(1, viewport, {std::bit_cast<u32>(v.x), std::bit_cast<u32>(v.y),
++                       std::bit_cast<u32>(v.width), std::bit_cast<u32>(v.height),
++                       std::bit_cast<u32>(v.minDepth), std::bit_cast<u32>(v.maxDepth)});
++    }
++    bool Scissor(const VkRect2D& s) {
++        return Changed(2, scissor, {static_cast<u32>(s.offset.x), static_cast<u32>(s.offset.y),
++                       s.extent.width, s.extent.height});
++    }
++    bool Bias(const float* v) {
++        return Changed(4, bias, {std::bit_cast<u32>(v[0]), std::bit_cast<u32>(v[1]),
++                       std::bit_cast<u32>(v[2])});
++    }
++    bool Blend(const float* v) {
++        return Changed(8, blend, {std::bit_cast<u32>(v[0]), std::bit_cast<u32>(v[1]),
++                       std::bit_cast<u32>(v[2]), std::bit_cast<u32>(v[3])});
++    }
++};
++
++struct DescriptorRef {
+     VkDescriptorType type;
+     u32 binding;
+     u32 count;
+@@ -4605,8 +4642,9 @@
+ 
+     void BindDrawPipeline(VkPipeline pipeline) {
+         static const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
+-        if (force || last_draw_pipeline != pipeline) {
+-            InvalidateDrawDescriptorSet();
++        if (force || last_draw_pipeline != pipeline) {
++            draw_dynamic.valid = 0;
++            InvalidateDrawDescriptorSet();
+             vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+             last_draw_pipeline = pipeline;
+         }
+@@ -5209,14 +5247,14 @@
+                          static_cast<int>(st.colors[0]->info.format), st.depth ? static_cast<int>(st.depth->info.format) : 0, pass_draws);
+             }
+         }
+-        vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+-        const auto sc_scale = [&](s32 v) { return static_cast<s32>(ScaleDim(static_cast<u32>(std::max(0, v)), pass_scale)); };
++        if (draw_dynamic.Viewport(vp)) vk.vkCmdSetViewport(cmd, 0, 1, &vp);
++        const auto sc_scale = [&](s32 v) { return static_cast<s32>(ScaleDim(static_cast<u32>(std::max(0, v)), pass_scale)); };
+         const auto sc_x = [&](s32 v, float add) { return static_cast<s32>(std::lround(static_cast<double>(std::max(0, v)) * vx + add)); };
+         VkRect2D sc{{std::max(0, sc_x(st.scissor[0], pillar_x)), std::max(0, sc_scale(st.scissor[1]))},
+                     {static_cast<u32>(std::max(1, sc_x(st.scissor[2], 0.0f))),
+                      static_cast<u32>(std::max(1, sc_scale(st.scissor[3])))}};
+-        vk.vkCmdSetScissor(cmd, 0, 1, &sc);
+-        // Same conversion as suyu (NVN units are already the hardware's halved value).
++        if (draw_dynamic.Scissor(sc)) vk.vkCmdSetScissor(cmd, 0, 1, &sc);
++        // Same conversion as suyu (NVN units are already the hardware's halved value).
+         float draw_bias[3];
+         {
+             // Depth-only passes are the shadow maps. The game's offset (1 / 100) was tuned for its own depth format and
+@@ -5230,9 +5268,9 @@
+             draw_bias[0] = st.bias_units * m;
+             draw_bias[1] = st.bias_clamp;
+             draw_bias[2] = st.bias_factor * m;
+-            vk.vkCmdSetDepthBias(cmd, draw_bias[0], draw_bias[1], draw_bias[2]);
+-        }
+-        vk.vkCmdSetBlendConstants(cmd, st.blend_color);
++            if (draw_dynamic.Bias(draw_bias)) vk.vkCmdSetDepthBias(cmd, draw_bias[0], draw_bias[1], draw_bias[2]);
++        }
++        if (draw_dynamic.Blend(st.blend_color)) vk.vkCmdSetBlendConstants(cmd, st.blend_color);
+         static const bool draw_check = std::getenv("KARTRECOMP_DRAW_CHECK") != nullptr;
+         if (draw_check) CheckDraw(st, *prog, layout, writes, vp, sc, static_cast<u32>(vb_buffers.size()));
+         if (KartRe::Enabled() && !st.colors.empty() && st.colors[0] && chain_logs < 60) {
+@@ -10413,7 +10451,8 @@
+     VkCommandBuffer cmd = VK_NULL_HANDLE;
+     VkPipeline last_draw_pipeline = VK_NULL_HANDLE; ///< recording-local ordinary draw binding
+     VkPipelineLayout last_draw_descriptor_layout = VK_NULL_HANDLE;
+-    VkDescriptorSet last_draw_descriptor_set = VK_NULL_HANDLE;
++    VkDescriptorSet last_draw_descriptor_set = VK_NULL_HANDLE;
++    DrawDynamicState draw_dynamic;
+     VkFence fence = VK_NULL_HANDLE;
+     VkSemaphore acquired = VK_NULL_HANDLE, rendered = VK_NULL_HANDLE;
+     VkSwapchainKHR swapchain = VK_NULL_HANDLE;

@@ -46,7 +46,60 @@ def main():
         apply('index-sse2.patch', (patches / '0012-low-spec-index-sse2.patch').read_text())
         apply('pipeline-bind.patch', (patches / '0013-low-spec-pipeline-bind.patch').read_text())
         apply('descriptor-bind.patch', (patches / '0014-low-spec-descriptor-bind.patch').read_text())
+        apply('dynamic-state.patch', (patches / '0015-low-spec-dynamic-state.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert 'draw_dynamic.valid = 0;\n            InvalidateDrawDescriptorSet();' in source
+        assert source.count('if (draw_dynamic.') == 4
+        dyn_begin = source.index('struct DrawDynamicState {')
+        dyn_end = source.index('\n};', dyn_begin) + len('\n};')
+        dyn_test = root / 'dynamic_test.cpp'
+        dyn_test.write_text(r'''
+#include <array>
+#include <bit>
+#include <cassert>
+#include <cstdlib>
+#include <cstdint>
+#include <cstddef>
+using u32 = std::uint32_t;
+struct VkViewport { float x,y,width,height,minDepth,maxDepth; };
+struct VkRect2D {
+    struct { int x,y; } offset;
+    struct { u32 width,height; } extent;
+};
+''' + source[dyn_begin:dyn_end] + r'''
+int main() {
+    DrawDynamicState s;
+    VkViewport v{0,0,1280,-720,0,1};
+    VkRect2D sc{{0,0},{1280,720}};
+    float bias[3]{0,0,1};
+    float blend[4]{0,0,0,1};
+    const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
+    unsigned calls = 0;
+    for (int i=0; i<1000; ++i) {
+        calls += s.Viewport(v); calls += s.Scissor(sc);
+        calls += s.Bias(bias); calls += s.Blend(blend);
+    }
+    assert(calls == (force ? 4000u : 4u));
+    v.x = -0.0f; assert(s.Viewport(v)); assert(s.Viewport(v) == force);
+    v.minDepth = 1.0f; assert(s.Viewport(v));
+    sc.offset.x = -1; assert(s.Scissor(sc)); assert(s.Scissor(sc) == force);
+    sc.extent.height = 480; assert(s.Scissor(sc));
+    bias[2] = -1; assert(s.Bias(bias)); assert(s.Bias(bias) == force);
+    blend[3] = 0.5f; assert(s.Blend(blend)); assert(s.Blend(blend) == force);
+    blend[0] = std::bit_cast<float>(0x7fc00001u); assert(s.Blend(blend));
+    blend[0] = std::bit_cast<float>(0x7fc00002u); assert(s.Blend(blend));
+    s.valid = 0;
+    assert(s.Viewport(v) && s.Scissor(sc) && s.Bias(bias) && s.Blend(blend));
+    assert(s.valid == 15);
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(dyn_test), '-o', str(root / 'dynamic_test')], check=True)
+        dyn_env = dict(os.environ)
+        dyn_env.pop('KARTRECOMP_NATIVE_NO_BIND_REUSE', None)
+        subprocess.run([str(root / 'dynamic_test')], env=dyn_env, check=True)
+        dyn_env['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
+        subprocess.run([str(root / 'dynamic_test')], env=dyn_env, check=True)
         assert 'BindDrawDescriptorSet(prog->layout, set);' in source
         assert 'if (prog->push) {\n            InvalidateDrawDescriptorSet();' in source
         assert 'put(&w.descriptorCount, sizeof(w.descriptorCount));' in source
@@ -66,6 +119,7 @@ constexpr unsigned VK_NULL_HANDLE = 0;
 struct Harness {
     unsigned cmd = 1;
     VkPipeline last_draw_pipeline = 0;
+    struct { unsigned valid = 0; } draw_dynamic;
     VkPipelineLayout last_draw_descriptor_layout = 0;
     VkDescriptorSet last_draw_descriptor_set = 0;
     struct Api {
@@ -127,6 +181,7 @@ constexpr unsigned VK_NULL_HANDLE = 0;
 struct Harness {
     unsigned cmd = 1;
     VkPipeline last_draw_pipeline = 0;
+    struct { unsigned valid = 0; } draw_dynamic;
     void InvalidateDrawDescriptorSet() {}
     struct Api {
         unsigned calls = 0;
