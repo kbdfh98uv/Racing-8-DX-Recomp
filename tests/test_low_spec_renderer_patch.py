@@ -41,7 +41,30 @@ def main():
         apply('texture-lifetime.patch', (patches / '0007-low-spec-texture-lifetime.patch').read_text())
         apply('pipeline-layout.patch', (patches / '0008-low-spec-pipeline-layout.patch').read_text())
         apply('pipeline-state.patch', (patches / '0009-low-spec-pipeline-state.patch').read_text())
+        apply('shader-storage.patch', (patches / '0010-low-spec-shader-storage.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert source.count('entry.descriptor_elements += list[i].count;') == 1
+        assert 'image_infos.reserve(prog->descriptor_elements);' in source
+        assert 'image_total += d.count;' not in source
+        assert 'keep_frame_spirv ? t.spirv : std::vector<u32>{}' in source
+        # Exercise the actual dump-retention predicate in a fresh process for
+        # each combination, including empty/zero values (conservative retention).
+        begin = source.index('bool KeepFrameDumpSpirv() {')
+        end = source.index('\n}', begin) + len('\n}')
+        retain_test = root / 'retain_test.cpp'
+        retain_test.write_text('#include <cstdlib>\n' + source[begin:end] +
+                               '\nint main() { return KeepFrameDumpSpirv() ? 1 : 0; }\n')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(retain_test), '-o', str(root / 'retain_test')], check=True)
+        switches = ('KARTRECOMP_NATIVE_DUMP', 'KARTRECOMP_NATIVE_DUMP_ON_FS',
+                    'KARTRECOMP_DUMP_MULTI_TONEMAP')
+        env = {k: v for k, v in os.environ.items() if k not in switches}
+        for mask in range(8):
+            for value in ('', '0', '1'):
+                case = dict(env)
+                case.update({k: value for i, k in enumerate(switches) if mask & (1 << i)})
+                result = subprocess.run([str(root / 'retain_test')], env=case)
+                assert result.returncode == bool(mask)
         assert source.count('static void WritePipelineRecord(') == 1
         assert source.count('WritePipelineRecord(line);') == 1
         # Compile the exact snapshot type against minimal stand-ins for its
