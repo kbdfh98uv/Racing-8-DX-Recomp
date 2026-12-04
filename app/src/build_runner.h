@@ -48,7 +48,7 @@ struct BuildResult {
 
 class BuildRunner {
 public:
-    /// Concurrent compiles that fit: 2 GB per job, at least 1, at most `threads`; 0 when under 3 GB is free (refuse).
+    /// Concurrent compiles that fit: 2 GB per job, at least 1, at most `threads`; 0 when under 2 GiB is free (refuse).
     /// recompiled_<name>.so on Linux, recompiled_<name>.dll on Windows: what the engine looks for in the module folder.
     static QString ModuleFileName(const QString& name);
     /// True when the game is built as fast code: one code check per module, chained branches and native calls
