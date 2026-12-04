@@ -1,0 +1,87 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3082,7 +3082,28 @@
+         u32 depth_layer = 0;
+     };
+ 
+-    /// Render targets of a SetRenderTargets into the draw state (images created
++    // The pipeline compiler and its recorder need only these fields. Keep
++    // independent snapshots for queued jobs without copying guest bindings.
++    struct PipelineState {
++        u64 depth_stencil;
++        u64 color;
++        u32 channel_mask;
++        std::array<u64, 8> blend;
++        u32 polygon;
++        u32 polygon_offset;
++        bool depth_clamp;
++        std::vector<Image*> colors;
++        std::vector<VkFormat> color_formats;
++        Image* depth;
++
++        explicit PipelineState(const DrawState& st)
++            : depth_stencil(st.depth_stencil), color(st.color), channel_mask(st.channel_mask),
++              blend(st.blend), polygon(st.polygon), polygon_offset(st.polygon_offset),
++              depth_clamp(st.depth_clamp), colors(st.colors), color_formats(st.color_formats),
++              depth(st.depth) {}
++    };
++
++    /// Render targets of a SetRenderTargets into the draw state (images created
+     /// on first use). Shared by the frame and its pipeline pre-pass.
+     void ApplyRenderTargets(DrawState& st, const Command& c, bool report) {
+         st.colors.clear();
+@@ -3518,10 +3539,10 @@
+     void PrebuildPipelines(const Frame& frame) {
+         struct Job {
+             std::string key;
+-            const ProgramEntry* prog;
+-            DrawState st;
+-            VkPrimitiveTopology topology;
+-            std::vector<VkVertexInputAttributeDescription> attrs;
++            const ProgramEntry* prog;
++            PipelineState st;
++            VkPrimitiveTopology topology;
++            std::vector<VkVertexInputAttributeDescription> attrs;
+             std::vector<VkVertexInputBindingDescription> binds;
+         };
+         std::vector<Job> jobs;
+@@ -3578,7 +3599,7 @@
+                 if (pipelines.contains(key) || !queued.insert(key).second) break;
+                 // Only misses own vertex descriptions. Stream indices are needed
+                 // for Draw's buffer binding, not for pipeline creation.
+-                jobs.push_back({key, &it->second, st, *topology, layout.attrs, layout.binds});
++                jobs.push_back({key, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});
+                 break;
+             }
+             default: break;
+@@ -4191,7 +4212,8 @@
+         return true;
+     }
+ 
+-    static bool IsShadowMapPass(const DrawState& st) {
++    template <class State>
++    static bool IsShadowMapPass(const State& st) {
+         static const bool unflip = [] {
+             const char* t = std::getenv("KARTRECOMP_NATIVE_SIMPLE");
+             return t && std::strstr(t, "smunflip");
+@@ -4254,7 +4276,8 @@
+     ///   pg <polygon & 7 hex> po <polygon_offset & 4 hex> dc <depth_clamp 0|1> sm <IsShadowMapPass 0|1>
+     /// A stage of unknown size reads "<stage> 0 -". The state is the draw's, also for motion (CreatePipeline then ignores
+     /// depth and colors). Each line is flushed: a crash keeps the lines before it.
+-    static void RecordPipeline(const ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology,
++    template <class State>
++    static void RecordPipeline(const ProgramEntry& prog, const State& st, VkPrimitiveTopology topology,
+                                const std::vector<VkVertexInputAttributeDescription>& attrs,
+                                const std::vector<VkVertexInputBindingDescription>& binds, bool motion) {
+         std::string line = fmt::format("P {} topo {} uint {:x} st {}", motion ? 1 : 0, static_cast<int>(topology),
+@@ -4296,7 +4319,8 @@
+     /// Thread-safe: reads only its arguments and the (thread-safe) device.
+     /// motion: the per-object motion variant (the vertex stage with its position captured, the object-motion fragment shader,
+     /// no attachments, no depth test or blending; same vertex input, culling and depth bias, so the same pixels and depths).
+-    VkPipeline CreatePipeline(const ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology,
++    template <class State>
++    VkPipeline CreatePipeline(const ProgramEntry& prog, const State& st, VkPrimitiveTopology topology,
+                               const std::vector<VkVertexInputAttributeDescription>& attrs,
+                               const std::vector<VkVertexInputBindingDescription>& binds, bool motion = false) const {
+         if (!RecordPipelinesPath().empty()) RecordPipeline(prog, st, topology, attrs, binds, motion);

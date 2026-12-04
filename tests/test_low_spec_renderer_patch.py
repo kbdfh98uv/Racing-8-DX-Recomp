@@ -40,7 +40,60 @@ def main():
         apply('keys.patch', (patches / '0006-low-spec-render-keys.patch').read_text())
         apply('texture-lifetime.patch', (patches / '0007-low-spec-texture-lifetime.patch').read_text())
         apply('pipeline-layout.patch', (patches / '0008-low-spec-pipeline-layout.patch').read_text())
+        apply('pipeline-state.patch', (patches / '0009-low-spec-pipeline-state.patch').read_text())
         source = (root / RENDERER).read_text()
+        # Compile the exact snapshot type against minimal stand-ins for its
+        # dependencies, with the original DrawState declaration.
+        start = source.index('    struct DrawState {')
+        stop = source.index('\n    };', start) + len('\n    };')
+        draw_state = source[start:stop]
+        start = source.index('    struct PipelineState {')
+        stop = source.index('\n    };', start) + len('\n    };')
+        snapshot = source[start:stop]
+        state_test = root / 'state_test.cpp'
+        state_test.write_text(r'''
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <vector>
+#include <cstdio>
+using u64 = std::uint64_t;
+using u32 = std::uint32_t;
+using s32 = std::int32_t;
+struct Image {};
+using VkFormat = int;
+''' + draw_state + '\n' + snapshot + r'''
+int main() {
+    Image a, b;
+    DrawState st;
+    st.depth_stencil = 123;
+    st.color = 456;
+    st.channel_mask = 789;
+    st.blend = {1,2,3,4,5,6,7,8};
+    st.polygon = 5;
+    st.polygon_offset = 4;
+    st.depth_clamp = true;
+    st.colors = {&a, nullptr, &b};
+    st.color_formats = {1,2,3};
+    st.depth = &b;
+    PipelineState snap{st};
+    assert(snap.depth_stencil == st.depth_stencil && snap.color == st.color);
+    assert(snap.channel_mask == st.channel_mask && snap.blend == st.blend);
+    assert(snap.polygon == st.polygon && snap.polygon_offset == st.polygon_offset);
+    assert(snap.depth_clamp == st.depth_clamp && snap.depth == st.depth);
+    assert(snap.colors == st.colors && snap.color_formats == st.color_formats);
+    st.colors.clear(); st.color_formats.clear(); st.depth = nullptr; st.blend.fill(0);
+    assert(snap.colors.size() == 3 && snap.colors[0] == &a && snap.colors[1] == nullptr);
+    assert(snap.color_formats.size() == 3 && snap.color_formats[2] == 3);
+    assert(snap.depth == &b && snap.blend[7] == 8);
+    static_assert(sizeof(PipelineState) < sizeof(DrawState));
+    std::printf("Snapshot object bytes: %zu -> %zu (excludes vector allocations)\n",
+                sizeof(DrawState), sizeof(PipelineState));
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(state_test), '-o', str(root / 'state_test')], check=True)
+        subprocess.run([str(root / 'state_test')], check=True)
         assert 'ComputeVertexLayout(' not in source
         assert 'ComputeVertexLayoutInto(it->second.stages.front(), st, layout);' in source
         assert 'results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);' in source
@@ -94,7 +147,7 @@ int main() {
         assert source.count('ProgramKeyInto(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source
-        assert 'jobs.push_back({key, &it->second, st, *topology, layout.attrs, layout.binds});' in source
+        assert 'jobs.push_back({key, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});' in source
         # Compile the actual shared key generator, without the Vulkan dependencies.
         begin = source.index('    static void ProgramKeyInto(')
         end = source.index('\n    }', begin) + len('\n    }')
