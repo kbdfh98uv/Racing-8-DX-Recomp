@@ -1,0 +1,100 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3263,10 +3263,9 @@
+ 
+-    static std::vector<u64> ProgramKey(const std::vector<u64>& stages, const DrawState& st) {
+-        std::vector<u64> key = stages;
+-        if (const u32 mask = UintOutputMask(st)) {
+-            key.push_back(~0ULL);
+-            key.push_back(mask);
+-        }
+-        return key;
+-    }
++    static void ProgramKeyInto(std::vector<u64>& key, const std::vector<u64>& stages, u32 uint_mask) {
++        key.assign(stages.begin(), stages.end());
++        if (uint_mask) {
++            key.push_back(~0ULL);
++            key.push_back(uint_mask);
++        }
++    }
+ 
+@@ -3300,7 +3299,3 @@
+         std::vector<u64>& keyed = program_key_scratch;
+-        keyed.assign(stages.begin(), stages.end());
+-        if (uint_mask) {
+-            keyed.push_back(~0ULL);
+-            keyed.push_back(uint_mask);
+-        }
++        ProgramKeyInto(keyed, stages, uint_mask);
+         const std::vector<u64>& datas = keyed;
+@@ -3481,5 +3476,6 @@
+                 break;
+-            case Op::Draw:
+-                if (bound.empty()) break;
+-                if (const auto it = programs.find(bound); it != programs.end() && it->second.speculative) {
++            case Op::Draw: {
++                if (bound.empty()) break;
++                auto it = programs.find(bound);
++                if (it != programs.end() && it->second.speculative) {
+                     if (SpeculationHolds(it->second, bound, textures)) {
+@@ -3489,11 +3485,13 @@
+                         last_program = nullptr;
+-                        programs.erase(it);
+-                        ++speculation_misses;
+-                    }
+-                }
+-                if (!programs.contains(bound) && queued.insert(bound).second) {
+-                    jobs.emplace_back(bound, textures);
+-                }
+-                break;
+-            default:
++                        programs.erase(it);
++                        it = programs.end();
++                        ++speculation_misses;
++                    }
++                }
++                if (it == programs.end() && queued.insert(bound).second) {
++                    jobs.emplace_back(bound, textures);
++                }
++                break;
++            }
++            default:
+                 break;
+@@ -3535,4 +3533,7 @@
+         // Jobs retain discovery order; this set only suppresses duplicate keys.
+-        std::unordered_set<std::string> queued;
+-        DrawState st = persistent_state;
++        std::unordered_set<std::string> queued;
++        // Reuse lookup storage across draws; only new jobs own copies.
++        std::vector<u64> program_key;
++        std::string key;
++        DrawState st = persistent_state;
+         for (const FrameCommand& fc : frame.commands) {
+@@ -3573,3 +3574,4 @@
+                 if (st.discard || st.program.empty() || c.draw == DrawKind::Other) break;
+-                const auto it = programs.find(ProgramKey(st.program, st));
++                ProgramKeyInto(program_key, st.program, UintOutputMask(st));
++                const auto it = programs.find(program_key);
+                 if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) break;
+@@ -3578,5 +3580,5 @@
+                 VertexLayout layout = ComputeVertexLayout(it->second.stages.front(), st);
+-                std::string key = PipelineKey(it->second, st, *topology, layout.attrs, layout.binds);
+-                if (pipelines.contains(key) || !queued.insert(key).second) break;
+-                jobs.push_back({std::move(key), &it->second, st, *topology, std::move(layout)});
++                PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
++                if (pipelines.contains(key) || !queued.insert(key).second) break;
++                jobs.push_back({key, &it->second, st, *topology, std::move(layout)});
+                 break;
+@@ -4206,10 +4208,3 @@
+     /// Everything that shapes a pipeline object.
+-    static std::string PipelineKey(const ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology,
+-                                   const std::vector<VkVertexInputAttributeDescription>& attrs,
+-                                   const std::vector<VkVertexInputBindingDescription>& binds) {
+-        std::string key;
+-        PipelineKeyInto(key, prog, st, topology, attrs, binds);
+-        return key;
+-    }
+-
++
+     static void PipelineKeyInto(std::string& key, const ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology,

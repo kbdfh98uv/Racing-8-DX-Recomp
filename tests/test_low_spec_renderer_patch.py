@@ -37,7 +37,34 @@ def main():
         apply('telemetry.patch', (patches / '0003-low-spec-present-telemetry.patch').read_text())
         apply('workers.patch', (patches / '0004-low-spec-render-workers.patch').read_text())
         apply('membership.patch', (patches / '0005-low-spec-render-membership.patch').read_text())
+        apply('keys.patch', (patches / '0006-low-spec-render-keys.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert source.count('ProgramKeyInto(') == 3
+        assert 'programs.find(ProgramKey(' not in source
+        assert 'std::string key = PipelineKey(' not in source
+        assert 'jobs.push_back({key, &it->second, st, *topology, std::move(layout)});' in source
+        # Compile the actual shared key generator, without the Vulkan dependencies.
+        begin = source.index('    static void ProgramKeyInto(')
+        end = source.index('\n    }', begin) + len('\n    }')
+        key_test = root / 'key_test.cpp'
+        key_test.write_text('#include <vector>\n#include <cstdint>\n#include <cassert>\n'
+                            'using u64 = std::uint64_t; using u32 = std::uint32_t;\n'
+                            + source[begin:end] + r'''
+int main() {
+    std::vector<u64> scratch;
+    for (u32 mask : {0u, 1u, 255u, 0u}) {
+        for (const std::vector<u64>& stages : {std::vector<u64>{}, {1, 2, 3}, {~0ULL}}) {
+            auto expected = stages;
+            if (mask) { expected.push_back(~0ULL); expected.push_back(mask); }
+            ProgramKeyInto(scratch, stages, mask);
+            assert(scratch == expected);
+        }
+    }
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(key_test), '-o', str(root / 'key_test')], check=True)
+        subprocess.run([str(root / 'key_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 3
         assert 'std::unordered_set<u32> seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
