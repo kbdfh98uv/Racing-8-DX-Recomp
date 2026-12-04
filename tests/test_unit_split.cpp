@@ -65,6 +65,39 @@ private slots:
         QCOMPARE(pieces.size(), 4);
         for (const auto& p : pieces) QVERIFY(!p.hot);
     }
+    void preservesExactBytesIncludingLongLinesAndFinalNewline() {
+        QTemporaryDir dir;
+        QByteArray fixture = FixtureUnit(1);
+        const QByteArray longLine = "    /*" + QByteArray(150000, 'x') + "*/";
+        fixture.replace("    RECOMP_GG_GUARD", longLine + "\n    RECOMP_GG_GUARD");
+        const QString unit = Write(dir, "recompiled_main_0.c", fixture);
+        QString error;
+        const auto pieces = UnitSplit::Split(unit, dir.filePath("out"), {}, 1, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(pieces.size(), 1);
+        QByteArray expected = fixture;
+        expected.replace("static uint32_t recomp_gg_seen[8];",
+                         "uint32_t recomp_gg_seen_recompiled_main_0[8];\n#define recomp_gg_seen recomp_gg_seen_recompiled_main_0");
+        expected.replace("const struct _recomp_ent _seg",
+                         "void blk_main_0000000000000000(GuestContext*);\nconst struct _recomp_ent _seg");
+        QCOMPARE(Read(dir.filePath("out/" + pieces[0].name)), expected);
+    }
+    void refusesInvalidPieceCount() {
+        QTemporaryDir dir;
+        const QString unit = Write(dir, "recompiled_main_0.c", FixtureUnit());
+        QString error;
+        QVERIFY(UnitSplit::Split(unit, dir.filePath("out"), {}, 0, &error).isEmpty());
+        QVERIFY(!error.isEmpty());
+    }
+    void refusesInvalidBlockDeclaration() {
+        QTemporaryDir dir;
+        QByteArray fixture = FixtureUnit(1);
+        fixture.replace("void blk_main_0000000000000000(", "void blk_invalid-name(");
+        const QString unit = Write(dir, "recompiled_main_0.c", fixture);
+        QString error;
+        QVERIFY(UnitSplit::Split(unit, dir.filePath("out"), {}, 1, &error).isEmpty());
+        QVERIFY(error.contains("invalid block"));
+    }
     void rejectsAUnitWithoutTheGuardArray() {
         QTemporaryDir dir;
         QByteArray bad = FixtureUnit();
