@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "unit_split.h"
 
+#include <QByteArrayView>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -131,43 +132,62 @@ QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QB
                 if (m.hasMatch()) l = QStringLiteral("extern %1 %2;").arg(m.captured(1), m.captured(2)).toLatin1();
             }
         }
-        QSaveFile out(QDir(outDir).filePath(groups[k].name));
-        if (!out.open(QIODevice::WriteOnly)) {
-            Fail(error, QStringLiteral("cannot write %1").arg(out.fileName()));
-            return {};
-        }
-        // Emit the same newline-separated bytes, with bounded buffering and no assembled piece list.
-        QByteArray buffer;
-        constexpr qsizetype kBufferBytes = 64 * 1024;
-        buffer.reserve(kBufferBytes);
-        bool firstLine = true, ok = true;
-        const auto flush = [&] {
-            if (ok && !buffer.isEmpty()) ok = out.write(buffer) == buffer.size();
-            buffer.clear();
-        };
-        const auto emitLine = [&](const QByteArray& line) {
-            if (!ok) return;
-            if (!firstLine) buffer.append('\n');
-            firstLine = false;
-            if (line.size() >= kBufferBytes) {
-                flush();
-                if (ok) ok = out.write(line) == line.size();
-            } else {
-                buffer.append(line);
-                if (buffer.size() >= kBufferBytes) flush();
+        const QString path = QDir(outDir).filePath(groups[k].name);
+        // Generate identical bytes for both the comparison and the atomic write.
+        // On an unchanged incremental build, avoid all writes to this piece.
+        const auto emitPiece = [&](const auto& sink) {
+            QByteArray buffer;
+            constexpr qsizetype kBufferBytes = 64 * 1024;
+            buffer.reserve(kBufferBytes);
+            bool firstLine = true, ok = true;
+            const auto flush = [&] {
+                if (ok && !buffer.isEmpty()) ok = sink(buffer);
+                buffer.clear();
+            };
+            const auto emitLine = [&](const QByteArray& line) {
+                if (!ok) return;
+                if (!firstLine) buffer.append('\n');
+                firstLine = false;
+                if (line.size() >= kBufferBytes) {
+                    flush();
+                    if (ok) ok = sink(line);
+                } else {
+                    buffer.append(line);
+                    if (buffer.size() >= kBufferBytes) flush();
+                }
+            };
+            for (const QByteArray& line : h) emitLine(line);
+            for (const Func* f : groups[k].funcs)
+                for (qsizetype i = f->begin; i < f->end; ++i) emitLine(lines[i]);
+            if (k == groups.size() - 1) {
+                for (const Func& f : funcs) emitLine("void " + f.name + (f.name.endsWith("_f") ? "(GuestContext*,unsigned);" : "(GuestContext*);"));
+                for (qsizetype i = table; i < lines.size(); ++i) emitLine(lines[i]);
             }
+            flush();
+            return ok;
         };
-        for (const QByteArray& line : h) emitLine(line);
-        for (const Func* f : groups[k].funcs)
-            for (qsizetype i = f->begin; i < f->end; ++i) emitLine(lines[i]);
-        if (k == groups.size() - 1) {
-            for (const Func& f : funcs) emitLine("void " + f.name + (f.name.endsWith("_f") ? "(GuestContext*,unsigned);" : "(GuestContext*);"));
-            for (qsizetype i = table; i < lines.size(); ++i) emitLine(lines[i]);
-        }
-        flush();
-        if (!ok || !out.commit()) {
-            Fail(error, QStringLiteral("cannot write %1").arg(out.fileName()));
-            return {};
+        QFile previous(path);
+        const bool unchanged = previous.open(QIODevice::ReadOnly) &&
+            emitPiece([&](const QByteArray& bytes) {
+                // Compare in bounded chunks even for exceptionally long generated lines.
+                constexpr qsizetype kCompareBytes = 64 * 1024;
+                for (qsizetype pos = 0; pos < bytes.size(); pos += kCompareBytes) {
+                    const qsizetype n = std::min(kCompareBytes, bytes.size() - pos);
+                    const QByteArray actual = previous.read(n);
+                    if (actual.size() != n || QByteArrayView(actual) != QByteArrayView(bytes).sliced(pos, n))
+                        return false;
+                }
+                return true;
+            }) && previous.atEnd() && previous.error() == QFileDevice::NoError;
+        previous.close();
+        if (!unchanged) {
+            QSaveFile out(path);
+            if (!out.open(QIODevice::WriteOnly) ||
+                !emitPiece([&](const QByteArray& bytes) { return out.write(bytes) == bytes.size(); }) ||
+                !out.commit()) {
+                Fail(error, QStringLiteral("cannot write %1").arg(path));
+                return {};
+            }
         }
         pieces.append({groups[k].name, groups[k].hot});
     }
