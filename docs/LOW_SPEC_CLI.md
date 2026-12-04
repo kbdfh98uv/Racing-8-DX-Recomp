@@ -45,7 +45,7 @@ KARTRECOMP_TARGET_ARCH=x86-64-v3 bash tools/low-spec-use-release.sh "$APPDIR" "$
 bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" verify
 ~~~
 
-This retains the 3 GiB available memory safety gate and the mandatory static test boot. No JIT, skipped blocks, or changes to simulation speed. The script preserves original game inputs. Cross-device shader preparation remains separate: retain export files if local precompile needs them.
+The merged upstream policy requires 2 GiB of available RAM (one compile worker at this threshold) and the mandatory static test boot. No JIT, skipped blocks, or changes to simulation speed. The script preserves original game inputs. Cross-device shader preparation remains separate: retain export files if local precompile needs them.
 
 Transfer the private profile data/config to the N100 and keep the same engine release; do not transfer GPU caches. Use the bridge with the new paths on the N100:
 
