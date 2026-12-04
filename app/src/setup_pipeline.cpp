@@ -93,6 +93,8 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     const auto report = [&](int permille, const QString& text) { if (progress) progress(permille, text); };
     QString missing;
     if (!paths.complete(&missing)) return {false, missing};
+    if (!BuildRunner::ValidHotOptimization())
+        return {false, QStringLiteral("KARTRECOMP_HOT_OPT must be -O2 or -O3")};
 
     report(0, QCoreApplication::translate("Messages", "Checking your files"));
     const auto reader = [&](const QString& p) { return ReadNspInfo(paths.exporter, p, in.keys); };
@@ -178,6 +180,8 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
         if (list.open(QIODevice::ReadOnly)) plan.codePatches = list.readAll();
     }
     plan.stamp = paths.engineVersion + "|" + FileText(paths.toolchain + "/TOOLCHAIN_VERSION") + "|" + FileHash(hotList) + "|" + updateName + (BuildRunner::DirectMemory() ? "|hot-O3-fast2" : BuildRunner::FastCode() ? "|hot-O3-fast2-nodm" : "|hot-O3");
+    if (BuildRunner::HotOptimization() != QLatin1String("-O3")) plan.stamp += "|hot " + BuildRunner::HotOptimization();
+    if (qEnvironmentVariable("KARTRECOMP_NO_PGO") == QLatin1String("1")) plan.stamp += "|no-pgo";
     // BuildRunner's KARTRECOMP_EXTRA_* flags rebuild the game when they change, and leave the stamp alone when unset.
     const QString extra = qEnvironmentVariable("KARTRECOMP_EXTRA_CFLAGS") + "|" + qEnvironmentVariable("KARTRECOMP_EXTRA_LDFLAGS");
     if (extra != "|") plan.stamp += "|extra " + extra;
@@ -185,7 +189,8 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     // without direct memory), so only fast code uses it. Functions whose code no longer matches the profile are compiled without it
     // (each one warns under -Wbackend-plugin, silenced: there would be one line per function).
     const QString profile = QFileInfo(hotList).dir().filePath(QStringLiteral("game.profdata"));
-    if (!hotList.isEmpty() && BuildRunner::FastCode() && QFileInfo::exists(profile)) {
+    if (qEnvironmentVariable("KARTRECOMP_NO_PGO") != QLatin1String("1") &&
+        !hotList.isEmpty() && BuildRunner::FastCode() && QFileInfo::exists(profile)) {
         plan.compileArgs << "-fprofile-use=" + profile << QStringLiteral("-Wno-backend-plugin");
         plan.stamp += "|pgo " + FileHash(profile);
     }
