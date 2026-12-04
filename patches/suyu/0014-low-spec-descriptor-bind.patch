@@ -1,0 +1,90 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4589,10 +4589,25 @@
+     }
+     // Cache only ordinary draw pipeline binds. Special graphics passes always
+     // issue their original bind and invalidate this cache.
+-    void BindDrawPipeline(VkPipeline pipeline) {
++    void BindDrawDescriptorSet(VkPipelineLayout layout, VkDescriptorSet set) {
++        static const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
++        if (force || last_draw_descriptor_layout != layout || last_draw_descriptor_set != set) {
++            vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
++            last_draw_descriptor_layout = layout;
++            last_draw_descriptor_set = set;
++        }
++    }
++
++    void InvalidateDrawDescriptorSet() {
++        last_draw_descriptor_layout = VK_NULL_HANDLE;
++        last_draw_descriptor_set = VK_NULL_HANDLE;
++    }
++
++    void BindDrawPipeline(VkPipeline pipeline) {
+         static const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
+-        if (force || last_draw_pipeline != pipeline) {
+-            vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++        if (force || last_draw_pipeline != pipeline) {
++            InvalidateDrawDescriptorSet();
++            vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+             last_draw_pipeline = pipeline;
+         }
+     }
+@@ -5073,11 +5088,22 @@
+             put(&prog->set_layout, sizeof(prog->set_layout));
+             for (const auto& w : writes) {
+                 put(&w.dstBinding, sizeof(w.dstBinding));
+-                put(&w.descriptorType, sizeof(w.descriptorType));
+-                for (u32 k = 0; k < w.descriptorCount; ++k) {
+-                    if (w.pBufferInfo) put(&w.pBufferInfo[k], sizeof(VkDescriptorBufferInfo));
+-                    if (w.pImageInfo) put(&w.pImageInfo[k], sizeof(VkDescriptorImageInfo));
+-                }
++                put(&w.descriptorType, sizeof(w.descriptorType));
++                put(&w.descriptorCount, sizeof(w.descriptorCount));
++                for (u32 k = 0; k < w.descriptorCount; ++k) {
++                    if (w.pBufferInfo) {
++                        const auto& b = w.pBufferInfo[k];
++                        put(&b.buffer, sizeof(b.buffer));
++                        put(&b.offset, sizeof(b.offset));
++                        put(&b.range, sizeof(b.range));
++                    }
++                    if (w.pImageInfo) {
++                        const auto& im = w.pImageInfo[k];
++                        put(&im.sampler, sizeof(im.sampler));
++                        put(&im.imageView, sizeof(im.imageView));
++                        put(&im.imageLayout, sizeof(im.imageLayout));
++                    }
++                }
+             }
+             if (const auto it = descriptor_cache.find(key); it != descriptor_cache.end()) {
+                 set = it->second;
+@@ -5112,14 +5138,14 @@
+             return false;
+         }
+ 
+-        BindDrawPipeline(pipeline);
+-        if (prog->push) {
++        BindDrawPipeline(pipeline);
++        if (prog->push) {
++            InvalidateDrawDescriptorSet();
+             if (!writes.empty()) // a program without resources: a count of 0 is invalid
+                 vk.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, prog->layout, 0, static_cast<u32>(writes.size()),
+                                              writes.data());
+         } else {
+-            vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, prog->layout, 0, 1, &set, 0,
+-                                       nullptr);
++            BindDrawDescriptorSet(prog->layout, set);
+         }
+         std::array<u8, kPushSize> push{};
+         // Resolution scaling (suyu's rescaling pass in the shaders): which textures
+@@ -10385,7 +10411,9 @@
+     VkQueue queue_handle = VK_NULL_HANDLE;
+     VkCommandPool pool = VK_NULL_HANDLE;
+     VkCommandBuffer cmd = VK_NULL_HANDLE;
+-    VkPipeline last_draw_pipeline = VK_NULL_HANDLE; ///< recording-local ordinary draw binding
++    VkPipeline last_draw_pipeline = VK_NULL_HANDLE; ///< recording-local ordinary draw binding
++    VkPipelineLayout last_draw_descriptor_layout = VK_NULL_HANDLE;
++    VkDescriptorSet last_draw_descriptor_set = VK_NULL_HANDLE;
+     VkFence fence = VK_NULL_HANDLE;
+     VkSemaphore acquired = VK_NULL_HANDLE, rendered = VK_NULL_HANDLE;
+     VkSwapchainKHR swapchain = VK_NULL_HANDLE;

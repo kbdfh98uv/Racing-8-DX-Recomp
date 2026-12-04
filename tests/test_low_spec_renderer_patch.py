@@ -45,7 +45,66 @@ def main():
         apply('index-scratch.patch', (patches / '0011-low-spec-index-scratch.patch').read_text())
         apply('index-sse2.patch', (patches / '0012-low-spec-index-sse2.patch').read_text())
         apply('pipeline-bind.patch', (patches / '0013-low-spec-pipeline-bind.patch').read_text())
+        apply('descriptor-bind.patch', (patches / '0014-low-spec-descriptor-bind.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert 'BindDrawDescriptorSet(prog->layout, set);' in source
+        assert 'if (prog->push) {\n            InvalidateDrawDescriptorSet();' in source
+        assert 'put(&w.descriptorCount, sizeof(w.descriptorCount));' in source
+        assert 'sizeof(VkDescriptorImageInfo)' not in source[source.index('std::string& key = draw_descriptor_key;'):source.index('if (const auto it = descriptor_cache.find(key);')]
+        desc_begin = source.index('    void BindDrawDescriptorSet(')
+        desc_end = source.index('    bool DrawImpl(', desc_begin)
+        desc_helpers = source[desc_begin:desc_end]
+        desc_test = root / 'desc_test.cpp'
+        desc_test.write_text(r'''
+#include <cassert>
+#include <cstdlib>
+using VkPipeline = unsigned;
+using VkPipelineLayout = unsigned;
+using VkDescriptorSet = unsigned;
+constexpr unsigned VK_PIPELINE_BIND_POINT_GRAPHICS = 1;
+constexpr unsigned VK_NULL_HANDLE = 0;
+struct Harness {
+    unsigned cmd = 1;
+    VkPipeline last_draw_pipeline = 0;
+    VkPipelineLayout last_draw_descriptor_layout = 0;
+    VkDescriptorSet last_draw_descriptor_set = 0;
+    struct Api {
+        unsigned pipeline_calls = 0, descriptor_calls = 0;
+        void vkCmdBindPipeline(unsigned, unsigned, VkPipeline) { ++pipeline_calls; }
+        void vkCmdBindDescriptorSets(unsigned, unsigned, VkPipelineLayout, unsigned,
+                                     unsigned, const VkDescriptorSet*, unsigned, const void*) {
+            ++descriptor_calls;
+        }
+    } vk;
+''' + desc_helpers + r'''
+};
+int main() {
+    Harness h;
+    const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
+    for (unsigned i = 0; i < 1000; ++i) {
+        h.BindDrawPipeline(10); h.BindDrawDescriptorSet(20, 30);
+    }
+    assert(h.vk.descriptor_calls == (force ? 1000u : 1u));
+    unsigned before = h.vk.descriptor_calls;
+    h.BindDrawDescriptorSet(20, 31);
+    h.BindDrawDescriptorSet(21, 31);
+    h.InvalidateDrawDescriptorSet();
+    h.BindDrawDescriptorSet(21, 31);
+    h.BindDrawPipeline(11);
+    h.BindDrawDescriptorSet(21, 31);
+    h.last_draw_pipeline = 0;
+    h.BindDrawPipeline(11);
+    h.BindDrawDescriptorSet(21, 31);
+    assert(h.vk.descriptor_calls == before + 5);
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(desc_test), '-o', str(root / 'desc_test')], check=True)
+        desc_env = dict(os.environ)
+        desc_env.pop('KARTRECOMP_NATIVE_NO_BIND_REUSE', None)
+        subprocess.run([str(root / 'desc_test')], env=desc_env, check=True)
+        desc_env['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
+        subprocess.run([str(root / 'desc_test')], env=desc_env, check=True)
         begin = source.index('    void BindDrawPipeline(')
         end = source.index('\n    }', begin) + len('\n    }')
         binder = source[begin:end]
@@ -68,6 +127,7 @@ constexpr unsigned VK_NULL_HANDLE = 0;
 struct Harness {
     unsigned cmd = 1;
     VkPipeline last_draw_pipeline = 0;
+    void InvalidateDrawDescriptorSet() {}
     struct Api {
         unsigned calls = 0;
         VkPipeline bound = 0;
