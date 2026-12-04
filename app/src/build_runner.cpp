@@ -288,7 +288,10 @@ bool BuildRunner::RunCompileJob(const QString& compiler, const CompileJob& job, 
         return false;
     }
     if (p.exitCode() != 0 || !QFile::exists(job.object)) {
-        if (error) *error = diagnostics.diskFull ? QCoreApplication::translate("Messages", "Out of disk space. Free some space and press Build again: it resumes where it stopped.") : diagnostics.message();
+        if (error) {
+            *error = diagnostics.diskFull ? QCoreApplication::translate("Messages", "Out of disk space. Free some space and press Build again: it resumes where it stopped.") : diagnostics.message();
+            if (error->isEmpty()) *error = QStringLiteral("compiler exited with code %1 or produced no object").arg(p.exitCode());
+        }
         QFile::remove(job.object);
         return false;
     }
@@ -412,7 +415,8 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
                 key.addData(headerId);
                 key.addData(compilerId);
                 for (const QString& a : j.args) {
-                    if (a.startsWith(QLatin1String("-I")) || a.startsWith(QLatin1String("--sysroot="))) continue;
+                    // Extra include directories and sysroot selection can change generated machine code.
+                    // Do not ignore them merely because a different install might use different paths.
                     key.addData(a.toUtf8());
                     key.addData("\0", 1);
                     if (a.startsWith(QLatin1String("-fprofile-use=")) || a.startsWith(QLatin1String("-fprofile-instr-use="))) {
@@ -510,7 +514,8 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
         }
     };
     std::vector<std::thread> threads;
-    for (int t = 0; t < std::max(1, plan.jobs); ++t) threads.emplace_back(worker);
+    const qsizetype compileWorkers = std::min<qsizetype>(std::max(1, plan.jobs), pending.size());
+    for (qsizetype t = 0; t < compileWorkers; ++t) threads.emplace_back(worker);
     for (auto& t : threads) t.join();
     if (cancel && cancel->load()) return {false, QStringLiteral("cancelled")};
     if (!failure.isEmpty()) return {false, failure};
