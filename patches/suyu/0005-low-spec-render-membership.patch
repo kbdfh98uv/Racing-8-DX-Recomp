@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3463,8 +3463,9 @@
+         std::vector<u64> bound;
+         std::vector<std::pair<std::vector<u64>, TextureTable>> jobs;
+         std::set<std::vector<u64>> queued;
+-        std::set<u32> seen_ids;
+-        std::set<u64> tex_keys;
++        // Membership only: discovery order is kept in tex_jobs, never in these sets.
++        std::unordered_set<u32> seen_ids;
++        std::unordered_set<u64> tex_keys;
+         std::vector<std::pair<u64, Tegra::Texture::TICEntry>> tex_jobs;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -3531,8 +3532,9 @@
+             VertexLayout layout;
+         };
+         std::vector<Job> jobs;
+-        std::set<std::string> queued;
+-        DrawState st = persistent_state;
++        // Jobs retain discovery order; this set only suppresses duplicate keys.
++        std::unordered_set<std::string> queued;
++        DrawState st = persistent_state;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+             switch (c.op) {
+@@ -3601,7 +3603,7 @@
+     /// A texture the frame binds that is neither uploaded yet nor a native render
+     /// target: decode it ahead of recording.
+     void QueueTexturePrefetch(u32 id, std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
+-                              std::set<u64>& keys) {
++                              std::unordered_set<u64>& keys) {
+         Tegra::Texture::TICEntry tic{};
+         if (!CachedDescriptor(true, id, &tic)) {
+             return;
