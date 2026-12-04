@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStorageInfo>
+#include <QStandardPaths>
 #include <algorithm>
 #include <mutex>
 #include <thread>
@@ -334,7 +335,10 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
     // must not silently reuse objects compiled with the old contents.
     {
         QCryptographicHash compilerHash(QCryptographicHash::Sha256);
-        QFile compilerFile(plan.compiler);
+        // QProcess also accepts an executable name resolved through PATH.
+        const QString compilerPath = QFileInfo(plan.compiler).isFile()
+            ? QFileInfo(plan.compiler).absoluteFilePath() : QStandardPaths::findExecutable(plan.compiler);
+        QFile compilerFile(compilerPath);
         if (!compilerFile.open(QIODevice::ReadOnly) || !compilerHash.addData(&compilerFile))
             return {false, QStringLiteral("cannot hash compiler %1").arg(plan.compiler)};
         const QByteArray compilerId = compilerHash.result().toHex();
