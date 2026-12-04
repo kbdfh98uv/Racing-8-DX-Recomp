@@ -8,6 +8,7 @@ on:
       - 'app/**'
       - 'tests/**'
       - 'tools/low-spec-metrics.py'
+      - 'patches/suyu/**'
       - 'tools/low-spec-use-release.sh'
       - 'tools/package-low-spec-cli.sh'
       - 'docs/LOW_SPEC_CLI.md'
@@ -39,6 +40,8 @@ jobs:
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --parallel 2
+      - name: Renderer patch and worker helper tests
+        run: python3 tests/test_low_spec_renderer_patch.py
       - name: Qt tests
         env:
           QT_QPA_PLATFORM: offscreen
