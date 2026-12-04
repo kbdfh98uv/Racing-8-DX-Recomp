@@ -122,6 +122,31 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['clients'], [])
             self.assertEqual(result['unreadable'], 1)
 
+    def test_compare_repetitions(self):
+        def run(fps):
+            return dict(mean_fps=fps, low_1pct_fps=fps * .8, worst_ms=1000 / fps,
+                        frames=100, over_200ms=0, additional_ring_overflows=0,
+                        ring_overflows_at_first_frame=0)
+        a = [run(x) for x in (29, 30, 31)]
+        b = [run(x) for x in (33, 34, 35)]
+        result = metrics.compare_runs(a, b)
+        self.assertEqual(result['metrics']['mean_fps']['screen'], 'improved')
+        self.assertAlmostEqual(result['metrics']['mean_fps']['delta_percent'], 100 * 4 / 30)
+        self.assertEqual(result['metrics']['worst_ms']['screen'], 'improved')
+        self.assertFalse(result['m3_certified'])
+        self.assertEqual(metrics.compare_runs(a, a)['metrics']['mean_fps']['screen'], 'overlap')
+        self.assertEqual(metrics.compare_runs(b, a)['metrics']['mean_fps']['screen'], 'regressed')
+
+    def test_compare_rejects_inadequate_or_invalid_runs(self):
+        run = dict(mean_fps=30, low_1pct_fps=24, worst_ms=50, frames=100,
+                   over_200ms=0, additional_ring_overflows=0, ring_overflows_at_first_frame=0)
+        with self.assertRaisesRegex(ValueError, 'three'):
+            metrics.compare_runs([run], [run] * 3)
+        with self.assertRaisesRegex(ValueError, 'overflow'):
+            metrics.compare_runs([run] * 3, [dict(run, additional_ring_overflows=1)] * 3)
+        with self.assertRaisesRegex(ValueError, 'invalid'):
+            metrics.compare_runs([run] * 3, [dict(run, mean_fps=float('nan'))] * 3)
+
     @unittest.skipUnless(Path('/proc/self/smaps_rollup').exists(), 'Linux procfs required')
     def test_live(self):
         result = metrics.sample(os.getpid())
