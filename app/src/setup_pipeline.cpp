@@ -108,7 +108,7 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     if (!QFileInfo::exists(hotList)) hotList.clear();
     if (Cancelled(cancel)) return {false, QStringLiteral("Cancelled.")};
     const int jobs = BuildRunner::JobsForRam(AvailableRam(), QThread::idealThreadCount());
-    if (jobs == 0) return {false, QCoreApplication::translate("Messages", "Not enough free memory: close other programs (the build needs at least 3 GB free) and try again.")};
+    if (jobs == 0) return {false, QCoreApplication::translate("Messages", "Not enough free memory: close other programs (the build needs at least 2 GiB free) and try again.")};
     // The build's work files (measured: 4.9 GB at the peak) go to the cache folder; the finished game (1.4 GB) and the installed files to
     // the data folder, plus the game files themselves when they are on another disk (copied there, then removed from where they were).
     if (!BuildRunner::HasDiskSpace(layout.cacheRoot, limits.cacheBytes))
