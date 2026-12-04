@@ -49,3 +49,30 @@ Replace PID with actual numeric PID. The frame file must contain one measured na
 7. PGO and locality experiments only against measured CPU bottleneck. Keep a known-good baseline.
 
 Discarded or deferred: duplicate zero-page release, generic cache rewrites, new upscaler, unverified driver tweaks, lowering simulation speed, reducing hot list without evidence, disabling memory safety gate. Historical negative results: shared dispatch cache +7% core-0 samples, hot inline loads no meaningful gain (NATIVE_PERF.md); do not repeat without new evidence.
+
+## Session 2026-12-04 — native telemetry and build safety (Low Spec Dev 0.3)
+
+- B8 source audit: reconstructed the complete 10,668-line native backend from patch 0001; patch 0002 has no diff for this file. Actual default upload ring is 512 MiB, not the historical 256 MiB in earlier documentation. Allocate and reset use fixed kFlights=2 partitions, including when frames_in_flight=1. CreateDescriptorPool allocates for all flight slots; setting one active flight does not establish that pool RAM is halved. Allocation fallback halves the ring after vkAllocateMemory failure down to 128 MiB. Existing large staging buffers, per-frame upload reuse, and sampled texture eviction (>1200 frames, scanned every 600 frames) verified in code. Source comments warn that reducing each ring partition below 128 MiB lost draws in CTGP. Reserved allocation is not equivalent to measured physical residency. Do not change default capacity or texture lifetime before target measurements.
+- B18: 2c994e81 adds patch 0003-low-spec-present-telemetry.patch, opt-in successful native queue-present return intervals with per-frame upload-ring occupancy/capacity/cumulative overflow count. Both hunks checked by exact reconstruction/application to the 0001 source; no full engine build. Existing frame generation and failed presents reset the measurement interval. Default off. This is queue pacing, not display scanout, GPU execution time, or game simulation rate. CSV may be incomplete on abnormal termination. Enabling recording can perturb timing; compare with recording off.
+- B19: ffc01951/e19092b5 extend low-spec-metrics.py with explicit inclusive frame range analysis, reject gaps and inconsistent counters. Local py_compile and 9/9 Python tests passed; both local file Git blob hashes matched the published files. CLI synthetic smoke: two intervals 16/32 ms => mean 41.6667 FPS, 1% low 31.25 FPS, missing frame rejected (exit 1). Not a game benchmark.
+- B20: 7f91b32d adds branch-only Linux GitHub Actions launcher/Qt/Python tests; no game data. Initial run lookup returned empty; no CI result claimed. Local clone still fails DNS and Qt6 is absent.
+- B21: ccb80647 clamps positive CLI --jobs to JobsForRam budget (previously explicit jobs bypassed the calculated cap). Does not lower the 3 GiB available memory safety gate. C++ build and integration validation pending.
+
+### Native measurement workflow (requires a freshly compiled patched engine)
+
+The extra patch changes the default engine stamp hash. Use matching engine/exporter/toolchain and build normally, do not edit module.json or spoof the stamp to reuse an incompatible module set. The fork's fetch-fork.sh applies all patches in order. No engine binary published this session.
+
+Use a fresh private CSV path, with FG disabled and no mods. The file is overwritten by the renderer when enabled. Example, from the repo with an existing verified installation:
+
+```sh
+mkdir -p local
+export KARTRECOMP_LOW_SPEC_PRESENT_CSV="$PWD/local/n100-present.csv"
+# Launch matching patched engine using normal verified installation, complete a 3-lap race, exit cleanly.
+unset KARTRECOMP_LOW_SPEC_PRESENT_CSV
+# Set FIRST/LAST to observed contiguous race-frame bounds, not guessed frame indices.
+python3 tools/low-spec-metrics.py present local/n100-present.csv --first "$FIRST" --last "$LAST"
+```
+
+Each row records the interval from the previous successful non-FG present to the named frame. Select a window whose preceding frame is also in the race. The overflow delta excludes the first row's earlier overflows; inspect its cumulative count too. If any samples are missing, do not certify M3 from this range. Verify 60 Hz game clock separately against wall clock. Compare ring occupancy across course loading and races (including worst case); do not infer RSS from ring size. If a later opt-in smaller ring experiment is justified, require zero overflow and visual comparison, same native pacing, no regression in load transitions.
+
+Priorities: get Qt CI result, fix any build failures; compile matching engine on networked Linux; acquire target M1 and measurements; only then tune runtime ring/flight resource usage and UMA allocations. No measured N100 gains or M1/M2/M3 completion yet.
