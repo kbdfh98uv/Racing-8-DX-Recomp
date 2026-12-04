@@ -1,0 +1,104 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3182,11 +3182,5 @@
+     };
+ 
+-    static VertexLayout ComputeVertexLayout(const ProgramEntry::Stage& vs, const DrawState& st) {
+-        VertexLayout out;
+-        ComputeVertexLayoutInto(vs, st, out);
+-        return out;
+-    }
+-
+-    /// `out` keeps its capacity: Draw() calls this once per draw.
++    /// `out` keeps its capacity across draws, including the pipeline prebuild walk.
+     static void ComputeVertexLayoutInto(const ProgramEntry::Stage& vs, const DrawState& st, VertexLayout& out) {
+         out.attrs.clear();
+@@ -3527,8 +3521,9 @@
+             const ProgramEntry* prog;
+             DrawState st;
+-            VkPrimitiveTopology topology;
+-            VertexLayout layout;
+-        };
+-        std::vector<Job> jobs;
++            VkPrimitiveTopology topology;
++            std::vector<VkVertexInputAttributeDescription> attrs;
++            std::vector<VkVertexInputBindingDescription> binds;
++        };
++        std::vector<Job> jobs;
+         // Jobs retain discovery order; this set only suppresses duplicate keys.
+         std::unordered_set<std::string> queued;
+@@ -3534,7 +3529,8 @@
+         std::unordered_set<std::string> queued;
+         // Reuse lookup storage across draws; only new jobs own copies.
+-        std::vector<u64> program_key;
+-        std::string key;
+-        DrawState st = persistent_state;
++        std::vector<u64> program_key;
++        std::string key;
++        VertexLayout layout;
++        DrawState st = persistent_state;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -3578,8 +3574,10 @@
+                 const auto topology = MapTopology(static_cast<u32>(c.args[0]));
+                 if (!topology) break;
+-                VertexLayout layout = ComputeVertexLayout(it->second.stages.front(), st);
+-                PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+-                if (pipelines.contains(key) || !queued.insert(key).second) break;
+-                jobs.push_back({key, &it->second, st, *topology, std::move(layout)});
++                ComputeVertexLayoutInto(it->second.stages.front(), st, layout);
++                PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
++                if (pipelines.contains(key) || !queued.insert(key).second) break;
++                // Only misses own vertex descriptions. Stream indices are needed
++                // for Draw's buffer binding, not for pipeline creation.
++                jobs.push_back({key, &it->second, st, *topology, layout.attrs, layout.binds});
+                 break;
+             }
+@@ -3595,5 +3593,5 @@
+         LowSpec::RunJobs(jobs.size(), count, [&](size_t i) {
+             const Job& j = jobs[i];
+-            results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.layout.attrs, j.layout.binds);
++            results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);
+         });
+         for (size_t i = 0; i < jobs.size(); ++i) {
+@@ -4304,6 +4302,7 @@
+         if (!RecordPipelinesPath().empty()) RecordPipeline(prog, st, topology, attrs, binds, motion);
+         const VkFormat depth_format = motion ? VK_FORMAT_UNDEFINED : st.depth ? st.depth->info.format : VK_FORMAT_UNDEFINED;
+-        std::vector<VkPipelineShaderStageCreateInfo> stages;
+-        for (const auto& s : prog.stages) {
++        std::vector<VkPipelineShaderStageCreateInfo> stages;
++        stages.reserve(prog.stages.size());
++        for (const auto& s : prog.stages) {
+             // No tessellation state is set up (and no patch topology is mapped): such a pipeline would be invalid.
+             if (s.stage == Shader::Stage::TessellationControl || s.stage == Shader::Stage::TessellationEval || !s.module) return VK_NULL_HANDLE;
+@@ -4358,9 +4357,10 @@
+             ds.depthCompareOp = MapCompare(static_cast<u32>((st.depth_stencil >> 4) & 0xF));
+         }
+-        std::array<VkPipelineColorBlendAttachmentState, 8> blends{};
+-        std::vector<VkFormat> color_formats;
+-        if (motion) ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+-        for (size_t i = 0; i < st.colors.size() && i < 8 && !motion; ++i) {
+-            color_formats.push_back(st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED);
++        std::array<VkPipelineColorBlendAttachmentState, 8> blends{};
++        std::array<VkFormat, 8> color_formats{};
++        const u32 color_count = motion ? 0 : static_cast<u32>(std::min(st.colors.size(), color_formats.size()));
++        if (motion) ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
++        for (u32 i = 0; i < color_count; ++i) {
++            color_formats[i] = st.colors[i] ? st.color_formats[i] : VK_FORMAT_UNDEFINED;
+             auto& b = blends[i];
+             b.colorWriteMask = (st.channel_mask >> (4 * i)) & 0xF;
+@@ -4378,5 +4378,5 @@
+         }
+         VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+-        cbs.attachmentCount = static_cast<u32>(color_formats.size());
++        cbs.attachmentCount = color_count;
+         cbs.pAttachments = blends.data();
+         const VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+@@ -4386,5 +4386,5 @@
+         dys.pDynamicStates = dyn;
+         VkPipelineRenderingCreateInfo prci{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+-        prci.colorAttachmentCount = static_cast<u32>(color_formats.size());
++        prci.colorAttachmentCount = color_count;
+         prci.pColorAttachmentFormats = color_formats.data();
+         prci.depthAttachmentFormat = depth_format;

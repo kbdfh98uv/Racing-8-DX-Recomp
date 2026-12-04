@@ -39,7 +39,42 @@ def main():
         apply('membership.patch', (patches / '0005-low-spec-render-membership.patch').read_text())
         apply('keys.patch', (patches / '0006-low-spec-render-keys.patch').read_text())
         apply('texture-lifetime.patch', (patches / '0007-low-spec-texture-lifetime.patch').read_text())
+        apply('pipeline-layout.patch', (patches / '0008-low-spec-pipeline-layout.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert 'ComputeVertexLayout(' not in source
+        assert 'ComputeVertexLayoutInto(it->second.stages.front(), st, layout);' in source
+        assert 'results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);' in source
+        assert 'cbs.attachmentCount = color_count;' in source
+        assert 'prci.colorAttachmentCount = color_count;' in source
+        # Exercise the actual attachment count expression for the complete
+        # supported range, including zero attachments, motion and >8 inputs.
+        count_line = next(line.strip() for line in source.splitlines()
+                          if line.strip().startswith('const u32 color_count = motion ?'))
+        count_test = root / 'count_test.cpp'
+        count_test.write_text(r'''
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <vector>
+using u32 = std::uint32_t;
+int main() {
+    struct State { std::vector<int> colors; } st;
+    std::array<int, 8> color_formats{};
+    for (bool motion : {false, true}) {
+        for (unsigned n = 0; n <= 16; ++n) {
+            st.colors.resize(n);
+''' + count_line + r'''
+            unsigned expected = 0;
+            for (std::size_t i = 0; i < st.colors.size() && i < 8 && !motion; ++i) ++expected;
+            assert(color_count == expected);
+        }
+    }
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(count_test), '-o', str(root / 'count_test')], check=True)
+        subprocess.run([str(root / 'count_test')], check=True)
         # Structural lifetime regression checks, not a Vulkan or ASTC execution test.
         decode = source[source.index('    DecodedTexture DecodeTexture('):
                         source.index('    void ApplyTexturePack(')]
@@ -59,7 +94,7 @@ def main():
         assert source.count('ProgramKeyInto(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source
-        assert 'jobs.push_back({key, &it->second, st, *topology, std::move(layout)});' in source
+        assert 'jobs.push_back({key, &it->second, st, *topology, layout.attrs, layout.binds});' in source
         # Compile the actual shared key generator, without the Vulkan dependencies.
         begin = source.index('    static void ProgramKeyInto(')
         end = source.index('\n    }', begin) + len('\n    }')
