@@ -4,7 +4,7 @@
 # No download, no engine stamp override, no replacement of official binaries.
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 2; }
-[[ $# -ge 4 ]] || die "usage: bash tools/low-spec-use-release.sh APPDIR BUILD_DIR PROFILE_DIR setup|verify|build [args...]"
+[[ $# -ge 4 ]] || die "usage: bash tools/low-spec-use-release.sh APPDIR BUILD_DIR PROFILE_DIR setup|verify|build|check|play [args...]"
 app="$(realpath -e "$1")"
 build="$(realpath -e "$2")"
 profile="$(realpath -m "$3")"
@@ -18,6 +18,8 @@ esac
 case "$mode" in
   setup|verify) tool="$build/app/kartrecomp-setup";;
   build) tool="$build/app/kartrecomp-build";;
+  check) tool="$build/app/kartrecomp-setup";;
+  play) tool="$app/AppRun";;
   *) die "Unknown mode: $mode";;
 esac
 export KARTRECOMP_ENGINE="$app/usr/bin/mk8d-engine"
@@ -40,8 +42,31 @@ mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 # A stored storage selection can redirect outside this profile. Refuse it;
 # never silently move or overwrite a separate installation.
 [[ ! -e "$XDG_CONFIG_HOME/kartrecomp/storage.txt" && ! -L "$XDG_CONFIG_HOME/kartrecomp/storage.txt" ]] || die "Profile has a storage override; choose a dedicated profile with default storage"
+# Optional: resolve only our CLI's libraries using the extracted release.
+# The dynamic loader's --library-path is not inherited by engine/compiler children.
+runner=("$tool")
+if [[ "$mode" != play && "${KARTRECOMP_USE_RELEASE_LIBS:-0}" == 1 ]]; then
+  loader=/lib64/ld-linux-x86-64.so.2
+  [[ -x "$loader" && -d "$app/usr/lib" ]] || die "Missing x86-64 loader or release library directory"
+  runner=("$loader" --library-path "$app/usr/lib" "$tool")
+fi
 case "$mode" in
-  setup) exec "$tool" --keep-originals "$@";;
-  verify) [[ $# -eq 0 ]] || die "verify takes no additional arguments"; exec "$tool" verify;;
-  build) exec "$tool" "$@";;
+  check)
+    [[ $# -eq 0 ]] || die "check takes no additional arguments"
+    # Check dynamic dependencies, not engine ABI or an actual game boot.
+    if [[ "${KARTRECOMP_USE_RELEASE_LIBS:-0}" == 1 ]]; then
+      "$loader" --library-path "$app/usr/lib" --list "$tool"
+      "$loader" --library-path "$app/usr/lib" --list "$build/app/kartrecomp-build"
+    else
+      ldd "$tool"
+      ldd "$build/app/kartrecomp-build"
+      for exe in "$tool" "$build/app/kartrecomp-build"; do
+        if ldd "$exe" | grep -q 'not found'; then die "Unresolved dependency: $exe"; fi
+      done
+    fi
+    ;;
+  setup) exec "${runner[@]}" --keep-originals "$@";;
+  verify) [[ $# -eq 0 ]] || die "verify takes no additional arguments"; exec "${runner[@]}" verify;;
+  build) exec "${runner[@]}" "$@";;
+  play) [[ $# -eq 0 ]] || die "play takes no additional arguments"; exec "$tool" play;;
 esac
