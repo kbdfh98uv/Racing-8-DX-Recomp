@@ -21,7 +21,13 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qt6-base-dev zlib1g-dev ninja-build
+          sudo apt-get install -y --no-install-recommends zlib1g-dev ninja-build libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0
+      # Match packaging/linux/build-release-ubuntu2204.sh; distro Qt 6.4 lacks QFileInfo::readSymLink.
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.7.3
+          arch: linux_gcc_64
+          cache: true
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
