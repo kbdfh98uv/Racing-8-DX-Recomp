@@ -107,6 +107,60 @@ private slots:
         QVERIFY(BuildRunner::Build(plan, nullptr).ok);
         QCOMPARE(runs(), second + 2 * first);                                // and so do other options
     }
+    void oneJobBuildLinksModulesSerially() {
+        NEEDS_SH();
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto write = [&](const QString& rel, const QByteArray& contents = {}) {
+            const QString path = dir.filePath(rel);
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) return false;
+            return f.write(contents) == contents.size();
+        };
+        for (const QString& module : {QStringLiteral("main"), QStringLiteral("sdk")}) {
+            const QString prefix = "export/" + module + "/";
+            QVERIFY(write(prefix + "recomp_export.c"));
+            QVERIFY(write(prefix + "recomp_runtime.c"));
+            QVERIFY(write(prefix + "src/recompiled_" + module + ".c"));
+            const QByteArray name = module.toUtf8();
+            QVERIFY(write(prefix + "src/recompiled_" + module + "_0.c",
+                "static uint32_t recomp_gg_seen[4];\nvoid blk_" + name +
+                "_0000000000000000(GuestContext* c){\n}\nconst struct _recomp_ent _seg_" + name + "_0[] = {\n};\n"));
+        }
+        // Any overlapping link processes fail deterministically rather than silently using more RAM.
+        QVERIFY(write("fakecc",
+            "#!/bin/sh\n"
+            "root=$(dirname \"$0\")\n"
+            "out=; compile=; threads=\n"
+            "while [ $# -gt 0 ]; do\n"
+            "  case \"$1\" in -c) compile=1;; -o) shift; out=$1;; -Wl,--threads=*) threads=$1;; esac\n"
+            "  shift\n"
+            "done\n"
+            "if [ -z \"$compile\" ]; then\n"
+            "  [ \"$threads\" = '-Wl,--threads=1' ] || exit 8\n"
+            "  mkdir \"$root/link-lock\" || exit 9\n"
+            "  trap 'rmdir \"$root/link-lock\"' EXIT\n"
+            "  sleep 0.2\n"
+            "  echo linked >> \"$root/links\"\n"
+            "fi\n"
+            "echo object > \"$out\"\n"));
+        QFile fake(dir.filePath("fakecc"));
+        QVERIFY(fake.setPermissions(fake.permissions() | QFileDevice::ExeOwner));
+        BuildPlan plan;
+        plan.exportDir = dir.filePath("export");
+        plan.workDir = dir.filePath("work");
+        plan.outDir = dir.filePath("out");
+        plan.compiler = fake.fileName();
+        plan.jobs = 1;
+        const auto result = BuildRunner::Build(plan, nullptr);
+        QVERIFY2(result.ok, qPrintable(result.message));
+        QFile links(dir.filePath("links"));
+        QVERIFY(links.open(QIODevice::ReadOnly));
+        QCOMPARE(links.readAll().count('\n'), 2);
+        QVERIFY(QFileInfo::exists(dir.filePath("out/" + BuildRunner::ModuleFileName("image"))));
+        QVERIFY(QFileInfo::exists(dir.filePath("out/" + BuildRunner::ModuleFileName("sdk"))));
+    }
     void cancelStopsTheRunningCompilerPromptly() {
         NEEDS_SH();
         QTemporaryDir dir;
