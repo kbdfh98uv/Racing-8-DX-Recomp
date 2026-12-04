@@ -47,7 +47,8 @@ def parse_devices(summary):
 
 def assess(devices):
     hardware = [d for d in devices if d.get("deviceType") != "PHYSICAL_DEVICE_TYPE_CPU"]
-    if len(hardware) != 1 or not devices or hardware[0] is not devices[0]:
+    if (len(hardware) != 1 or not devices or hardware[0] is not devices[0] or
+            devices[0].get('index') != 0 or len({d.get('index') for d in devices}) != len(devices)):
         return False, "Expected exactly one hardware GPU, listed first; selection is ambiguous otherwise."
     d = hardware[0]
     if (d.get("vendorID", "").lower() != "0x8086" or

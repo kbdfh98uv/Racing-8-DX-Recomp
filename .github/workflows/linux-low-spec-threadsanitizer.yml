@@ -1,0 +1,23 @@
+# Separate from packaging: report runtime limitations/failures without calling them passes.
+name: Linux low-spec ThreadSanitizer
+on:
+  workflow_dispatch:
+  push:
+    branches: [low-spec-optimization]
+    paths:
+      - 'patches/suyu/**'
+      - 'tests/test_low_spec_renderer_patch.py'
+      - '.github/workflows/linux-low-spec-threadsanitizer.yml'
+permissions:
+  contents: read
+jobs:
+  copy-pools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extracted copy pools with mock memory and TSan
+        env:
+          KARTRECOMP_POOL_SANITIZER: thread
+          TSAN_OPTIONS: halt_on_error=1
+        run: python3 tests/test_low_spec_renderer_patch.py

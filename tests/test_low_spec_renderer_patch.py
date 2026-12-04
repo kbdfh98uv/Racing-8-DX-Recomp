@@ -50,12 +50,18 @@ def main():
         apply('linear-transfer.patch', (patches / '0016-low-spec-linear-transfer.patch').read_text())
         apply('memory-bounds.patch', (patches / '0017-low-spec-memory-bounds.patch').read_text())
         apply('worker-budget.patch', (patches / '0018-low-spec-worker-budget.patch').read_text())
+        apply('copy-worker-fallback.patch', (patches / '0019-low-spec-copy-worker-fallback.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
         assert source.count('KARTRECOMP_NATIVE_TEXTURE_WORKERS') == 1
         assert source.count('KARTRECOMP_NATIVE_PRECOMPILE_WORKERS') == 1
-        begin = source.index('class SnapshotCopyPool {')
+        assert source.count('workers.reserve(n);') == 2
+        sanitizer = os.environ.get('KARTRECOMP_POOL_SANITIZER', '')
+        if sanitizer not in ('', 'address,undefined', 'thread'):
+            raise ValueError('unsupported pool sanitizer')
+        pool_flags = ['-O2'] if not sanitizer else ['-O1', '-g', '-fno-omit-frame-pointer', '-fno-sanitize-recover=all', '-fsanitize=' + sanitizer, '-no-pie']
+        begin = source.index('class StreamCopyPool {')
         end = source.index('\nclass SnapshotBuffer', begin)
         snap = root / 'snapshot_test.cpp'
         snap.write_text(r'''
@@ -66,6 +72,7 @@ def main():
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 #include <cassert>
@@ -73,6 +80,7 @@ using u8=std::uint8_t; using u32=std::uint32_t; using u64=std::uint64_t;
 namespace KrPlatform { void SetCurrentThreadName(const char*) {} }
 namespace Core::NvnHost {
 bool ReadGpuMemory(u64 gpu, u8* dst, u64 bytes) {
+    if (gpu >> 63) return false;
     for (u64 i=0; i<bytes; ++i) dst[i]=static_cast<u8>((gpu+i)*31u);
     return true;
 }
@@ -82,6 +90,30 @@ void ReadGpuMemoryInSubmit(u64 gpu,u8* dst,u64 bytes) {
 }
 ''' + source[begin:end] + r'''
 int main() {
+    {
+        StreamCopyPool pool;
+        constexpr size_t capacity = 512 * 1024;
+        std::vector<u8> output(capacity + 32, 0x5a);
+        pool.SetBase(output.data() + 16);
+        for (unsigned round=0; round<200; ++round) {
+            std::fill(output.begin(), output.end(), 0x5a);
+            const unsigned count=1+round%7;
+            const size_t bytes=round%2 ? 4096 : 65536;
+            for (unsigned j=0;j<count;++j) {
+                const u64 gpu=(j==2 ? 1ull<<63 : u64(round)*99991+j*101);
+                pool.Push({gpu,j*bytes,bytes});
+            }
+            pool.Finish();
+            pool.Finish();
+            for (unsigned j=0;j<count;++j)
+                for (size_t i=0;i<bytes;++i)
+                    assert(output[16+j*bytes+i] == (j==2 ? 0 : static_cast<u8>((u64(round)*99991+j*101+i)*31u)));
+            assert(pool.TakeFailures()==(count>2 ? 1u : 0u));
+            assert(pool.TakeFailures()==0);
+            for (size_t i=0;i<16;++i) assert(output[i]==0x5a);
+            for (size_t i=16+count*bytes;i<output.size();++i) assert(output[i]==0x5a);
+        }
+    }
     for (bool zero_fill : {false,true}) {
         SnapshotCopyPool p(zero_fill);
         for (unsigned n=0;n<150;++n) {
@@ -100,11 +132,15 @@ int main() {
     }
 }
 ''')
-        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                        '-Werror', '-pthread', str(snap), '-o', str(root / 'snapshot_test')], check=True)
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', *pool_flags, '-Wall', '-Wextra',
+                        '-Werror', '-pthread', str(snap), '-o', str(root / 'snapshot_test')], check=True, timeout=120)
         for workers in ('0','1','2','3'):
-            env_snap = dict(os.environ, KARTRECOMP_SNAP_THREADS=workers)
-            subprocess.run([str(root / 'snapshot_test')], env=env_snap, check=True, timeout=60)
+            env_snap = dict(os.environ, KARTRECOMP_SNAP_THREADS=workers, KARTRECOMP_UPLOAD_THREADS=workers)
+            subprocess.run([str(root / 'snapshot_test')], env=env_snap, check=True, timeout=120)
+        print('Copy pool tests PASS (mock memory, 800 upload and 1200 snapshot batches)')
+        if sanitizer:
+            print('Copy pool sanitizer PASS: ' + sanitizer)
+            return
         assert source.count('predecoded_bytes -= ') == 2
         assert source.count('predecoded_bytes += ') == 1
         assert 'predecoded_bytes -= entry.tex.output.capacity();' in source

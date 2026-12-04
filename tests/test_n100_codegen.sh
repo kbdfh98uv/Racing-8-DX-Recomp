@@ -10,7 +10,7 @@ if [[ "$(uname -m)" != x86_64 ]]; then
   exit 0
 fi
 loader=/lib64/ld-linux-x86-64.so.2
-if [[ ! -x "$loader" ]] || ! "$loader" --help | grep -q 'x86-64-v3 (supported'; then
+if [[ ! -x "$loader" ]] || ! "$loader" --help | grep 'x86-64-v3 (supported' >/dev/null; then
   echo "SKIP: x86-64-v3 execution support not confirmed"
   exit 0
 fi

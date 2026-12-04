@@ -31,6 +31,12 @@ jobs:
         run: python3 tests/test_n100_anv_profile.py -v
       - name: Renderer patch and worker helper tests
         run: python3 tests/test_low_spec_renderer_patch.py
+      - name: Synthetic code generation regression
+        run: bash tests/test_n100_codegen.sh
+      - name: Copy pool ASan and UBSan
+        env:
+          KARTRECOMP_POOL_SANITIZER: address,undefined
+        run: python3 tests/test_low_spec_renderer_patch.py
       - name: Dependencies
         run: |
           sudo apt-get update

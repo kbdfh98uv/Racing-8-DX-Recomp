@@ -1,0 +1,35 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -505,7 +505,15 @@
+     StreamCopyPool() {
+         const char* v = std::getenv("KARTRECOMP_UPLOAD_THREADS");
+         const int n = v ? std::clamp(std::atoi(v), 0, 3) : 2;
+-        for (int i = 0; i < n; ++i) workers.emplace_back([this] { Work(); });
++        // Reserve before starting any thread, then tolerate partial startup.
++        workers.reserve(n);
++        for (int i = 0; i < n; ++i) {
++            try {
++                workers.emplace_back([this] { Work(); });
++            } catch (const std::system_error&) {
++                break;
++            }
++        }
+     }
+     ~StreamCopyPool() {
+         {
+@@ -606,8 +614,13 @@
+         const char* v = std::getenv("KARTRECOMP_SNAP_THREADS");
+         const int n = v ? std::clamp(std::atoi(v), 0, 3) : 2;
++        workers.reserve(n);
+         for (int i = 0; i < n; ++i) {
+-            workers.emplace_back([this] { Work(); });
++            try {
++                workers.emplace_back([this] { Work(); });
++            } catch (const std::system_error&) {
++                break;
++            }
+         }
+     }
+     ~SnapshotCopyPool() {
+         {

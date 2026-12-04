@@ -41,7 +41,8 @@ class ProfileTest(unittest.TestCase):
             self.assertFalse(profile.assess(profile.parse_devices(ANV.replace(old, new)))[0])
 
     def test_reject_ambiguous_or_missing_devices(self):
-        for summary in ("", CPU, ANV + ANV.replace("GPU0:", "GPU1:"), CPU + ANV):
+        for summary in ("", CPU, ANV + ANV.replace("GPU0:", "GPU1:"), CPU + ANV,
+                        ANV.replace("GPU0:", "GPU2:"), ANV + CPU.replace("GPU1:", "GPU0:")):
             self.assertFalse(profile.assess(profile.parse_devices(summary))[0])
 
     def test_profile_is_reversible_and_preserves_environment(self):
