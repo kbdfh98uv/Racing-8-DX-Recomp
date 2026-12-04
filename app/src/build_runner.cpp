@@ -76,7 +76,7 @@ QStringList CommonArgs(bool hot, const QString& includeDir) {
     // are compiled cheaply.
     // KARTRECOMP_COLD_OPT=<flag> (e.g. -O1): what the cold pieces are compiled with, for measuring; the default is -O0.
     const QString cold = qEnvironmentVariable("KARTRECOMP_COLD_OPT", QStringLiteral("-O0"));
-    a << (hot ? QStringLiteral("-O3") : cold);
+    a << (hot ? BuildRunner::HotOptimization() : cold);
     // Fast code (docs/NATIVE_ENGINE.md "Fast code"): the blocks leave their own code check to one check of the whole module at
     // start, and (where the engine has the fault handler) game memory is read in place instead of through a helper call.
     if (BuildRunner::FastCode()) a << "-DRECOMP_GUARD_WHOLE=1";
@@ -100,6 +100,15 @@ QString BuildRunner::TargetArch() {
 #else
     return QStringLiteral("x86-64-v3");
 #endif
+}
+
+QString BuildRunner::HotOptimization() {
+    return qEnvironmentVariable("KARTRECOMP_HOT_OPT", QStringLiteral("-O3"));
+}
+
+bool BuildRunner::ValidHotOptimization() {
+    const QString opt = HotOptimization();
+    return opt == QLatin1String("-O2") || opt == QLatin1String("-O3");
 }
 
 bool BuildRunner::FastCode() { return qEnvironmentVariable("KARTRECOMP_NO_FAST_CODE") != QLatin1String("1"); }
@@ -311,6 +320,8 @@ void BuildPlan::useToolchain(const QString& t) {
 
 BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(int, int, const QString&)>& progress,
                                const std::atomic<bool>* cancel) {
+    if (!ValidHotOptimization())
+        return {false, QStringLiteral("KARTRECOMP_HOT_OPT must be -O2 or -O3")};
     // What the work folder holds is only valid for the engine, toolchain and hot list it was made with.
     if (!plan.stamp.isEmpty()) {
         const QString stampFile = QDir(plan.workDir).filePath("STAMP");
