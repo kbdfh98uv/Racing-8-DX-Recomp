@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QStorageInfo>
 #include <QtTest>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include "build_runner.h"
 #include "test_support.h"
@@ -158,6 +160,13 @@ private slots:
         QVERIFY(!ReadAll(args).contains("-fprofile-use"));
         QCOMPARE(ReadAll(profile), QByteArray("profile-data"));
         QVERIFY(IsBuilt(f.layout, "v1"));
+        const auto variant = QJsonDocument::fromJson(ReadAll(f.layout.moduleDir() + "/build-variant.json")).object();
+        QCOMPARE(variant.value("engineVersion").toString(), QString("v1"));
+        QCOMPARE(variant.value("schema").toInt(), 1);
+        QVERIFY(variant.value("pgoRequested").isBool());
+        QVERIFY(!variant.value("pgoRequested").toBool());
+        QVERIFY(variant.value("profileHash16").toString().isEmpty());
+        QVERIFY(variant.value("testBootPassed").toBool());
     }
     void invalidHotOptimizationFailsBeforeInstallingFiles() {
         NEEDS_SH();
@@ -251,6 +260,7 @@ private slots:
         QVERIFY(!r.ok);
         QVERIFY2(r.message.contains("boot failed"), qPrintable(r.message));
         QVERIFY(!IsBuilt(f.layout, "v1"));
+        QVERIFY(!QFile::exists(f.layout.moduleDir() + "/build-variant.json"));
     }
 };
 QTEST_APPLESS_MAIN(TestSetupPipeline)
