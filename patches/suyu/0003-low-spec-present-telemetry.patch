@@ -1,0 +1,46 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -9811,3 +9811,4 @@
+             pres = vk.vkQueuePresentKHR(queue_handle, &pi);
+-        }
++        }
++        RecordLowSpecPresent(pres);
+         if (fg_generated && fg_real) {
+@@ -10141,3 +10142,35 @@
+     u64 ring_size = 512ull << 20;
+-
++
++    // Optional diagnostics: successful native queue-present intervals, not display scanout timings.
++    // Keep this off during normal play; the file is local and contains no game assets or code.
++    std::ofstream low_spec_present_log;
++    bool low_spec_present_opened = false;
++    std::chrono::steady_clock::time_point low_spec_last_present{};
++    u64 low_spec_present_rows = 0;
++    void RecordLowSpecPresent(VkResult result) {
++        static const char* const path = std::getenv("KARTRECOMP_LOW_SPEC_PRESENT_CSV");
++        if (!path || !*path) return;
++        const auto now = std::chrono::steady_clock::now();
++        if (!low_spec_present_opened) {
++            low_spec_present_opened = true;
++            low_spec_present_log.open(path, std::ios::out | std::ios::trunc);
++            if (low_spec_present_log)
++                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows\n";
++        }
++        if (!low_spec_present_log) return;
++        // Do not count interpolated frames or bridge across failed presents / FG periods.
++        if (fg_on || fg_generated || result != VK_SUCCESS) {
++            low_spec_last_present = {};
++            return;
++        }
++        if (low_spec_last_present.time_since_epoch().count() != 0) {
++            const double ms = std::chrono::duration<double, std::milli>(now - low_spec_last_present).count();
++            const u64 capacity = ring_size / kFlights;
++            const u64 used = ring_head - flight * capacity;
++            low_spec_present_log << fmt::format("{},{:.6f},{},{},{}\n", frames, ms, used, capacity, ring_overflows);
++            if (++low_spec_present_rows % 120 == 0) low_spec_present_log.flush();
++        }
++        low_spec_last_present = now;
++    }
++
+     // Guest side
