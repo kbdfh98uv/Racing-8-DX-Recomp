@@ -15,3 +15,15 @@ for p in "$here"/patches/suyu/*.patch; do
   echo "applying $(basename "$p")"
   git -C "$dir" apply --whitespace=nowarn "$p"
 done
+
+# The engine's strict module loader is required by CMake and suyu.cpp.
+# A clean checkout must contain the real implementation, not a generated stub.
+missing=()
+for f in src/frontend_common/kart_static_recomp.cpp src/frontend_common/kart_static_recomp.h; do
+  [ -s "$dir/$f" ] || missing+=("$f")
+done
+if (("${#missing[@]}")); then
+  printf 'Missing required strict-static engine source: %s\n' "${missing[@]}" >&2
+  printf 'Pinned revision: %s. Obtain the matching authored source from upstream; do not bypass module validation.\n' "$sha" >&2
+  exit 1
+fi
