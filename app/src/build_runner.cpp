@@ -32,6 +32,39 @@
 namespace {
 constexpr qint64 kGiB = 1024LL * 1024 * 1024;
 
+// Compiler warnings can be many megabytes for generated units. Discard unused stdout
+// and keep only a bounded tail of stderr; retain the disk-full signal even if it scrolls out.
+struct CompilerDiagnostics {
+    static constexpr qsizetype kTailBytes = 64 * 1024;
+    QByteArray tail;
+    bool truncated = false;
+    bool diskFull = false;
+    void consume(QProcess& p) {
+        const QByteArray chunk = p.readAllStandardError();
+        if (chunk.isEmpty()) return;
+        if (!diskFull) {
+            // Include the previous tail in case a diagnostic spans two reads.
+            diskFull = chunk.contains("No space left") ||
+                       (tail.right(12) + chunk.left(13)).contains("No space left");
+        }
+        if (chunk.size() >= kTailBytes) {
+            truncated = truncated || !tail.isEmpty() || chunk.size() > kTailBytes;
+            tail = chunk.right(kTailBytes);
+        } else {
+            const qsizetype excess = tail.size() + chunk.size() - kTailBytes;
+            if (excess > 0) {
+                tail.remove(0, excess);
+                truncated = true;
+            }
+            tail.append(chunk);
+        }
+    }
+    QString message() const {
+        const QString text = QString::fromLocal8Bit(tail).trimmed();
+        return truncated ? QStringLiteral("[earlier compiler diagnostics truncated]\n") + text : text;
+    }
+};
+
 QStringList CommonArgs(bool hot, const QString& includeDir) {
     QStringList a = {"-std=gnu11", "-O2", "-foptimize-sibling-calls", "-ffunction-sections", "-march=" + BuildRunner::TargetArch(), "-Wno-error",
                      "-ffp-contract=off", "-fno-fast-math", "-fvisibility=hidden", "-DNDEBUG", "-DSUYU_HOSTED_RECOMP=1",
@@ -214,8 +247,11 @@ bool BuildRunner::RunCompileJob(const QString& compiler, const CompileJob& job, 
     QFile::remove(job.marker);
     QFile::remove(job.object);
     QDir().mkpath(QFileInfo(job.object).absolutePath());
+    CompilerDiagnostics diagnostics;
     QProcess p;
     p.setProcessChannelMode(QProcess::SeparateChannels);
+    p.setStandardOutputFile(QProcess::nullDevice());
+    QObject::connect(&p, &QProcess::readyReadStandardError, &p, [&] { diagnostics.consume(p); });
     DieWithParent(p);
     // Relative to the cache folder: clang names a profile's static functions after the source path it is given, so a profile
     // recorded in one install folder (data/mk8d-<version>/game.profdata) only matches the others if that path leaves the folder out.
@@ -227,6 +263,7 @@ bool BuildRunner::RunCompileJob(const QString& compiler, const CompileJob& job, 
         return false;
     }
     while (!p.waitForFinished(200)) {
+        if (p.state() == QProcess::NotRunning) break;
         if (cancel && cancel->load()) {
             p.kill();
             p.waitForFinished();
@@ -235,14 +272,14 @@ bool BuildRunner::RunCompileJob(const QString& compiler, const CompileJob& job, 
             return false;
         }
     }
+    diagnostics.consume(p);
     if (p.exitStatus() != QProcess::NormalExit) {
         QFile::remove(job.object);
         if (error) *error = QCoreApplication::translate("Messages", "The compiler was stopped, most likely because the PC ran out of memory. Close other programs and press Build again: it resumes where it stopped.");
         return false;
     }
     if (p.exitCode() != 0 || !QFile::exists(job.object)) {
-        const QString text = QString::fromLocal8Bit(p.readAllStandardError()).trimmed();
-        if (error) *error = text.contains(QStringLiteral("No space left")) ? QCoreApplication::translate("Messages", "Out of disk space. Free some space and press Build again: it resumes where it stopped.") : text;
+        if (error) *error = diagnostics.diskFull ? QCoreApplication::translate("Messages", "Out of disk space. Free some space and press Build again: it resumes where it stopped.") : diagnostics.message();
         QFile::remove(job.object);
         return false;
     }
