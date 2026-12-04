@@ -10,6 +10,9 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QProcess>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
 #include <QThread>
 
 #include "build_runner.h"
@@ -189,8 +192,9 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     // without direct memory), so only fast code uses it. Functions whose code no longer matches the profile are compiled without it
     // (each one warns under -Wbackend-plugin, silenced: there would be one line per function).
     const QString profile = QFileInfo(hotList).dir().filePath(QStringLiteral("game.profdata"));
-    if (qEnvironmentVariable("KARTRECOMP_NO_PGO") != QLatin1String("1") &&
-        !hotList.isEmpty() && BuildRunner::FastCode() && QFileInfo::exists(profile)) {
+    const bool usePgo = qEnvironmentVariable("KARTRECOMP_NO_PGO") != QLatin1String("1") &&
+                        !hotList.isEmpty() && BuildRunner::FastCode() && QFileInfo::exists(profile);
+    if (usePgo) {
         plan.compileArgs << "-fprofile-use=" + profile << QStringLiteral("-Wno-backend-plugin");
         plan.stamp += "|pgo " + FileHash(profile);
     }
@@ -222,6 +226,26 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
         QDir(layout.exportDir()).removeRecursively();
         QDir(layout.workDir()).removeRecursively();
     }
+
+    // Local experiment provenance; never share this file with generated game modules.
+    // Record requested options separately from extra overrides, which may supersede them.
+    const QJsonObject variant{
+        {"schema", 1}, {"engineVersion", paths.engineVersion}, {"update", updateName},
+        {"targetArch", BuildRunner::TargetArch()}, {"hotOpt", BuildRunner::HotOptimization()},
+        {"coldOpt", qEnvironmentVariable("KARTRECOMP_COLD_OPT", QStringLiteral("-O0"))},
+        {"fastCode", BuildRunner::FastCode()}, {"directMemory", BuildRunner::DirectMemory()},
+        {"regions", BuildRunner::FastCode() && !hotList.isEmpty() && qEnvironmentVariable("KARTRECOMP_NO_REGIONS") != QLatin1String("1")},
+        {"pgoRequested", usePgo}, {"profileHash16", usePgo ? FileHash(profile) : QString()},
+        {"hotListHash16", FileHash(hotList)}, {"extraCflags", qEnvironmentVariable("KARTRECOMP_EXTRA_CFLAGS")},
+        {"extraLdflags", qEnvironmentVariable("KARTRECOMP_EXTRA_LDFLAGS")},
+        {"toolchainVersion", FileText(paths.toolchain + "/TOOLCHAIN_VERSION")},
+        {"pipelinePrecompileSkipped", in.skipPipelinePrecompile},
+        {"testBootPassed", true}
+    };
+    QSaveFile metadata(layout.moduleDir() + "/build-variant.json");
+    const QByteArray metadataBytes = QJsonDocument(variant).toJson();
+    if (!metadata.open(QIODevice::WriteOnly) || metadata.write(metadataBytes) != metadataBytes.size() || !metadata.commit())
+        return {false, QStringLiteral("Cannot write build-variant.json")};
 
     QFile stamp(layout.moduleDir() + "/module.json");
     if (!stamp.open(QIODevice::WriteOnly)) return {false, QCoreApplication::translate("Messages", "Cannot write %1.").arg(stamp.fileName())};
