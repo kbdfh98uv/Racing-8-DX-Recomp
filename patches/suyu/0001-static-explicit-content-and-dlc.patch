@@ -16509,10 +16509,10 @@ index 0000000000..012165c098
 +} // namespace KartRecomp
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 new file mode 100644
-index 0000000000..a7d128135c
+index 0000000000..c1256049f3
 --- /dev/null
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -0,0 +1,10668 @@
+@@ -0,0 +1,10719 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "common/kart_tune_sites.h"
 +#include "suyu_cmd/native_gpu/vk_shadow_backend.h"
@@ -18850,6 +18850,7 @@ index 0000000000..a7d128135c
 +    uint64_t surface_generation = 0; ///< NativeSurface::Generation of the window `surface` was made for
 +    std::atomic<s32> crop_x{0}, crop_y{0}, crop_w{0}, crop_h{0}; ///< nvnWindowSetCrop (0 = none)
 +    Image crop_img;                                              ///< the cropped picture (see CropToPicture)
++    Image checker_img;                                           ///< 1x1 light square for the checker in the side bars (DrawSideChecker)
 +
 +    bool CreateSwapchain() {
 +        VkSurfaceCapabilitiesKHR caps;
@@ -19117,7 +19118,7 @@ index 0000000000..a7d128135c
 +            static int created_lines = 0;
 +            if (face_trace && t.height == 256 && (t.width == 128 || t.width == 256) && created_lines++ < 100)
 +                fmt::print(stderr, "face-trace frame {} image created {}x{} fmt {} levels {} render_target {} pool={:#x} off={:#x} caller {:#x}\n", frames, t.width, t.height,
-+                           t.format, t.levels, render_target ? 1 : 0, t.pool, t.offset, reinterpret_cast<u64>(__builtin_return_address(0)) & 0xffffff);
++                           t.format, t.levels, render_target ? 1 : 0, t.pool, t.offset, u64{0});
 +        }
 +        auto [it, _] = images.emplace(key, img);
 +        pending_init.push_back(&it->second);
@@ -21008,19 +21009,19 @@ index 0000000000..a7d128135c
 +        if (!trace) return DrawImpl(st, c);
 +        const auto d0 = skip_deferred, n0 = skip_no_target, p0 = skip_no_program;
 +        const auto td0 = textures_dummy, tn0 = textures_native, tu0 = textures_uploaded;
-+        const bool ok = DrawImpl(st, c);
++        const bool draw_ok = DrawImpl(st, c);
 +        static int lines = 0;
 +        static int null_lines = 0;
-+        if ((st.colors.empty() || !st.colors[0]) && !ok && null_lines++ < 150)
++        if ((st.colors.empty() || !st.colors[0]) && !draw_ok && null_lines++ < 150)
 +            fmt::print(stderr, "face-trace frame {} draw without a colour target: ok 0 deferred {} no-target {} no-program {} colours {} depth {}\n", frames,
 +                     skip_deferred - d0, skip_no_target - n0, skip_no_program - p0, st.colors.size(), st.depth ? 1 : 0);
 +        if (!st.colors.empty() && st.colors[0] && st.colors[0]->guest_width >= 128 && st.colors[0]->guest_width <= 256 && st.colors[0]->guest_height == 256 && lines++ < 4000) {
 +            fmt::print(stderr, "face-trace frame {} rt {}x{} scaled {} ok {} deferred {} no-target {} no-program {} prog {} vp {},{} {}x{} sc {},{} {}x{} tex dummy {} native {} uploaded {} blend0 {:x} ch {:x}\n", frames, st.colors[0]->width,
-+                     st.colors[0]->height, st.colors[0]->scaled ? 1 : 0, ok ? 1 : 0, skip_deferred - d0, skip_no_target - n0, skip_no_program - p0,
++                     st.colors[0]->height, st.colors[0]->scaled ? 1 : 0, draw_ok ? 1 : 0, skip_deferred - d0, skip_no_target - n0, skip_no_program - p0,
 +                     st.program.empty() ? 0 : 1, st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3], st.scissor[0], st.scissor[1], st.scissor[2], st.scissor[3],
 +                     textures_dummy - td0, textures_native - tn0, textures_uploaded - tu0, st.blend[0], st.channel_mask);
 +        }
-+        return ok;
++        return draw_ok;
 +    }
 +    bool DrawImpl(DrawState& st, const Command& c) {
 +        hit_deferred = false;
@@ -21316,10 +21317,10 @@ index 0000000000..a7d128135c
 +                                    ++late_changed;
 +                                    if (late_logged < 60) {
 +                                        ++late_logged;
-+                                        size_t first = 0;
-+                                        while (first < n && late_buf[first] == current_frame->snapshot.data()[u.snapshot - 1 + first]) ++first;
++                                        size_t first_diff = 0;
++                                        while (first_diff < n && late_buf[first_diff] == current_frame->snapshot.data()[u.snapshot - 1 + first_diff]) ++first_diff;
 +                                        LOG_INFO(Frontend, "ubo late change: frame {} pass {} draw {} ubo {:#x} size {} first diff at +{:#x}",
-+                                                 frames, pass_index, pass_draws, u.address, n, first);
++                                                 frames, pass_index, pass_draws, u.address, n, first_diff);
 +                                    }
 +                                }
 +                            }
@@ -23400,9 +23401,17 @@ index 0000000000..a7d128135c
 +        // 3D previews use fixed 16:9 cameras: those frames are drawn 16:9 as always and shown in the middle.
 +        if (cam_prev_ok) wide_race_frames = 30;
 +        else if (wide_race_frames > 0) --wide_race_frames;
-+        // KARTRECOMP_UI_WIDE=1 (the launcher sets it with its ultrawide UI layouts, which are squeezed by 16:9 / aspect): every
-+        // frame is wide, menus included, and the UI is stretched across it (no 16:9 pillar in the middle).
-+        cur_wide = (wide_race_frames > 0 || UiWide()) ? wide_x : 1.0f;
++        // KARTRECOMP_UI_WIDE=1 (the launcher sets it with its ultrawide HUD layouts, which are squeezed by 16:9 / aspect): the race
++        // HUD is stretched across the wide picture. Menus and the title screen keep the game's own 16:9 layouts: they are drawn 16:9
++        // and shown in the middle, with a checker pattern in the side bars (PresentBody).
++        cur_wide = wide_race_frames > 0 ? wide_x : 1.0f;
++        // The game's cameras get the wide aspect only while a race runs. Menus draw 16:9 frames, so their 3D previews (character and
++        // kart select) would come out squeezed with the wide aspect. The game reads the value when it builds the next frame, so a
++        // switch is one frame late.
++        if (wide_x > 1.0f && (cur_wide > 1.0f) != tune_aspect_wide) {
++            tune_aspect_wide = cur_wide > 1.0f;
++            KartTune::Set(KartTune::kSlotAspect, tune_aspect_wide ? wide_x : 1.0f);
++        }
 +        ComputeScales(frame);
 +        post_phase = false;
 +        up_alias = nullptr;
@@ -24971,6 +24980,45 @@ index 0000000000..a7d128135c
 +        return &crop_img;
 +    }
 +
++    /// Fills the bars left and right of the picture (x < left, x >= left + width) with a dark checker pattern: the whole target is
++    /// cleared to the dark colour, then the light squares are blitted from a 1x1 image (NEAREST). Squares are a ninth of the height.
++    void DrawSideChecker(VkImage target, int left, int width, u32 total_w, u32 total_h) {
++        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++        if (!checker_img.image && !CreateAuxImage(checker_img, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, false)) return;
++        const VkClearColorValue dark{{0.07f, 0.08f, 0.11f, 1.0f}};
++        const VkClearColorValue light{{0.15f, 0.17f, 0.22f, 1.0f}};
++        vk.vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dark, 1, &range);
++        Barrier(checker_img.image, range, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++        vk.vkCmdClearColorImage(cmd, checker_img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &light, 1, &range);
++        Barrier(checker_img.image, range, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
++        MemoryBarrier();
++        const int sq = std::max(16, static_cast<int>(total_h) / 9);
++        const int right = left + width;
++        for (int row = 0, y = 0; y < static_cast<int>(total_h); ++row, y += sq) {
++            // Squares are anchored at the picture's edge, so the pattern meets it with whole squares.
++            for (int side = 0; side < 2; ++side) {
++                for (int col = 0;; ++col) {
++                    const int x0 = side == 0 ? left - (col + 1) * sq : right + col * sq;
++                    const int x1 = x0 + sq;
++                    if (side == 0 ? x1 <= 0 : x0 >= static_cast<int>(total_w)) break;
++                    if (((row + col) & 1) == 0) continue;
++                    const int cx0 = std::max(x0, 0), cx1 = std::min(x1, static_cast<int>(total_w));
++                    const int cy1 = std::min(y + sq, static_cast<int>(total_h));
++                    if (cx1 <= cx0 || cy1 <= y) continue;
++                    VkImageBlit blit{};
++                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++                    blit.srcOffsets[1] = {1, 1, 1};
++                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++                    blit.dstOffsets[0] = {cx0, y, 0};
++                    blit.dstOffsets[1] = {cx1, cy1, 1};
++                    vk.vkCmdBlitImage(cmd, checker_img.image, VK_IMAGE_LAYOUT_GENERAL, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
++                                      &blit, VK_FILTER_NEAREST);
++                }
++            }
++        }
++        MemoryBarrier();
++    }
++
 +    void PresentBody(VkImage target, Image* src, const Image* mask, float mask_mode, int set_index, bool allow_fsr1) {
 +        src = CropToPicture(src);
 +        const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -25004,6 +25052,8 @@ index 0000000000..a7d128135c
 +                dh = h;
 +            }
 +        }
++        // A 16:9 menu frame in an ultrawide window: a checker pattern in the side bars until a race starts.
++        if (ScaleActive(wide_x) && dx > 0) DrawSideChecker(target, dx, dw, extent.width, extent.height);
 +        if (hdr_active && DrawHdr(src, target, dx, dy, dw, dh, mask, mask_mode, set_index)) {
 +        } else if (!(allow_fsr1 && fsr1_selected && !frame_upscaled && DrawFsr(src, target, dx, dy, dw, dh))) {
 +            VkImageBlit blit{};
@@ -26820,6 +26870,7 @@ index 0000000000..a7d128135c
 +    u64 late_checked = 0, late_changed = 0, late_logged = 0, late_vb_checked = 0, late_vb_changed = 0, late_vb_logged = 0;
 +    float wide_x = 1.0f;          ///< ultrawide: screen-size targets are this much wider than the game's (1 = 16:9)
 +    bool wide_init = false, wide_auto = false;
++    bool tune_aspect_wide = true;   ///< the game's camera aspect slot currently holds wide_x (else 1)
 +    float cur_wide = 1.0f;          ///< this frame's factor: wide_x in a race, 1 in menus
 +    int wide_race_frames = 0;       ///< frames left in which the picture counts as a race (see BeginFrameScale)
 +    int draw_textures = 0;          ///< textures the draw being set up reads
