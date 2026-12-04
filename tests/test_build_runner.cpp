@@ -106,6 +106,30 @@ private slots:
         plan.compileArgs << "-DSOMETHING=1";
         QVERIFY(BuildRunner::Build(plan, nullptr).ok);
         QCOMPARE(runs(), second + 2 * first);                                // and so do other options
+        const QString profile = dir.filePath("game.profdata");
+        touch("game.profdata", "profile-A");
+        plan.compileArgs << "-fprofile-use=" + profile;
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        const auto profiled = runs();
+        QCOMPARE(profiled, second + 3 * first);
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled);
+        touch("game.profdata", "profile-B"); // same filename AND size, different contents
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + first);
+        QFile compiler(plan.compiler);
+        QVERIFY(compiler.open(QIODevice::ReadOnly));
+        QByteArray script = compiler.readAll();
+        compiler.close();
+        const auto oldSize = script.size();
+        QVERIFY(script.contains("echo o >"));
+        script.replace("echo o >", "echo p >");
+        QCOMPARE(script.size(), oldSize);
+        touch("fakecc", script);
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + 2 * first);
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + 2 * first);
     }
     void oneJobBuildLinksModulesSerially() {
         NEEDS_SH();
