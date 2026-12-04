@@ -44,6 +44,27 @@ private slots:
         BuildRunner::OrderForScheduling(jobs);
         QCOMPARE(jobs, (QList<const CompileJob*>{&hotSmall, &big, &small}));
     }
+    void hotOptimizationChangesOnlyHotTierAndRejectsInvalidValue() {
+        const QByteArray previous = qgetenv("KARTRECOMP_HOT_OPT");
+        qunsetenv("KARTRECOMP_HOT_OPT");
+        const auto original = BuildRunner::PlanCompileJobs("src", "obj", {"cold.c", "hot.c"}, {"hot.c"});
+        qputenv("KARTRECOMP_HOT_OPT", "-O2");
+        const auto candidate = BuildRunner::PlanCompileJobs("src", "obj", {"cold.c", "hot.c"}, {"hot.c"});
+        const bool valid = BuildRunner::ValidHotOptimization();
+        qputenv("KARTRECOMP_HOT_OPT", "-Ofast");
+        const auto invalid = BuildRunner::Build({}, nullptr);
+        if (previous.isNull()) qunsetenv("KARTRECOMP_HOT_OPT");
+        else qputenv("KARTRECOMP_HOT_OPT", previous);
+        QVERIFY(valid);
+        QVERIFY(!invalid.ok);
+        QVERIFY(invalid.message.contains("KARTRECOMP_HOT_OPT"));
+        QCOMPARE(original[0].args, candidate[0].args);
+        QVERIFY(original[1].args.contains("-O3"));
+        QVERIFY(!candidate[1].args.contains("-O3"));
+        QVERIFY(candidate[1].args.contains("-O2"));
+        QVERIFY(candidate[1].args.contains("-fno-fast-math"));
+        QVERIFY(candidate[1].args.contains("-ffp-contract=off"));
+    }
     void refusesBelowThreeGigabytesFree() {
         constexpr qint64 GiB = 1024LL * 1024 * 1024;
         QCOMPARE(BuildRunner::JobsForRam(2 * GiB + GiB / 2, 8), 0);
