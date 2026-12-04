@@ -33,6 +33,9 @@ out="$(RECOMPLAUNCHER_DATA=/wrong bash "$bridge" "$app" "$build" "$profile" setu
 [[ "$out" == $'--keep-originals\n--base\nprivate base.nsp' ]]
 [[ "$(bash "$bridge" "$app" "$build" "$profile" verify)" == verify ]]
 [[ "$(cat "$app/usr/bin/ENGINE_VERSION")" == original-abi6 ]]
+cp "$build/app/kartrecomp-setup" "$app/AppRun"
+[[ "$(bash "$bridge" "$app" "$build" "$profile" play)" == play ]]
+if bash "$bridge" "$app" "$build" "$profile" play --unexpected; then echo "extra play arguments accepted" >&2; exit 1; fi
 mkdir -p "$profile/config/kartrecomp"
 printf '/outside\n' > "$profile/config/kartrecomp/storage.txt"
 if bash "$bridge" "$app" "$build" "$profile" verify; then echo "storage override accepted" >&2; exit 1; fi
