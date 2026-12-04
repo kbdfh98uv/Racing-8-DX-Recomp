@@ -37,7 +37,9 @@ unset RECOMPLAUNCHER_DATA
 export XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache"
 umask 077
 mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
-# The CLI still honours its normal storage selection within this profile.
+# A stored storage selection can redirect outside this profile. Refuse it;
+# never silently move or overwrite a separate installation.
+[[ ! -e "$XDG_CONFIG_HOME/kartrecomp/storage.txt" && ! -L "$XDG_CONFIG_HOME/kartrecomp/storage.txt" ]] || die "Profile has a storage override; choose a dedicated profile with default storage"
 case "$mode" in
   setup) exec "$tool" --keep-originals "$@";;
   verify) [[ $# -eq 0 ]] || die "verify takes no additional arguments"; exec "$tool" verify;;
