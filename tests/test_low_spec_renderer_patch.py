@@ -42,6 +42,8 @@ def main():
         apply('pipeline-layout.patch', (patches / '0008-low-spec-pipeline-layout.patch').read_text())
         apply('pipeline-state.patch', (patches / '0009-low-spec-pipeline-state.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert source.count('static void WritePipelineRecord(') == 1
+        assert source.count('WritePipelineRecord(line);') == 1
         # Compile the exact snapshot type against minimal stand-ins for its
         # dependencies, with the original DrawState declaration.
         start = source.index('    struct DrawState {')

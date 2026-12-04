@@ -75,7 +75,18 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                                 const std::vector<VkVertexInputAttributeDescription>& attrs,
                                 const std::vector<VkVertexInputBindingDescription>& binds, bool motion) {
          std::string line = fmt::format("P {} topo {} uint {:x} st {}", motion ? 1 : 0, static_cast<int>(topology),
-@@ -4296,7 +4319,8 @@
+@@ -4281,5 +4304,10 @@
+                             IsShadowMapPass(st) ? 1 : 0);
++        WritePipelineRecord(line);
++    }
++
++    // All State instantiations must share the same writer, lock and dedup set.
++    static void WritePipelineRecord(const std::string& line) {
+         static std::mutex m;
+         static std::unordered_set<std::string> seen;
+         static std::ofstream out;
+         std::scoped_lock lock{m};
+@@ -4296,7 +4324,8 @@
      /// Thread-safe: reads only its arguments and the (thread-safe) device.
      /// motion: the per-object motion variant (the vertex stage with its position captured, the object-motion fragment shader,
      /// no attachments, no depth test or blending; same vertex input, culling and depth bias, so the same pixels and depths).
