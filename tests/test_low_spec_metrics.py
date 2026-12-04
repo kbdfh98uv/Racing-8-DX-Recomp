@@ -47,6 +47,43 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['swap_used_kib'], 300)
             self.assertEqual(result['pswpout_pages'], 9)
 
+    def present_file(self, root, rows):
+        file = root / 'present.csv'
+        file.write_text('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows\n'
+                        + ''.join(','.join(map(str, row)) + '\n' for row in rows))
+        return file
+
+    def test_present_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.present_file(Path(tmp), [(5, 8, 10, 100, 1), (6, 16, 40, 100, 2),
+                                               (7, 32, 50, 100, 3), (8, 8, 60, 100, 4)])
+            r = metrics.present_stats(p, 6, 7)
+            self.assertAlmostEqual(r['mean_fps'], 1000 / 24)
+            self.assertAlmostEqual(r['low_1pct_fps'], 1000 / 32)
+            self.assertEqual(r['peak_ring_used_bytes'], 50)
+            self.assertEqual(r['additional_ring_overflows'], 1)
+            self.assertEqual(r['ring_overflows_at_first_frame'], 2)
+
+    def test_present_rejects_gaps_and_missing_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.present_file(Path(tmp), [(5, 16, 10, 100, 0), (7, 16, 10, 100, 0)])
+            with self.assertRaisesRegex(ValueError, 'non-contiguous'):
+                metrics.present_stats(p, 5, 7)
+            with self.assertRaisesRegex(ValueError, 'incomplete'):
+                metrics.present_stats(p, 7, 8)
+
+    def test_present_rejects_invalid_ring_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.present_file(Path(tmp), [(5, 16, 101, 100, 0)])
+            with self.assertRaisesRegex(ValueError, 'invalid upload-ring'):
+                metrics.present_stats(p, 5, 5)
+
+    def test_present_rejects_counter_reset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.present_file(Path(tmp), [(5, 16, 10, 100, 2), (6, 16, 10, 100, 1)])
+            with self.assertRaisesRegex(ValueError, 'reset'):
+                metrics.present_stats(p, 5, 6)
+
     @unittest.skipUnless(Path('/proc/self/smaps_rollup').exists(), 'Linux procfs required')
     def test_live(self):
         result = metrics.sample(os.getpid())
