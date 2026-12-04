@@ -9,6 +9,8 @@ on:
       - 'tests/**'
       - 'tools/low-spec-metrics.py'
       - 'tools/low-spec-use-release.sh'
+      - 'tools/package-low-spec-cli.sh'
+      - 'docs/LOW_SPEC_CLI.md'
       - 'CMakeLists.txt'
       - '.github/workflows/linux-low-spec-tests.yml'
 # Only the newest branch build is useful when several small commits arrive together.
@@ -45,3 +47,11 @@ jobs:
         run: python3 tests/test_low_spec_metrics.py -v
       - name: Original engine bridge tests
         run: bash tests/test_low_spec_use_release.sh
+      - name: Package validated Linux CLI
+        run: bash tools/package-low-spec-cli.sh build dist-low-spec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: low-spec-cli-linux-x86_64
+          path: dist-low-spec/
+          retention-days: 14
+          if-no-files-found: error
