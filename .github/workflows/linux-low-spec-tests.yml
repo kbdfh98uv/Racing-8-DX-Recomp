@@ -10,6 +10,10 @@ on:
       - 'tools/low-spec-metrics.py'
       - 'CMakeLists.txt'
       - '.github/workflows/linux-low-spec-tests.yml'
+# Only the newest branch build is useful when several small commits arrive together.
+concurrency:
+  group: low-spec-linux-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
