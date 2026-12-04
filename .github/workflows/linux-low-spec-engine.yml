@@ -1,0 +1,57 @@
+# Compile the pinned engine + exporter only, no game data.
+name: Linux low-spec engine
+on:
+  workflow_dispatch:
+  push:
+    branches: [low-spec-optimization]
+    paths:
+      - '.github/workflows/linux-low-spec-engine.yml'
+permissions:
+  contents: read
+concurrency:
+  group: low-spec-engine-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 90
+    steps:
+      - name: Dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends build-essential g++-12 gcc-12 clang git curl wget ca-certificates python3 python3-pip pkg-config ninja-build nasm yasm unzip zip xz-utils file patchelf glslang-tools autoconf automake libtool libusb-1.0-0-dev libudev-dev libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libdbus-1-dev libvulkan-dev libssl-dev zlib1g-dev libbrotli-dev liblz4-dev libzstd-dev libopus-dev libenet-dev libfmt-dev libdrm-dev libva-dev libvdpau-dev libxtst-dev libxfixes-dev libxcb1-dev libxcb-cursor0 libxkbcommon-x11-dev libibus-1.0-dev libsdl2-dev libsndio-dev libjack-dev libxcb-randr0 libxcb-xinerama0 libxcb-xfixes0
+          pip3 install -q cmake==3.31.6
+      - uses: actions/checkout@v4
+      - name: Apply pinned patches
+        shell: bash
+        run: bash packaging/windows/fetch-fork.sh fork
+      - name: Configure strict static engine
+        shell: bash
+        run: |
+          VERSION="$(cat patches/suyu/*.patch | sha256sum | cut -c1-10)-abi6"
+          echo "ENGINE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          CC=gcc-12 CXX=g++-12 cmake -S fork -B eng -GNinja -DCMAKE_BUILD_TYPE=Release -DCPM_SOURCE_CACHE="$PWD/cpm" -DCMAKE_LINKER:FILEPATH=/usr/bin/gcc-12 "-DCMAKE_CXX_STANDARD_LIBRARIES=-lva-drm -lva-x11 -lva -lvdpau -ldrm -lX11" -DENABLE_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF -DUSE_DISCORD_PRESENCE=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF -DSUYU_NO_JIT=ON -DKARTRECOMP_ENGINE=ON -DKARTRECOMP_ENGINE_VERSION="$VERSION" -DCPMUTIL_FORCE_BUNDLED=ON -DYUZU_USE_BUNDLED_FFMPEG=OFF -DYUZU_USE_EXTERNAL_FFMPEG=ON -DYUZU_USE_BUNDLED_SDL3=OFF -DYUZU_USE_BUNDLED_OPENSSL=OFF
+      - name: Compile engine and exporter
+        run: cmake --build eng --parallel 3 --target mk8d-engine kartrecomp-export
+      - name: Strict module guard
+        shell: bash
+        run: KARTRECOMP_ENGINE_BIN="$PWD/eng/bin/mk8d-engine" bash tests/test_module_guard.sh
+      - name: Stage engine-only validation artifact
+        shell: bash
+        run: |
+          mkdir -p stage
+          cp eng/bin/mk8d-engine eng/bin/kartrecomp-export stage/
+          printf '%s\n' "$ENGINE_VERSION" > stage/ENGINE_VERSION
+          cp LICENSE LEGAL.md stage/
+          ldd stage/mk8d-engine > stage/engine-dependencies.txt
+          ldd stage/kartrecomp-export > stage/exporter-dependencies.txt
+          (cd stage && sha256sum mk8d-engine kartrecomp-export > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-low-spec-engine-validation
+          path: stage/
+          retention-days: 3
+          if-no-files-found: error
