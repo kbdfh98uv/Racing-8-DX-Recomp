@@ -1,0 +1,34 @@
+# Builds only the project launcher and tests; never downloads game files.
+name: Linux low-spec tests
+on:
+  workflow_dispatch:
+  push:
+    branches: [low-spec-optimization]
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - 'tools/low-spec-metrics.py'
+      - 'CMakeLists.txt'
+      - '.github/workflows/linux-low-spec-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qt6-base-dev zlib1g-dev ninja-build
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Qt tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --test-dir build --output-on-failure
+      - name: Telemetry tests
+        run: python3 tests/test_low_spec_metrics.py -v
