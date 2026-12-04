@@ -118,3 +118,24 @@ python3 tools/low-spec-metrics.py compare --baseline local/a1.json local/a2.json
 ```
 
 Each input is a JSON result from the existing present subcommand. Use independently collected measurements, not copies. Original engine does not emit this CSV unless the telemetry patch is compiled against recovered source. Baseline original-vs-fork can instead use an identical external native frame capture method on both (FG off), subject to clock/fidelity validation. No FPS/RAM improvement in gameplay demonstrated relative to the original. Comparison is against fork base 365f2f3e, not necessarily latest upstream. Next priority: resolve missing authored loader with maintainer/source archive; meanwhile use original engine for M1/M2 and matched baseline on N100. No changes to game logic, Vulkan allocation policy or JIT guard.
+
+## Session — Low Spec Dev 0.7
+
+- B29: CI 47419321522 at 6f3a3da7 passed 21/21 CTest groups (11.83 s) and 13/13 Python tests.
+- B25: further source recovery checked suyu-emu/suyu-v0.0.4, Anonymous-Mouse420/suyu-v0.0.4, newrandom/suyu-v0.0.4, wowjinxy/suyu-v0.0.4 at pinned revision (and mk8-recomp where available), no matching loader files. dougchansan/mk8-recomp's native-runtime.patch and belmante-runtime/mk8d.patch contain no matching frontend loader diff. Global code search returned no implementation. Racing upstream main now 7020270c (v0.2.5b); still same pinned source in fetch-fork.sh, original patch pair only. Upstream issue #44 confirms matching engine stamp and XDG data/config transfer. Need exact compatible upstream authored loader; no full engine build or source substitution. No upstream issue posted on user's behalf.
+- B30: 247da2b8/7179d118/e27b953c/bf4f813e add tools/low-spec-use-release.sh, a bridge using the user's trusted extracted original release binaries and our compiled CLI. Retains original stamp, explicit private XDG profile, no binary replacement or download, automatically preserves original input files, rejects stored storage overrides. Local bash syntax and synthetic integration PASS (paths with spaces, original stamp retained, setup/verify routing, nested profile rejection, missing stamp rejection, stored redirect rejection); Git blob hashes 7657a3efd22093e0c3eb2510a57c3365dc017295 and 9541da1048e6141b25bd600382533a8b098fb4d5. Actual release/game ABI and dynamic dependencies not tested. Integrated in Linux CI.
+- B31: ea5618cd/bc908431/ea29e639/aede08a7 add explicit --skip-pipeline-precompile to Setup. For cross-device build: avoids generating a Vulkan cache for the build machine's GPU, still exports every block, links and executes mandatory test boot before module stamp; default unchanged. Added synthetic test. CI 47420242207 pending. Retain export files if target precompile will need NSOs; no new target precompile command implemented in this session.
+
+### Interim route using the official engine (not the instrumented engine)
+
+Compile our CLI on auxiliary Linux with Qt 6.7.3 or compatible, use a trusted extracted official release compatible with the fork base. Example (replace paths; do not share keys or game data):
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel 2
+QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+KARTRECOMP_TARGET_ARCH=x86-64-v3 KARTRECOMP_NO_DIRECT_MEM=1 bash tools/low-spec-use-release.sh /path/squashfs-root build "$HOME/racing8-nodm" setup --skip-pipeline-precompile --base /path/base.nsp --update /path/update.nsp --keys /path/prod.keys --firmware /path/firmware
+bash tools/low-spec-use-release.sh /path/squashfs-root build "$HOME/racing8-nodm" verify
+```
+
+Confirm N100 ISA level before using v3. No-direct-memory is existing experimental comparison variant, not a proven low-RAM win on Linux. Build the default direct-memory control separately if storage allows. For play, use the very same release AppRun with XDG_DATA_HOME=$PROFILE/data, XDG_CONFIG_HOME=$PROFILE/config, XDG_CACHE_HOME=$PROFILE/cache and matching module stamp; transfer private data/config only and keep caches GPU-local. Use native external frame capture with FG off for both variants; our patched engine telemetry is unavailable in the official binary. This bridge is not a full new engine or a certified AppImage. Target M1-M3 and actual runtime gains still pending. Next: verify new CI, collect target baseline and resolve upstream loader.
