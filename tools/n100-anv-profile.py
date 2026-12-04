@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Opt-in Intel ANV runtime experiment. Never changes Mesa, Vulkan ICDs or game files."""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+# Includes original-engine options plus fork-only controls (ignored by older engines).
+CANDIDATE = {
+    "KARTRECOMP_UPLOAD_THREADS": "1",
+    "KARTRECOMP_SNAP_THREADS": "1",
+    "KARTRECOMP_NATIVE_PIPELINE_WORKERS": "2",
+    "KARTRECOMP_NATIVE_TEXTURE_WORKERS": "2",
+    "KARTRECOMP_NATIVE_PRECOMPILE_WORKERS": "2",
+    "KARTRECOMP_NATIVE_TEX_BATCH": "4",
+}
+# Clear presence-sensitive switches and isolate other existing experiment knobs.
+CLEAR = set(CANDIDATE) | {
+    "KARTRECOMP_NATIVE_PREDECODE", "KARTRECOMP_NATIVE_PREDECODE_MIB",
+    "KARTRECOMP_NATIVE_TEX_BUDGET_MS", "KARTRECOMP_NATIVE_NOPREFETCH",
+    "KARTRECOMP_NATIVE_NOPARALLEL", "KARTRECOMP_NATIVE_NO_BIND_REUSE",
+    "KARTRECOMP_FRAMES_IN_FLIGHT", "KARTRECOMP_FRAME_PARTS",
+    "KARTRECOMP_PIN", "KARTRECOMP_PIN_RENDER",
+}
+# Do not silently override a user's explicit driver/device selection.
+SELECTORS = {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES",
+             "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE",
+             "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
+             "DRI_PRIME"}
+
+def parse_devices(summary):
+    devices = []
+    current = None
+    for line in summary.splitlines():
+        match = re.fullmatch(r"\s*GPU(\d+):\s*", line)
+        if match:
+            current = {"index": int(match.group(1))}
+            devices.append(current)
+        elif current is not None:
+            match = re.fullmatch(r"\s*(apiVersion|vendorID|deviceID|deviceType|deviceName|driverID|driverName|driverInfo)\s*=\s*(.*?)\s*", line)
+            if match:
+                current[match.group(1)] = match.group(2)
+    return devices
+
+def assess(devices):
+    hardware = [d for d in devices if d.get("deviceType") != "PHYSICAL_DEVICE_TYPE_CPU"]
+    if len(hardware) != 1 or not devices or hardware[0] is not devices[0]:
+        return False, "Expected exactly one hardware GPU, listed first; selection is ambiguous otherwise."
+    d = hardware[0]
+    if (d.get("vendorID", "").lower() != "0x8086" or
+            d.get("deviceType") != "PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU" or
+            d.get("driverID") != "DRIVER_ID_INTEL_OPEN_SOURCE_MESA"):
+        return False, "First hardware GPU is not an Intel integrated GPU with Mesa ANV."
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", d.get("apiVersion", ""))
+    if not version or tuple(map(int, version.groups()[:2])) < (1, 3):
+        return False, "Device Vulkan API 1.3 or newer is required."
+    return True, "ANV candidate detected; presentation and game compatibility remain unverified."
+
+def profile_environment(mode, original):
+    env = dict(original)
+    for key in CLEAR:
+        env.pop(key, None)
+    if mode == "candidate":
+        env.update(CANDIDATE)
+    return env
+
+def probe():
+    try:
+        p = subprocess.run(["vulkaninfo", "--summary"], env=dict(os.environ, LC_ALL="C"),
+                           text=True, capture_output=True, timeout=20, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"eligible": False, "reason": "vulkaninfo failed or unavailable: " + type(exc).__name__, "devices": []}
+    devices = parse_devices(p.stdout)
+    ok, reason = assess(devices)
+    selectors = sorted(SELECTORS.intersection(os.environ))
+    if selectors:
+        ok, reason = False, "Explicit Vulkan/device selectors are set; run a clean comparison shell."
+    return {"eligible": ok, "reason": reason, "devices": devices, "selectors": selectors}
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("probe", "baseline", "candidate"))
+    parser.add_argument("command", nargs=argparse.REMAINDER,
+                        help="for baseline/candidate: -- command [args]; omit for read-only plan")
+    args = parser.parse_args()
+    cmd = args.command
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if args.mode == "probe" and cmd:
+        parser.error("probe takes no command")
+    report = probe()
+    report["mode"] = args.mode
+    if args.mode != "probe":
+        report["set"] = CANDIDATE if args.mode == "candidate" else {}
+        report["clear"] = sorted(CLEAR - set(report["set"]))
+    print(json.dumps(report, indent=2), flush=True)
+    if not report["eligible"]:
+        return 2
+    if not cmd:
+        return 0
+    print("Runtime experiment only: launch.env may override values; fork-only controls require a rebuilt fork engine.",
+          file=sys.stderr, flush=True)
+    try:
+        os.execvpe(cmd[0], cmd, profile_environment(args.mode, os.environ))
+    except OSError as exc:
+        print("Cannot execute command: " + str(exc), file=sys.stderr)
+        return 2
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,7 +17,7 @@ for name in kartrecomp-setup kartrecomp-build; do
   [[ "$report" != *"not found"* ]] || { echo "$report" >&2; exit 1; }
   printf '%s\n' "$report" > "$stage/$name-build-host-dependencies.txt"
 done
-install -m 755 "$here/tools/low-spec-use-release.sh" "$here/tools/low-spec-metrics.py" "$stage/tools/"
+install -m 755 "$here/tools/low-spec-use-release.sh" "$here/tools/low-spec-metrics.py" "$here/tools/n100-anv-profile.py" "$stage/tools/"
 cp "$here/docs/LOW_SPEC_EXPERIMENTS.md" "$here/docs/LOW_SPEC_BACKLOG.md" "$here/docs/LOW_SPEC_CLI.md" "$stage/docs/"
 cp "$here/LICENSE" "$here/LEGAL.md" "$stage/"
 {
