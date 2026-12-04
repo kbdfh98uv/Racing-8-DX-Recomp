@@ -162,6 +162,44 @@ def present_stats(path, first, last):
                 additional_ring_overflows=overflow_end - overflow_start)
 
 
+def compare_runs(baseline, candidate):
+    """Conservative comparison of independent, matched native-present summaries.
+
+    Non-overlap is a screening rule, not statistical significance or M3 certification.
+    Course, engine settings, clock speed, cache state and image fidelity must be checked separately.
+    """
+    if len(baseline) < 3 or len(candidate) < 3:
+        raise ValueError('at least three independent repetitions per configuration required')
+    def valid(run):
+        for key in ('mean_fps', 'low_1pct_fps', 'worst_ms'):
+            value = run[key]
+            if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f'invalid {key}')
+        for key in ('frames', 'over_200ms', 'additional_ring_overflows', 'ring_overflows_at_first_frame'):
+            value = run[key]
+            if type(value) is not int or value < 0:
+                raise ValueError(f'invalid {key}')
+        if not run['frames'] or run['over_200ms'] > run['frames']:
+            raise ValueError('invalid frame counts')
+        if run['additional_ring_overflows'] or run['ring_overflows_at_first_frame']:
+            raise ValueError('ring overflow: visual fidelity is not established')
+    for run in baseline + candidate:
+        valid(run)
+    report = {}
+    for key, higher in (('mean_fps', True), ('low_1pct_fps', True), ('worst_ms', False)):
+        a = [r[key] for r in baseline]
+        b = [r[key] for r in candidate]
+        ma, mb = statistics.median(a), statistics.median(b)
+        better = min(b) > max(a) if higher else max(b) < min(a)
+        worse = max(b) < min(a) if higher else min(b) > max(a)
+        report[key] = {'baseline': a, 'candidate': b, 'baseline_median': ma,
+                       'candidate_median': mb, 'delta_percent': 100 * (mb - ma) / ma,
+                       'screen': 'improved' if better else 'regressed' if worse else 'overlap'}
+    return {'metrics': report, 'baseline_stalls': [r['over_200ms'] for r in baseline],
+            'candidate_stalls': [r['over_200ms'] for r in candidate],
+            'm3_certified': False, 'note': 'Queue pacing only; verify matched conditions, clock and fidelity separately.'}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
@@ -181,7 +219,21 @@ def main():
     gpu.add_argument('output', type=Path)
     gpu.add_argument('--seconds', type=float, default=180)
     gpu.add_argument('--interval', type=float, default=1)
+    compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
+    compare.add_argument('--baseline', nargs='+', type=Path, required=True)
+    compare.add_argument('--candidate', nargs='+', type=Path, required=True)
     args = parser.parse_args()
+    if args.mode == 'compare':
+        try:
+            paths = args.baseline + args.candidate
+            if len({p.resolve() for p in paths}) != len(paths):
+                raise ValueError('duplicate input paths are not independent repetitions')
+            a = [json.loads(p.read_text()) for p in args.baseline]
+            b = [json.loads(p.read_text()) for p in args.candidate]
+            print(json.dumps(compare_runs(a, b), indent=2))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
     if args.mode == 'present':
         try:
             print(json.dumps(present_stats(args.input, args.first, args.last), indent=2))
