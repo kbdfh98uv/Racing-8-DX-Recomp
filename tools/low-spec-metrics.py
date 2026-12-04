@@ -72,6 +72,50 @@ def frame_stats(values):
                 worst_ms=max(values), over_200ms=sum(x > 200 for x in values))
 
 
+def present_stats(path, first, last):
+    """Analyse an explicitly selected contiguous renderer frame range.
+
+    These are native queue-present return intervals, not scanout timestamps.
+    Reject gaps: missing samples may hide failed presents or frame generation.
+    """
+    if first < 0 or last < first:
+        raise ValueError('invalid inclusive frame range')
+    values = []
+    peak_used = 0
+    capacity = None
+    overflow_start = overflow_end = None
+    expected = first
+    with path.open(newline='') as f:
+        for row in csv.DictReader(f):
+            frame = int(row['frame'])
+            if frame < first:
+                continue
+            if frame > last:
+                break
+            if frame != expected:
+                raise ValueError(f'non-contiguous native frame range: expected {expected}, got {frame}')
+            expected += 1
+            values.append(float(row['interval_ms']))
+            used = int(row['ring_used_bytes'])
+            cap = int(row['ring_capacity_bytes'])
+            overflow = int(row['ring_overflows'])
+            if not 0 <= used <= cap or cap <= 0 or overflow < 0:
+                raise ValueError('invalid upload-ring counters')
+            if capacity is None:
+                capacity = cap
+                overflow_start = overflow
+            if capacity != cap or (overflow_end is not None and overflow < overflow_end):
+                raise ValueError('upload-ring counters changed or reset during range')
+            peak_used = max(peak_used, used)
+            overflow_end = overflow
+    if expected != last + 1:
+        raise ValueError(f'incomplete native frame range: ended before {last}')
+    return dict(**frame_stats(values), first_frame=first, last_frame=last,
+                peak_ring_used_bytes=peak_used, ring_capacity_bytes=capacity,
+                ring_overflows_at_first_frame=overflow_start,
+                additional_ring_overflows=overflow_end - overflow_start)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
@@ -82,7 +126,17 @@ def main():
     mem.add_argument('--interval', type=float, default=1)
     frames = sub.add_parser('frames', help='one measured native frame duration in ms per line')
     frames.add_argument('input', type=Path)
+    present = sub.add_parser('present', help='analyse contiguous native present CSV frame range')
+    present.add_argument('input', type=Path)
+    present.add_argument('--first', type=int, required=True)
+    present.add_argument('--last', type=int, required=True)
     args = parser.parse_args()
+    if args.mode == 'present':
+        try:
+            print(json.dumps(present_stats(args.input, args.first, args.last), indent=2))
+        except (OSError, ValueError, KeyError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
     if args.mode == 'frames':
         print(json.dumps(frame_stats([float(x) for x in args.input.read_text().splitlines() if x.strip()]), indent=2))
         return
