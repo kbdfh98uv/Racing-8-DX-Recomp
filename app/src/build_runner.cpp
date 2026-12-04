@@ -339,14 +339,17 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
             QCryptographicHash headers(QCryptographicHash::Sha256);
             for (const QString& h : QDir(mdir).entryList({QStringLiteral("*.h")}, QDir::Files, QDir::Name)) {
                 QFile f(QDir(mdir).filePath(h));
-                if (f.open(QIODevice::ReadOnly)) headers.addData(f.readAll());
+                if (f.open(QIODevice::ReadOnly)) {
+                    if (!headers.addData(&f)) return {false, QStringLiteral("cannot hash header %1").arg(f.fileName())};
+                }
             }
             const QByteArray headerId = headers.result().toHex();
             QSet<QString> wanted;
             for (CompileJob& j : m.jobs) {
                 QCryptographicHash key(QCryptographicHash::Sha256);
                 QFile src(j.source);
-                if (src.open(QIODevice::ReadOnly)) key.addData(src.readAll());
+                if (!src.open(QIODevice::ReadOnly) || !key.addData(&src))
+                    return {false, QStringLiteral("cannot hash source %1").arg(j.source)};
                 key.addData(headerId);
                 key.addData(compilerId);
                 for (const QString& a : j.args) {
@@ -440,14 +443,26 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
     if (!failure.isEmpty()) return {false, failure};
 
     QDir().mkpath(plan.outDir);
-    // The modules link side by side (the big main module no longer waits behind the small ones), and the linker gets the same thread
-    // budget as the compiles instead of its own default of every thread.
-    const QString linkThreads = QStringLiteral("-Wl,--threads=%1").arg(std::max(1, plan.jobs));
+    // Linkers also consume substantial RAM. Bound both concurrent processes and their combined thread budget.
+    // A 1-job build (low-memory machines) must never start more than one linker.
+    const int budget = std::max(1, plan.jobs);
+    const int linkJobs = std::min(budget, static_cast<int>(modules.size()));
+    const QString linkThreads = QStringLiteral("-Wl,--threads=%1").arg(std::max(1, budget / linkJobs));
     std::vector<std::thread> linkers;
     QString linkFailure;
     int linked = 0;
-    for (const Module& m : modules) {
-        linkers.emplace_back([&, mp = &m] {
+    std::atomic<qsizetype> nextLink{0};
+    const QList<Module>& linkModules = modules;
+    const auto linkWorker = [&] {
+        for (;;) {
+            if (cancel && cancel->load()) return;
+            const qsizetype i = nextLink.fetch_add(1);
+            if (i >= linkModules.size()) return;
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (!linkFailure.isEmpty()) return;
+            }
+            const Module* mp = &linkModules.at(i);
             QStringList objects;
             for (const CompileJob& j : mp->jobs) objects << j.object;
             const QString out = QDir(plan.outDir).filePath(ModuleFileName(mp->name));
@@ -463,8 +478,9 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
             }
             ++linked;
             if (progress) progress(total, total, QCoreApplication::translate("Messages", "linked %1").arg(QFileInfo(out).fileName()));
-        });
-    }
+        }
+    };
+    for (int i = 0; i < linkJobs; ++i) linkers.emplace_back(linkWorker);
     for (auto& t : linkers) t.join();
     if (cancel && cancel->load()) return {false, QStringLiteral("Cancelled.")};
     if (!linkFailure.isEmpty()) return {false, linkFailure};
