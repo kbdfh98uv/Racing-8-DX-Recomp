@@ -62,6 +62,52 @@ def sample(root, proc=Path('/proc')):
                 pswpin_pages=int(vm['pswpin']), pswpout_pages=int(vm['pswpout']))
 
 
+def gpu_sample(root, proc=Path('/proc')):
+    """Keep per-DRM-client counters; do not sum memory across shared clients or with PSS."""
+    clients = {}
+    unreadable = 0
+    unidentifiable = 0
+    for pid in sorted(descendants(root, proc)):
+        try:
+            entries = list((proc / str(pid) / 'fdinfo').iterdir())
+        except OSError:
+            unreadable += 1
+            continue
+        for entry in sorted(entries):
+            try:
+                raw = entry.read_text()
+            except OSError:
+                unreadable += 1
+                continue
+            drm = {}
+            for line in raw.splitlines():
+                key, sep, value = line.partition(':')
+                if sep and key.startswith('drm-'):
+                    drm[key] = value.strip()
+            if not drm:
+                continue
+            if not drm.get('drm-driver') or not drm.get('drm-client-id', '').isdigit():
+                unidentifiable += 1
+                continue
+            # drm-client-id is unique globally, or within drm-pdev when present.
+            key = (drm['drm-driver'], drm.get('drm-pdev', ''), drm['drm-client-id'])
+            record = clients.setdefault(key, {'driver': key[0], 'device': key[1],
+                                              'client_id': key[2], 'owners': [], 'counters': {}})
+            record['owners'].append({'pid': pid, 'fd': entry.name})
+            # Readings from duplicate descriptors may differ slightly in time.
+            # Keep the most recently read record, rather than adding duplicate counters.
+            record['counters'] = {k: v for k, v in drm.items()
+                                  if k not in ('drm-driver', 'drm-pdev', 'drm-client-id')}
+    pressure = {}
+    for resource in ('cpu', 'memory', 'io'):
+        try:
+            pressure[resource] = (proc / 'pressure' / resource).read_text().strip()
+        except OSError:
+            pressure[resource] = None
+    return {'clients': list(clients.values()), 'unreadable': unreadable,
+            'unidentifiable': unidentifiable, 'system_pressure': pressure}
+
+
 def frame_stats(values):
     if not values or any(not math.isfinite(x) or x <= 0 for x in values):
         raise ValueError('frame durations must be positive finite milliseconds')
@@ -130,6 +176,11 @@ def main():
     present.add_argument('input', type=Path)
     present.add_argument('--first', type=int, required=True)
     present.add_argument('--last', type=int, required=True)
+    gpu = sub.add_parser('gpu', help='sample per-client Linux DRM fdinfo and system PSI as JSONL')
+    gpu.add_argument('pid', type=int)
+    gpu.add_argument('output', type=Path)
+    gpu.add_argument('--seconds', type=float, default=180)
+    gpu.add_argument('--interval', type=float, default=1)
     args = parser.parse_args()
     if args.mode == 'present':
         try:
@@ -142,6 +193,19 @@ def main():
         return
     if args.pid <= 0 or not all(math.isfinite(x) and x > 0 for x in (args.seconds, args.interval)):
         parser.error('positive PID, interval and duration required')
+    if args.mode == 'gpu':
+        start = time.monotonic()
+        samples = 0
+        with args.output.open('x') as f:
+            while Path(f'/proc/{args.pid}').exists() and time.monotonic() - start < args.seconds:
+                row = dict(elapsed_s=round(time.monotonic() - start, 3), **gpu_sample(args.pid))
+                f.write(json.dumps(row) + '\n')
+                f.flush()
+                samples += 1
+                time.sleep(args.interval)
+        if not samples:
+            parser.exit(1, 'no GPU samples collected\n')
+        return
     start = time.monotonic()
     with args.output.open('x', newline='') as f:
         writer = None
