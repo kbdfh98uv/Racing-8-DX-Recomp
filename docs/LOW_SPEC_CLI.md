@@ -16,6 +16,16 @@ cat BUILD_INFO.txt
 
 The separate source tarball is the exact corresponding tracked source for the binaries. The executables are x86-64 Linux binaries built on Ubuntu 24.04 with Qt 6.7.3; this is not a portable standalone binary bundle. The recorded glibc floor and dependency checks determine whether they can start on your machine. A current Arch install is a candidate, not a certified target. An older Mint installation may need to compile the source locally.
 
+## Before Setup: read-only hardware snapshot
+
+In a kit that includes the new preflight subcommand, run:
+
+~~~sh
+python3 tools/low-spec-metrics.py preflight
+~~~
+
+This prints JSON with CPU model, current available RAM, swap usage, shortfall to the 2 GiB build gate, and free space on the default profile filesystem. It does not create a profile, read game files, or upload anything. To check a different destination, pass `--profile /path/to/profile`. A green gate is not a successful compile or boot: the 8 GiB base disk budget assumes a shared default filesystem and excludes any additional game-file copies, firmware and optional content. Do not lower the memory safety gate when the snapshot reports insufficient RAM.
+
 ## Official release bridge
 
 Extract a trusted compatible official AppImage locally and use its squashfs-root folder. Do not replace its binaries or edit ENGINE_VERSION/module.json. Choose an absolute dedicated profile directory outside both trees. From inside the extracted kit:
