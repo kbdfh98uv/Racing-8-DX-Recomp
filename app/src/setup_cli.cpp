@@ -73,6 +73,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < args.size(); ++i) {
         if (args[i] == "--recomplauncher") { launcher_mode = true; in.keepOriginals = true; continue; }
         if (args[i] == "--keep-originals") { in.keepOriginals = true; continue; }
+        if (args[i] == "--delete-build-files") { in.deleteBuildFiles = true; continue; }
         if (i + 1 >= args.size()) { std::fprintf(stderr, "unknown argument %s\n", qPrintable(args[i])); return 1; }
         const QString& v = args[i + 1];
         if (args[i] == "--base") in.base = v;
@@ -90,7 +91,7 @@ int main(int argc, char** argv) {
     const bool decrypted = !in.exefs.isEmpty() && !in.romfs.isEmpty();
     if (!nsp && !decrypted) {
         std::fprintf(stderr, "or (decrypted files, no keys or firmware): kartrecomp-setup --exefs <code folder> --romfs <data folder or romfs.bin>\n");
-        std::fprintf(stderr, "usage: kartrecomp-setup --base <base.nsp> --update <update.nsp> --keys <prod.keys> --firmware <dir|zip> [--dlc <x.nsp>]... [--patch split60] [--recomplauncher]\n");
+        std::fprintf(stderr, "usage: kartrecomp-setup --base <base.nsp> --update <update.nsp> --keys <prod.keys> --firmware <dir|zip> [--dlc <x.nsp>]... [--patch split60] [--keep-originals] [--delete-build-files] [--recomplauncher]\n");
         return 1;
     }
     if (Storage::Missing()) {
