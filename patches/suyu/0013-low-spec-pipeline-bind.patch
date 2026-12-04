@@ -1,0 +1,230 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2779,7 +2779,8 @@
+     void GrowImageLayers(Image* img, u32 layers, u32 target) {
+         if (layers <= img->layers || img->depth > 1) return;
+         if (rendering) { // copies are not allowed inside a render pass (the next draw begins a new one)
+-            vk.vkCmdEndRendering(cmd);
++            last_draw_pipeline = VK_NULL_HANDLE;
++            vk.vkCmdEndRendering(cmd);
+             rendering = false;
+         }
+         Image old = *img;
+@@ -3962,7 +3963,8 @@
+ 
+     void EndRendering() {
+         if (rendering) {
+-            vk.vkCmdEndRendering(cmd);
++            last_draw_pipeline = VK_NULL_HANDLE;
++            vk.vkCmdEndRendering(cmd);
+             rendering = false;
+             MemoryBarrier();
+             for (const auto& bcc : pass_bc_copies) {
+@@ -4031,7 +4033,8 @@
+         const auto off = Allocate(16, 16);
+         if (!off) return;
+         // Copies are not allowed while rendering: suspend, copy, resume.
+-        vk.vkCmdEndRendering(cmd);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdEndRendering(cmd);
+         rendering = false;
+         MemoryBarrier();
+         VkBufferImageCopy copy{};
+@@ -4200,7 +4203,8 @@
+         const bool has_stencil = st.depth && st.depth->info.format == VK_FORMAT_D32_SFLOAT_S8_UINT;
+         ri.pDepthAttachment = st.depth ? &depth_info : nullptr;
+         ri.pStencilAttachment = has_stencil ? &depth_info : nullptr;
+-        vk.vkCmdBeginRendering(cmd, &ri);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBeginRendering(cmd, &ri);
+         rendering = true;
+         pass_colors = st.colors;
+         pass_bc_copies = st.bc_copies;
+@@ -4583,7 +4587,17 @@
+         }
+         return draw_ok;
+     }
+-    bool DrawImpl(DrawState& st, const Command& c) {
++    // Cache only ordinary draw pipeline binds. Special graphics passes always
++    // issue their original bind and invalidate this cache.
++    void BindDrawPipeline(VkPipeline pipeline) {
++        static const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
++        if (force || last_draw_pipeline != pipeline) {
++            vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++            last_draw_pipeline = pipeline;
++        }
++    }
++
++    bool DrawImpl(DrawState& st, const Command& c) {
+         hit_deferred = false;
+         defer_ok = !st.colors.empty() && st.colors[0] && current_frame && st.colors[0]->guest_width == current_frame->present.width;
+         if (st.program.empty()) {
+@@ -5098,7 +5112,7 @@
+             return false;
+         }
+ 
+-        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++        BindDrawPipeline(pipeline);
+         if (prog->push) {
+             if (!writes.empty()) // a program without resources: a count of 0 is invalid
+                 vk.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, prog->layout, 0, static_cast<u32>(writes.size()),
+@@ -7187,7 +7201,8 @@
+         vk.vkResetCommandBuffer(cmd, 0);
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkBeginCommandBuffer(cmd, &bi);
+         MemoryBarrier();
+         part_draws_from = draws_executed;
+     }
+@@ -7592,7 +7607,8 @@
+         VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+         ri.renderArea = {{0, 0}, {low->width, low->height}};
+         ri.layerCount = 1;
+-        vk.vkCmdBeginRendering(cmd, &ri);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBeginRendering(cmd, &ri);
+         static const float tolerance = [] {
+             const char* v = std::getenv("KARTRECOMP_OBJMV_TOL");
+             return v ? std::strtof(v, nullptr) : 4e-7f;
+@@ -7629,7 +7645,8 @@
+             }
+             objmv_cur.emplace(d.key, ObjMvCapture{static_cast<u32>(used), d.prims, {d.world[3], d.world[7], d.world[11]}});
+             if (d.pipeline != bound) {
+-                vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline);
++                last_draw_pipeline = VK_NULL_HANDLE;
++                vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, d.pipeline);
+                 bound = d.pipeline;
+             }
+             if (d.push) {
+@@ -7678,7 +7695,8 @@
+             used += need;
+             ++objmv_stat_replayed;
+         }
+-        vk.vkCmdEndRendering(cmd);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdEndRendering(cmd);
+         MemoryBarrier();
+         objmv_prev.swap(objmv_cur);
+         objmv_prev_frame = frame_no;
+@@ -8174,8 +8192,10 @@
+         ri.layerCount = 1;
+         ri.colorAttachmentCount = 1;
+         ri.pColorAttachments = &att;
+-        vk.vkCmdBeginRendering(cmd, &ri);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBeginRendering(cmd, &ri);
+-        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+         const VkViewport vp{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+         const VkRect2D sc{{0, 0}, {w, h}};
+         vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+@@ -8183,7 +8203,8 @@
+         vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fsr_layout, 0, 1, &set, 0, nullptr);
+         vk.vkCmdPushConstants(cmd, fsr_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64, constants);
+         vk.vkCmdDraw(cmd, 3, 1, 0, 0);
+-        vk.vkCmdEndRendering(cmd);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdEndRendering(cmd);
+         MemoryBarrier();
+     }
+ 
+@@ -8838,7 +8859,8 @@
+         vk.vkResetCommandBuffer(cmd, 0);
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkBeginCommandBuffer(cmd, &bi);
+         MemoryBarrier(); // after the earlier submissions' use of fg_out
+         RecordInterp(static_cast<float>(k) / static_cast<float>(fg_frame_mult));
+         const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+@@ -8894,7 +8916,8 @@
+         vk.vkResetCommandBuffer(cmd, 0);
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkBeginCommandBuffer(cmd, &bi);
+         MemoryBarrier(); // after the first command buffer's writes (the window image, the clean copy)
+         const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+         const VkImage target = swap_images[index2];
+@@ -9095,8 +9118,10 @@
+         ri.layerCount = 1;
+         ri.colorAttachmentCount = 1;
+         ri.pColorAttachments = &att;
+-        vk.vkCmdBeginRendering(cmd, &ri);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBeginRendering(cmd, &ri);
+-        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_pipeline);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_pipeline);
+         const VkViewport vp{0, 0, static_cast<float>(out_extent.width), static_cast<float>(out_extent.height), 0, 1};
+         const VkRect2D sc{{0, 0}, out_extent};
+         vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+@@ -9107,7 +9132,8 @@
+                                mask_ok ? mask_mode : 0.0f, hdr_expand};
+         vk.vkCmdPushConstants(cmd, hdr_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, push);
+         vk.vkCmdDraw(cmd, 3, 1, 0, 0);
+-        vk.vkCmdEndRendering(cmd);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdEndRendering(cmd);
+         if (use_small) {
+             Barrier(hdr_small.image, range, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+             VkImageBlit blit{};
+@@ -9189,8 +9215,10 @@
+         ri.layerCount = 1;
+         ri.colorAttachmentCount = 1;
+         ri.pColorAttachments = &att;
+-        vk.vkCmdBeginRendering(cmd, &ri);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBeginRendering(cmd, &ri);
+-        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_pipeline);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ov_pipeline);
+         const VkViewport vp{0, 0, static_cast<float>(extent.width), static_cast<float>(extent.height), 0, 1};
+         const VkRect2D sc{{0, 0}, extent};
+         vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+@@ -9203,7 +9231,8 @@
+         const VkDeviceSize voff = *off;
+         vk.vkCmdBindVertexBuffers(cmd, 0, 1, &ring, &voff);
+         vk.vkCmdDraw(cmd, static_cast<u32>(overlay_quads.size() * 6), 1, 0, 0);
+-        vk.vkCmdEndRendering(cmd);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdEndRendering(cmd);
+         return true;
+     }
+ 
+@@ -9225,7 +9254,8 @@
+         }
+         const u32 saved_draws = pass_draws;
+         // The pass is closed first: creating the image changes its layout, which is not allowed inside one.
+-        vk.vkCmdEndRendering(cmd);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkCmdEndRendering(cmd);
+         rendering = false;
+         MemoryBarrier();
+         if (!opaque_img.image && !CreateAuxImage(opaque_img, VK_FORMAT_B10G11R11_UFLOAT_PACK32, src->width, src->height, false)) {
+@@ -9439,7 +9469,8 @@
+         vk.vkResetCommandBuffer(cmd, 0);
+         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+-        vk.vkBeginCommandBuffer(cmd, &bi);
++        last_draw_pipeline = VK_NULL_HANDLE;
++        vk.vkBeginCommandBuffer(cmd, &bi);
+         MemoryBarrier(); // after the previous frame, which may still be running
+         CollectGpuTiming(); // this slot's last frame (done): before its queries are reset
+         CollectMvTiming();
+@@ -10353,7 +10384,8 @@
+     VkDevice device = VK_NULL_HANDLE;
+     VkQueue queue_handle = VK_NULL_HANDLE;
+     VkCommandPool pool = VK_NULL_HANDLE;
+-    VkCommandBuffer cmd = VK_NULL_HANDLE;
++    VkCommandBuffer cmd = VK_NULL_HANDLE;
++    VkPipeline last_draw_pipeline = VK_NULL_HANDLE; ///< recording-local ordinary draw binding
+     VkFence fence = VK_NULL_HANDLE;
+     VkSemaphore acquired = VK_NULL_HANDLE, rendered = VK_NULL_HANDLE;
+     VkSwapchainKHR swapchain = VK_NULL_HANDLE;

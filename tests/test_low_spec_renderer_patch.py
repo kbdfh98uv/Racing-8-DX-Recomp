@@ -44,7 +44,62 @@ def main():
         apply('shader-storage.patch', (patches / '0010-low-spec-shader-storage.patch').read_text())
         apply('index-scratch.patch', (patches / '0011-low-spec-index-scratch.patch').read_text())
         apply('index-sse2.patch', (patches / '0012-low-spec-index-sse2.patch').read_text())
+        apply('pipeline-bind.patch', (patches / '0013-low-spec-pipeline-bind.patch').read_text())
         source = (root / RENDERER).read_text()
+        begin = source.index('    void BindDrawPipeline(')
+        end = source.index('\n    }', begin) + len('\n    }')
+        binder = source[begin:end]
+        outside = source[:begin] + source[end:]
+        assert outside.count('BindDrawPipeline(pipeline);') == 1
+        outside_lines = outside.splitlines()
+        for needle in ('vk.vkCmdBeginRendering(cmd,', 'vk.vkCmdEndRendering(cmd)',
+                       'vk.vkBeginCommandBuffer(cmd,',
+                       'vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,'):
+            for i, line in enumerate(outside_lines):
+                if needle in line:
+                    assert outside_lines[i - 1].strip() == 'last_draw_pipeline = VK_NULL_HANDLE;', line
+        bind_test = root / 'bind_test.cpp'
+        bind_test.write_text(r'''
+#include <cassert>
+#include <cstdlib>
+using VkPipeline = unsigned;
+constexpr unsigned VK_PIPELINE_BIND_POINT_GRAPHICS = 1;
+constexpr unsigned VK_NULL_HANDLE = 0;
+struct Harness {
+    unsigned cmd = 1;
+    VkPipeline last_draw_pipeline = 0;
+    struct Api {
+        unsigned calls = 0;
+        VkPipeline bound = 0;
+        void vkCmdBindPipeline(unsigned, unsigned, VkPipeline p) { ++calls; bound = p; }
+    } vk;
+''' + binder + r'''
+};
+int main() {
+    Harness h;
+    const bool force = std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE") != nullptr;
+    for (unsigned i = 0; i < 1000; ++i) h.BindDrawPipeline(10);
+    assert(h.vk.calls == (force ? 1000u : 1u));
+    assert(h.vk.bound == 10);
+    h.BindDrawPipeline(11);
+    h.BindDrawPipeline(10);
+    unsigned before = h.vk.calls;
+    h.last_draw_pipeline = VK_NULL_HANDLE;
+    h.BindDrawPipeline(10);
+    assert(h.vk.calls == before + 1 && h.vk.bound == 10);
+    h.cmd = 2;
+    h.last_draw_pipeline = VK_NULL_HANDLE;
+    h.BindDrawPipeline(10);
+    assert(h.vk.calls == before + 2);
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(bind_test), '-o', str(root / 'bind_test')], check=True)
+        env_bind = dict(os.environ)
+        env_bind.pop('KARTRECOMP_NATIVE_NO_BIND_REUSE', None)
+        subprocess.run([str(root / 'bind_test')], env=env_bind, check=True)
+        env_bind['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
+        subprocess.run([str(root / 'bind_test')], env=env_bind, check=True)
         assert 'highest = HighestIndex16(index_scratch.data(), count);' in source
         begin = source.index('static u32 HighestIndex16(')
         end = source.index('\n}', begin) + len('\n}')
