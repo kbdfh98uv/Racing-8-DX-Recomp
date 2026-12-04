@@ -36,8 +36,12 @@ def main():
         assert f'diff --git a/{RENDERER} b/{RENDERER}\n' not in second
         apply('telemetry.patch', (patches / '0003-low-spec-present-telemetry.patch').read_text())
         apply('workers.patch', (patches / '0004-low-spec-render-workers.patch').read_text())
+        apply('membership.patch', (patches / '0005-low-spec-render-membership.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('LowSpec::RunJobs(') == 3
+        assert 'std::unordered_set<u32> seen_ids;' in source
+        assert 'std::unordered_set<u64>& keys)' in source
+        assert 'std::unordered_set<std::string> queued;' in source
         test = root / 'test.cpp'
         test.write_text(r'''
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"
