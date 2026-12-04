@@ -16,7 +16,7 @@ rm -f /tmp/kr-isa-check.o
 Use the same cold/hot selection and no automatic PGO in both. Clear any inherited experimental extra flags. These env assignments are for Setup, not the running game.
 
 ~~~sh
-unset KARTRECOMP_EXTRA_CFLAGS KARTRECOMP_EXTRA_LDFLAGS KARTRECOMP_NO_FAST_CODE KARTRECOMP_NO_REGIONS
+unset KARTRECOMP_EXTRA_CFLAGS KARTRECOMP_EXTRA_LDFLAGS KARTRECOMP_NO_FAST_CODE KARTRECOMP_NO_REGIONS KARTRECOMP_TARGET_TUNE
 export KARTRECOMP_TARGET_ARCH=x86-64-v3 KARTRECOMP_HOT_OPT=-O3 KARTRECOMP_COLD_OPT=-O0 KARTRECOMP_NO_PGO=1
 # Fill in your own absolute input paths.
 ARGS=(--skip-pipeline-precompile --base /path/base.nsp --update /path/update.nsp --keys /path/prod.keys --firmware /path/firmware)
@@ -36,7 +36,7 @@ Linux direct memory is enabled by default when fast code is enabled. Upstream v0
 | F | KARTRECOMP_TARGET_TUNE=gracemont | N100 E-core scheduling candidate; fixed x86-64-v3 ISA, compare against unset tuning |
 | G | KARTRECOMP_TARGET_TUNE=alderlake | Alternative scheduling model, compare separately |
 
-New fork variables HOT_OPT and NO_PGO are implemented in this branch, not compiler or Mesa flags. HOT_OPT accepts exactly -O2 or -O3; NO_PGO=1 skips only the automatic bundled profile (extra flags can still request PGO). The compiler flags -O2/-O3 are longstanding Clang features; -mtune=alderlake accepted by local Clang 17 but not yet checked on the shipped 20.1.8 compiler. Validate locally using the command above with the added tuning flag. No use of -Ofast, fast-math, native ISA, AVX-512 or simulation speed adjustments. Do not choose a winner without measurements. Record 3 independent matched runs per variant and check race timer vs wall clock, image fidelity, crashes, swap and native FPS. Original engine cannot emit the fork's new present telemetry; use a consistent external frame-capture method for both and distinguish display presentation from native simulation.
+New fork variables HOT_OPT and NO_PGO are implemented in this branch, not compiler or Mesa flags. HOT_OPT accepts exactly -O2 or -O3; NO_PGO=1 skips only the automatic bundled profile (extra flags can still request PGO). The compiler flags -O2/-O3 are longstanding Clang features. Both gracemont and alderlake tuning were accepted by local Clang 17, but the shipped 20.1.8 compiler still needs the separate check below. No use of -Ofast, fast-math, native ISA, AVX-512 or simulation speed adjustments. Do not choose a winner without measurements. Record 3 independent matched runs per variant and check race timer vs wall clock, image fidelity, crashes, swap and native FPS. Original engine cannot emit the fork's new present telemetry; use a consistent external frame-capture method for both and distinguish display presentation from native simulation.
 
 Local build metadata is generated only after the normal verifier passes; it does not replace module.json or certify graphical M1. If the profile is absent, E is not a PGO experiment. Re-record profiles after exporter/hot-list/toolchain changes. Do not train on the evaluation courses.
 
@@ -54,3 +54,5 @@ rm -f "$obj"
 ~~~
 
 For the F comparison, add `KARTRECOMP_TARGET_TUNE=gracemont` to the same Setup invocation in a new private profile. Use `KARTRECOMP_NO_PGO=1` in both profiles for the isolated comparison. Record compile wall time, peak RSS, generated module size, verified native frame times, 1% lows, swap and simulation clock. Neither -O3 nor tuning is guaranteed faster on the target. Do not enable LTO globally on a 4 GiB build, and do not change engine ABI or assume that the official engine itself is now tuned. The original loader blocker remains.
+
+A standalone synthetic code-generation check is available in the source tree: `bash tests/test_n100_codegen.sh`. It requires Clang, GCC and an x86-64-v3 capable machine (the glibc loader gate skips execution on incompatible hosts). It checks result equality, not gameplay or speed. Code size can increase with tuning; this is why it stays opt-in.
