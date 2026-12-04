@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import statistics
+import shutil
 import time
 
 
@@ -18,6 +19,32 @@ def fields(path):
         if sep and value.strip().split() and value.strip().split()[0].isdigit():
             result[key] = int(value.strip().split()[0])
     return result
+
+
+def preflight(profile, proc=Path('/proc')):
+    """Read-only host snapshot for the default single-filesystem XDG profile."""
+    memory = fields(proc / 'meminfo')
+    available = memory['MemAvailable']
+    total = memory['MemTotal']
+    # The current native builder admits one worker at 2 GiB of available RAM.
+    # Do not treat swap capacity as additional available RAM.
+    gate = 2 * 1024 * 1024
+    probe = profile.expanduser().resolve()
+    while not probe.exists():
+        probe = probe.parent
+    disk_free = shutil.disk_usage(probe).free
+    cpuinfo = (proc / 'cpuinfo').read_text()
+    model = next((line.partition(':')[2].strip() for line in cpuinfo.splitlines()
+                  if line.startswith('model name') and ':' in line), None)
+    return {'cpu_model': model, 'logical_cpus_available': len(os.sched_getaffinity(0)),
+            'ram_total_mib': round(total / 1024, 1),
+            'ram_available_mib': round(available / 1024, 1),
+            'swap_used_mib': round((memory['SwapTotal'] - memory['SwapFree']) / 1024, 1),
+            'build_ram_gate_mib': 2048, 'build_ram_gate_pass': available >= gate,
+            'ram_shortfall_mib': round(max(0, gate - available) / 1024, 1),
+            'profile_filesystem_free_gib': round(disk_free / (1024 ** 3), 2),
+            'base_disk_budget_gib': 8, 'base_disk_budget_pass': disk_free >= 8 * 1024 ** 3,
+            'note': 'Snapshot only. Default shared filesystem budget excludes copied game inputs, firmware and optional content. Existing mounts, storage overrides, cgroups and memory changes may alter the result. No game or Vulkan compatibility test.'}
 
 
 def descendants(root, proc):
@@ -222,7 +249,15 @@ def main():
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
+    pf = sub.add_parser('preflight', help='read-only RAM and disk snapshot before setup')
+    pf.add_argument('--profile', type=Path, default=Path.home() / 'racing8-low-spec')
     args = parser.parse_args()
+    if args.mode == 'preflight':
+        try:
+            print(json.dumps(preflight(args.profile), indent=2))
+        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
     if args.mode == 'compare':
         try:
             paths = args.baseline + args.candidate
