@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Apply the renderer-only hunks to their original added source and test the exact worker helper."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+RENDERER = 'src/suyu_cmd/native_gpu/vk_shadow_backend.cpp'
+HEADER = 'src/suyu_cmd/native_gpu/low_spec_parallel.h'
+
+
+def section(patch, name):
+    start = patch.index(f'diff --git a/{name} b/{name}\n')
+    end = patch.find('\ndiff --git ', start + 1)
+    return patch[start:] if end < 0 else patch[start:end + 1]
+
+
+def main():
+    patches = ROOT / 'patches/suyu'
+    original = section((patches / '0001-static-explicit-content-and-dlc.patch').read_text(), RENDERER)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        # The original patch adds this entire source file. Real git apply checks
+        # the syntax and context of the subsequent patches, not a substring test.
+        def apply(name, data):
+            path = root / name
+            path.write_text(data)
+            subprocess.run(['git', 'apply', '--check', str(path)], cwd=root, check=True)
+            subprocess.run(['git', 'apply', str(path)], cwd=root, check=True)
+
+        apply('base.patch', original)
+        # The original second patch must not change this file before our edits.
+        second = (patches / '0002-host-hooks-and-nvn-trace.patch').read_text()
+        assert f'diff --git a/{RENDERER} b/{RENDERER}\n' not in second
+        apply('telemetry.patch', (patches / '0003-low-spec-present-telemetry.patch').read_text())
+        apply('workers.patch', (patches / '0004-low-spec-render-workers.patch').read_text())
+        source = (root / RENDERER).read_text()
+        assert source.count('LowSpec::RunJobs(') == 3
+        test = root / 'test.cpp'
+        test.write_text(r'''
+#include "src/suyu_cmd/native_gpu/low_spec_parallel.h"
+#include <array>
+#include <cassert>
+#include <mutex>
+#include <set>
+
+int main() {
+    using KartRecomp::LowSpec::RunJobs;
+    const auto caller = std::this_thread::get_id();
+    RunJobs(0, 4, [](std::size_t) { assert(false); });
+    for (std::size_t limit : {0, 1, 2, 4, 16}) {
+        for (int repeat = 0; repeat < 20; ++repeat) {
+            std::array<std::atomic<unsigned>, 257> seen{};
+            std::set<std::thread::id> participants;
+            std::mutex m;
+            RunJobs(seen.size(), limit, [&](std::size_t i) {
+                ++seen[i];
+                std::scoped_lock lock{m};
+                participants.insert(std::this_thread::get_id());
+            });
+            for (const auto& n : seen) assert(n == 1);
+            assert(participants.size() <= std::max<std::size_t>(1, limit));
+            if (limit <= 1) assert(participants.count(caller) == 1);
+        }
+    }
+    // A single job must execute on the caller even at a high worker limit.
+    RunJobs(1, 16, [&](std::size_t i) {
+        assert(i == 0 && std::this_thread::get_id() == caller);
+    });
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', str(test), '-o', str(root / 'test')], check=True)
+        subprocess.run([str(root / 'test')], check=True)
+    print('Renderer patch application and worker helper PASS (not a full Vulkan build)')
+
+
+if __name__ == '__main__':
+    main()
