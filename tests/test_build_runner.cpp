@@ -257,6 +257,32 @@ private slots:
         watchdog.join();
         QVERIFY2(!hung && ok, "the compiler blocked on a full output pipe");
     }
+    void failingCompilerRetainsBoundedDiagnosticTail() {
+        NEEDS_SH();
+        QTemporaryDir dir;
+        QDir(dir.path()).mkpath("src");
+        QFile(dir.filePath("src/a.c")).open(QIODevice::WriteOnly);
+        QFile fake(dir.filePath("fakecc"));
+        QVERIFY(fake.open(QIODevice::WriteOnly));
+        fake.write("#!/bin/sh\nhead -c 2000000 /dev/zero | tr '\\0' 'w' >&2\n"
+                   "printf '\\nFINAL DIAGNOSTIC\\n' >&2\nexit 1\n");
+        fake.close();
+        fake.setPermissions(fake.permissions() | QFileDevice::ExeOwner);
+        auto jobs = BuildRunner::PlanCompileJobs(dir.filePath("src"), dir.filePath("obj"), {"a.c"}, {});
+        QString err;
+        QVERIFY(!BuildRunner::RunCompileJob(dir.filePath("fakecc"), jobs[0], &err));
+        QVERIFY(err.contains("FINAL DIAGNOSTIC"));
+        QVERIFY(err.contains("truncated"));
+        QVERIFY(err.size() < 66 * 1024);
+        QVERIFY(!QFileInfo::exists(jobs[0].object));
+        QVERIFY(!QFileInfo::exists(jobs[0].marker));
+        QVERIFY(fake.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        fake.write("#!/bin/sh\nprintf 'No space left on device\\n' >&2\n"
+                   "head -c 2000000 /dev/zero | tr '\\0' 'w' >&2\nexit 1\n");
+        fake.close();
+        QVERIFY(!BuildRunner::RunCompileJob(dir.filePath("fakecc"), jobs[0], &err));
+        QVERIFY2(err.contains("Out of disk space"), qPrintable(err));
+    }
     void aLinkerThatCannotStartIsAnErrorNotAnEndlessWait() {
         QTemporaryDir dir;
         std::atomic<bool> cancel{false};
