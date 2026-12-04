@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 script = Path(__file__).resolve().parent.parent / 'tools' / 'low-spec-metrics.py'
 if not script.exists():  # standalone test directory
@@ -14,6 +16,34 @@ spec.loader.exec_module(metrics)
 
 
 class MetricsTests(unittest.TestCase):
+    def test_preflight_uses_available_ram_not_swap_and_does_not_create_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / 'meminfo').write_text('MemTotal: 3670016 kB\nMemAvailable: 1048576 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n')
+            (proc / 'cpuinfo').write_text('model name : Synthetic CPU\n')
+            profile = proc / 'new' / 'profile'
+            with patch.object(metrics.shutil, 'disk_usage', return_value=SimpleNamespace(free=7 * 1024**3)) as disk:
+                result = metrics.preflight(profile, proc)
+            disk.assert_called_once_with(proc)
+            self.assertEqual(result['cpu_model'], 'Synthetic CPU')
+            self.assertEqual(result['ram_available_mib'], 1024)
+            self.assertEqual(result['ram_shortfall_mib'], 1024)
+            self.assertEqual(result['swap_used_mib'], 1024)
+            self.assertFalse(result['build_ram_gate_pass'])
+            self.assertFalse(result['base_disk_budget_pass'])
+            self.assertFalse(profile.exists())
+
+    def test_preflight_exact_thresholds_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / 'meminfo').write_text('MemTotal: 3670016 kB\nMemAvailable: 2097152 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n')
+            (proc / 'cpuinfo').write_text('')
+            with patch.object(metrics.shutil, 'disk_usage', return_value=SimpleNamespace(free=8 * 1024**3)):
+                result = metrics.preflight(proc, proc)
+            self.assertTrue(result['build_ram_gate_pass'])
+            self.assertTrue(result['base_disk_budget_pass'])
+            self.assertEqual(result['ram_shortfall_mib'], 0)
+
     def test_constant(self):
         self.assertEqual(metrics.frame_stats([16] * 100)['mean_fps'], 62.5)
 
