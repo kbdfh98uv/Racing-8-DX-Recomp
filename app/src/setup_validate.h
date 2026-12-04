@@ -35,6 +35,8 @@ struct SetupInputs {
     /// Leave the player's game files where they are (hard-linked into the data folder, else copied) instead of moving them: RecompLauncher
     /// keeps the player's copy in its own library.
     bool keepOriginals = false;
+    /// For cross-device builds only: Vulkan caches belong to the target GPU/driver, not the build machine.
+    bool skipPipelinePrecompile = false;
 };
 
 /// Which supported update an ExeFS folder holds ("3.0.4", "4.0.1"), from the build id of its main; "" when it is neither.
