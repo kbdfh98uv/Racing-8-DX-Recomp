@@ -8,6 +8,7 @@ on:
       - 'app/**'
       - 'tests/**'
       - 'tools/low-spec-metrics.py'
+      - 'tools/low-spec-use-release.sh'
       - 'CMakeLists.txt'
       - '.github/workflows/linux-low-spec-tests.yml'
 # Only the newest branch build is useful when several small commits arrive together.
@@ -42,3 +43,5 @@ jobs:
         run: ctest --test-dir build --output-on-failure
       - name: Telemetry tests
         run: python3 tests/test_low_spec_metrics.py -v
+      - name: Original engine bridge tests
+        run: bash tests/test_low_spec_use_release.sh
