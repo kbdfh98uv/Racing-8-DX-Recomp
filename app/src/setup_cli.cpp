@@ -13,6 +13,7 @@
 #include "menu_merge.h"
 #include "setup_pipeline.h"
 #include "storage.h"
+#include "verify_build.h"
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -39,6 +40,26 @@ int main(int argc, char** argv) {
         for (const QString& line : report) std::printf("%s\n", qPrintable(line));
         if (n < 0) { std::fprintf(stderr, "%s\n", qPrintable(error)); return 1; }
         std::printf("%d archive(s) written\n", n);
+        return 0;
+    }
+    // Re-run the normal test boot on an already built, transferred installation without exporting or compiling again.
+    if (a.value(0) == QLatin1String("verify")) {
+        if (a.size() != 1 || Storage::Missing()) {
+            std::fprintf(stderr, "usage: kartrecomp-setup verify (installed storage must be available)\n");
+            return 1;
+        }
+        const DataLayout layout = DataLayout::Default();
+        const BuilderPaths paths = BuilderPaths::Detect();
+        if (!QFileInfo(paths.engine).isExecutable() || !IsBuilt(layout, paths.engineVersion)) {
+            std::fprintf(stderr, "No compatible, previously verified build or engine found. Run Setup on the build machine first.\n");
+            return 1;
+        }
+        const VerifyResult verdict = VerifyBuild(paths.engine, layout, 150, nullptr);
+        if (!verdict.ok) {
+            std::fprintf(stderr, "%s\n", qPrintable(verdict.message));
+            return 1;
+        }
+        std::printf("Test boot passed (fully static).\n");
         return 0;
     }
     SetupInputs in;
