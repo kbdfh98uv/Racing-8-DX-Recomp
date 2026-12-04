@@ -33,8 +33,24 @@ Linux direct memory is enabled by default when fast code is enabled. Upstream v0
 | C | KARTRECOMP_COLD_OPT=-O1 | Historical upstream smaller modules and lower RSS, longer Setup |
 | D | KARTRECOMP_HOT_OPT=-O2 | Compare hot-tier optimizer workload, code size and native FPS; default -O3 remains |
 | E | unset KARTRECOMP_NO_PGO | Use automatic PGO only if matching profile exists next to the original hot list |
-| F | KARTRECOMP_EXTRA_CFLAGS=-mtune=alderlake | Optional tuning-only experiment after verifying exact bundled compiler accepts it; no change to target ISA |
+| F | KARTRECOMP_TARGET_TUNE=gracemont | N100 E-core scheduling candidate; fixed x86-64-v3 ISA, compare against unset tuning |
+| G | KARTRECOMP_TARGET_TUNE=alderlake | Alternative scheduling model, compare separately |
 
 New fork variables HOT_OPT and NO_PGO are implemented in this branch, not compiler or Mesa flags. HOT_OPT accepts exactly -O2 or -O3; NO_PGO=1 skips only the automatic bundled profile (extra flags can still request PGO). The compiler flags -O2/-O3 are longstanding Clang features; -mtune=alderlake accepted by local Clang 17 but not yet checked on the shipped 20.1.8 compiler. Validate locally using the command above with the added tuning flag. No use of -Ofast, fast-math, native ISA, AVX-512 or simulation speed adjustments. Do not choose a winner without measurements. Record 3 independent matched runs per variant and check race timer vs wall clock, image fidelity, crashes, swap and native FPS. Original engine cannot emit the fork's new present telemetry; use a consistent external frame-capture method for both and distinguish display presentation from native simulation.
 
 Local build metadata is generated only after the normal verifier passes; it does not replace module.json or certify graphical M1. If the profile is absent, E is not a PGO experiment. Re-record profiles after exporter/hot-list/toolchain changes. Do not train on the evaluation courses.
+
+## Sprint 7: explicit N100 code-generation candidate
+
+Keep `KARTRECOMP_TARGET_ARCH=x86-64-v3` only after confirming the target supports that ISA. Set `KARTRECOMP_TARGET_TUNE=gracemont` for candidate F, or leave it unset for the baseline. Accepted values: empty, generic, gracemont, alderlake. The selected flag is passed to every generated C unit, including runtime/index, without changing the existing hot/cold optimization tier, floating-point flags, or strict verification. Extra CFLAGS still take precedence; clear them for matched tests. The existing argument-content cache hash invalidates changed objects, and Setup records targetTune in build-variant.json after test boot. Separate profiles remain recommended to avoid replacing working modules.
+
+Check the actual shipped compiler before starting Setup (not merely the system compiler):
+
+~~~sh
+cc="$APPDIR/usr/lib/kartrecomp/toolchain/bin/clang"
+obj="$(mktemp)"
+"$cc" -x c -c /dev/null -o "$obj" -march=x86-64-v3 -mtune=gracemont -O3 -fno-fast-math -ffp-contract=off
+rm -f "$obj"
+~~~
+
+For the F comparison, add `KARTRECOMP_TARGET_TUNE=gracemont` to the same Setup invocation in a new private profile. Use `KARTRECOMP_NO_PGO=1` in both profiles for the isolated comparison. Record compile wall time, peak RSS, generated module size, verified native frame times, 1% lows, swap and simulation clock. Neither -O3 nor tuning is guaranteed faster on the target. Do not enable LTO globally on a 4 GiB build, and do not change engine ABI or assume that the official engine itself is now tuned. The original loader blocker remains.

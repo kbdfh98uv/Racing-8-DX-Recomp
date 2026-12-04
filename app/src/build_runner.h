@@ -55,6 +55,9 @@ public:
     /// (KARTRECOMP_NO_FAST_CODE=1 at Setup time builds the older, slower form).
     /// -march value for the game's code: x86-64-v3 (AVX2/BMI2/FMA CPUs), x86-64-v2 or plain x86-64 otherwise. KARTRECOMP_TARGET_ARCH forces one.
     static QString TargetArch();
+    /// Optional scheduling tune; empty preserves the compiler default and does not change the ISA.
+    static QString TargetTune();
+    static bool ValidTargetTune();
     /// Explicit hot-tier A/B, restricted to -O2 or -O3; default remains -O3.
     static QString HotOptimization();
     static bool ValidHotOptimization();

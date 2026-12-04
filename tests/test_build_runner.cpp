@@ -65,6 +65,34 @@ private slots:
         QVERIFY(candidate[1].args.contains("-fno-fast-math"));
         QVERIFY(candidate[1].args.contains("-ffp-contract=off"));
     }
+    void targetTuneIsExplicitAndKeepsIsaAndFloatingPointFlags() {
+        const QByteArray previous = qgetenv("KARTRECOMP_TARGET_TUNE");
+        const auto jobs = [] { return BuildRunner::PlanCompileJobs("src", "obj", {"cold.c", "hot.c"}, {"hot.c"}); };
+        qunsetenv("KARTRECOMP_TARGET_TUNE");
+        const auto baseline = jobs();
+        qputenv("KARTRECOMP_TARGET_TUNE", "gracemont");
+        const auto candidate = jobs();
+        const bool accepted = BuildRunner::ValidTargetTune();
+        qputenv("KARTRECOMP_TARGET_TUNE", "generic");
+        const bool generic = BuildRunner::ValidTargetTune();
+        qputenv("KARTRECOMP_TARGET_TUNE", "alderlake");
+        const bool alderlake = BuildRunner::ValidTargetTune();
+        qputenv("KARTRECOMP_TARGET_TUNE", "native -Ofast");
+        const auto invalid = BuildRunner::Build({}, nullptr);
+        if (previous.isNull()) qunsetenv("KARTRECOMP_TARGET_TUNE");
+        else qputenv("KARTRECOMP_TARGET_TUNE", previous);
+        QVERIFY(accepted && generic && alderlake);
+        QVERIFY(!invalid.ok);
+        QVERIFY(invalid.message.contains("KARTRECOMP_TARGET_TUNE"));
+        QCOMPARE(candidate.size(), baseline.size());
+        for (qsizetype i = 0; i < candidate.size(); ++i) {
+            QStringList args = candidate[i].args;
+            QCOMPARE(args.removeAll("-mtune=gracemont"), qsizetype(1));
+            QCOMPARE(args, baseline[i].args);
+            QVERIFY(args.contains("-ffp-contract=off"));
+            QVERIFY(args.contains("-fno-fast-math"));
+        }
+    }
     void refusesBelowTwoGigabytesFree() {
         constexpr qint64 GiB = 1024LL * 1024 * 1024;
         QCOMPARE(BuildRunner::JobsForRam(GiB + GiB / 2, 8), 0);
@@ -162,6 +190,20 @@ private slots:
         QCOMPARE(runs(), profiled + 4 * first);
         QVERIFY(BuildRunner::Build(plan, nullptr).ok);
         QCOMPARE(runs(), profiled + 4 * first);
+        // A tune-only change invalidates every object; unchanged tune resumes without recompilation.
+        const QByteArray oldTune = qgetenv("KARTRECOMP_TARGET_TUNE");
+        qputenv("KARTRECOMP_TARGET_TUNE", oldTune == "gracemont" ? "generic" : "gracemont");
+        const auto tuned = BuildRunner::Build(plan, nullptr);
+        const auto tunedRuns = runs();
+        const auto resumed = BuildRunner::Build(plan, nullptr);
+        const auto resumedRuns = runs();
+        if (oldTune.isNull()) qunsetenv("KARTRECOMP_TARGET_TUNE");
+        else qputenv("KARTRECOMP_TARGET_TUNE", oldTune);
+        QVERIFY(tuned.ok && resumed.ok);
+        QCOMPARE(tunedRuns, profiled + 5 * first);
+        QCOMPARE(resumedRuns, tunedRuns);
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), tunedRuns + first);
     }
     void oneJobBuildLinksModulesSerially() {
         NEEDS_SH();

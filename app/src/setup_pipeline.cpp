@@ -96,6 +96,8 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     const auto report = [&](int permille, const QString& text) { if (progress) progress(permille, text); };
     QString missing;
     if (!paths.complete(&missing)) return {false, missing};
+    if (!BuildRunner::ValidTargetTune())
+        return {false, QStringLiteral("KARTRECOMP_TARGET_TUNE must be empty, generic, gracemont or alderlake")};
     if (!BuildRunner::ValidHotOptimization())
         return {false, QStringLiteral("KARTRECOMP_HOT_OPT must be -O2 or -O3")};
 
@@ -183,6 +185,7 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
         if (list.open(QIODevice::ReadOnly)) plan.codePatches = list.readAll();
     }
     plan.stamp = paths.engineVersion + "|" + FileText(paths.toolchain + "/TOOLCHAIN_VERSION") + "|" + FileHash(hotList) + "|" + updateName + (BuildRunner::DirectMemory() ? "|hot-O3-fast2" : BuildRunner::FastCode() ? "|hot-O3-fast2-nodm" : "|hot-O3");
+    if (!BuildRunner::TargetTune().isEmpty()) plan.stamp += "|tune " + BuildRunner::TargetTune();
     if (BuildRunner::HotOptimization() != QLatin1String("-O3")) plan.stamp += "|hot " + BuildRunner::HotOptimization();
     if (qEnvironmentVariable("KARTRECOMP_NO_PGO") == QLatin1String("1")) plan.stamp += "|no-pgo";
     // BuildRunner's KARTRECOMP_EXTRA_* flags rebuild the game when they change, and leave the stamp alone when unset.
@@ -231,7 +234,7 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     // Record requested options separately from extra overrides, which may supersede them.
     const QJsonObject variant{
         {"schema", 1}, {"engineVersion", paths.engineVersion}, {"update", updateName},
-        {"targetArch", BuildRunner::TargetArch()}, {"hotOpt", BuildRunner::HotOptimization()},
+        {"targetArch", BuildRunner::TargetArch()}, {"targetTune", BuildRunner::TargetTune()}, {"hotOpt", BuildRunner::HotOptimization()},
         {"coldOpt", qEnvironmentVariable("KARTRECOMP_COLD_OPT", QStringLiteral("-O0"))},
         {"fastCode", BuildRunner::FastCode()}, {"directMemory", BuildRunner::DirectMemory()},
         {"regions", BuildRunner::FastCode() && !hotList.isEmpty() && qEnvironmentVariable("KARTRECOMP_NO_REGIONS") != QLatin1String("1")},

@@ -72,6 +72,9 @@ QStringList CommonArgs(bool hot, const QString& includeDir) {
 #ifndef Q_OS_WIN
     a << "-fPIC"; // Windows DLLs are position-dependent by design (and the mingw driver rejects the flag)
 #endif
+    // Tune scheduling independently of the target ISA; explicit and reproducible across build hosts.
+    const QString tune = BuildRunner::TargetTune();
+    if (!tune.isEmpty()) a << "-mtune=" + tune;
     // Hot pieces at -O3: measured 2% less game-thread CPU than -O2 (4.0.1, 4 races each), same compile time and size. Cold pieces
     // are compiled cheaply.
     // KARTRECOMP_COLD_OPT=<flag> (e.g. -O1): what the cold pieces are compiled with, for measuring; the default is -O0.
@@ -100,6 +103,16 @@ QString BuildRunner::TargetArch() {
 #else
     return QStringLiteral("x86-64-v3");
 #endif
+}
+
+QString BuildRunner::TargetTune() {
+    return qEnvironmentVariable("KARTRECOMP_TARGET_TUNE");
+}
+
+bool BuildRunner::ValidTargetTune() {
+    const QString tune = TargetTune();
+    return tune.isEmpty() || tune == QLatin1String("generic") ||
+           tune == QLatin1String("gracemont") || tune == QLatin1String("alderlake");
 }
 
 QString BuildRunner::HotOptimization() {
@@ -324,6 +337,8 @@ void BuildPlan::useToolchain(const QString& t) {
 
 BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(int, int, const QString&)>& progress,
                                const std::atomic<bool>* cancel) {
+    if (!ValidTargetTune())
+        return {false, QStringLiteral("KARTRECOMP_TARGET_TUNE must be empty, generic, gracemont or alderlake")};
     if (!ValidHotOptimization())
         return {false, QStringLiteral("KARTRECOMP_HOT_OPT must be -O2 or -O3")};
     // What the work folder holds is only valid for the engine, toolchain and hot list it was made with.
