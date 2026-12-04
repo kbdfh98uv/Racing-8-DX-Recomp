@@ -80,6 +80,21 @@ private slots:
         in.base = layout.base(); // already in place: nothing to copy
         QCOMPARE(BytesCopiedAcrossDisks(in, layout), qint64(0));
     }
+    void sharedDiskMustFitBothBuildAndInstalledFilesBeforeInstalling() {
+        NEEDS_SH();
+        Fixture f;
+        const qint64 available = QStorageInfo(f.dir.path()).bytesAvailable();
+        QVERIFY(available > 0);
+        // Individually each budget fits, together they exceed available space.
+        const qint64 each = available / 4 * 3;
+        QVERIFY(BuildRunner::HasDiskSpace(f.layout.cacheRoot, each));
+        QVERIFY(BuildRunner::HasDiskSpace(f.layout.dataRoot, each));
+        const auto r = RunSetupPipeline(f.in, f.layout, f.paths, nullptr, nullptr, {each, each});
+        QVERIFY(!r.ok);
+        QVERIFY2(r.message.contains("combined free disk space"), qPrintable(r.message));
+        QVERIFY(!QFile::exists(f.layout.base()));
+        QVERIFY(QFile::exists(f.in.base));
+    }
     void aGoodRunExportsBuildsVerifiesAndStamps() {
         NEEDS_SH();
         Fixture f;
