@@ -47,7 +47,56 @@ def main():
         apply('pipeline-bind.patch', (patches / '0013-low-spec-pipeline-bind.patch').read_text())
         apply('descriptor-bind.patch', (patches / '0014-low-spec-descriptor-bind.patch').read_text())
         apply('dynamic-state.patch', (patches / '0015-low-spec-dynamic-state.patch').read_text())
+        apply('linear-transfer.patch', (patches / '0016-low-spec-linear-transfer.patch').read_text())
         source = (root / RENDERER).read_text()
+        linear = source[source.index('    DecodedTexture DecodeLinearTexture('):
+                        source.index('    SampledTexture UploadTextureInner(')]
+        assert linear.index('HashBytes(input.data(), input.size())') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')
+        assert 'c.buffer_size = d.output.size();' in linear
+        assert 'd.host_size = d.output.size();' in linear
+        pack_begin = source.index('static void PackLinearRows(')
+        pack_end = source.index('\n}', pack_begin) + len('\n}')
+        pack_test = root / 'linear_test.cpp'
+        pack_test.write_text(r'''
+#include <vector>
+#include <cstdint>
+#include <cstddef>
+#include <cstring>
+#include <utility>
+#include <cassert>
+using u8 = std::uint8_t;
+using u32 = std::uint32_t;
+''' + source[pack_begin:pack_end] + r'''
+int main() {
+    for (u32 width : {0u,1u,3u,16u,31u,64u,255u,640u,2560u}) {
+        for (u32 rows : {0u,1u,2u,7u,32u,360u}) {
+            for (u32 padding : {0u,1u,7u,64u,256u}) {
+                const u32 pitch = width + padding;
+                std::vector<u8> input(static_cast<size_t>(pitch)*rows);
+                for (size_t i=0; i<input.size(); ++i) input[i] = static_cast<u8>(i*131u + i/7u);
+                std::vector<u8> expected(static_cast<size_t>(width)*rows);
+                for (u32 y=0; y<rows; ++y)
+                    for (u32 x=0; x<width; ++x)
+                        expected[static_cast<size_t>(y)*width+x] = input[static_cast<size_t>(y)*pitch+x];
+                auto* original = input.data();
+                std::vector<u8> output(17, 0xAA);
+                PackLinearRows(output, input, pitch, width, rows);
+                assert(output == expected);
+                if (!padding && !expected.empty()) assert(output.data() == original);
+            }
+        }
+    }
+    // Largest permitted packed payload: no second 64 MiB allocation.
+    std::vector<u8> input(64u<<20, 0xD5), output;
+    auto* original = input.data();
+    PackLinearRows(output, input, 8192, 8192, 8192);
+    assert(output.data() == original && output.size() == (64u<<20));
+    assert(output.front() == 0xD5 && output.back() == 0xD5);
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(pack_test), '-o', str(root / 'linear_test')], check=True)
+        subprocess.run([str(root / 'linear_test')], check=True)
         assert 'draw_dynamic.valid = 0;\n            InvalidateDrawDescriptorSet();' in source
         assert source.count('if (draw_dynamic.') == 4
         dyn_begin = source.index('struct DrawDynamicState {')

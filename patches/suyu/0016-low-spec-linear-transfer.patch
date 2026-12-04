@@ -1,0 +1,47 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -832,9 +832,25 @@
+     u64 bytes = 0;     ///< device memory held
+ };
+ 
+-u64 HashBytes(const u8* data, size_t size) {
+-    return Common::CityHash64(reinterpret_cast<const char*>(data), size);
+-}
++u64 HashBytes(const u8* data, size_t size) {
++    return Common::CityHash64(reinterpret_cast<const char*>(data), size);
++}
++
++// Input is exclusively owned and its full pitched contents have already been
++// hashed. Packed rows need no second allocation or copy.
++static void PackLinearRows(std::vector<u8>& output, std::vector<u8>& input,
++                           u32 pitch, u32 row_bytes, u32 rows) {
++    if (pitch == row_bytes) {
++        output = std::move(input);
++        return;
++    }
++    output.resize(static_cast<size_t>(row_bytes) * rows);
++    if (!row_bytes || !rows) return;
++    for (u32 y = 0; y < rows; ++y) {
++        std::memcpy(output.data() + static_cast<size_t>(y) * row_bytes,
++                    input.data() + static_cast<size_t>(y) * pitch, row_bytes);
++    }
++}
+ 
+ /// SHA-1 as 40 hex digits. KARTRECOMP_RECORD_PIPELINES names stage code by it for offline tools; the engine links no SHA-1.
+ std::string Sha1Hex(const u8* data, size_t size) {
+@@ -6035,12 +6051,8 @@
+             d.status = DecodedTexture::Status::Unmapped;
+             return d;
+         }
+-        d.content_hash = HashBytes(input.data(), input.size());
+-        d.output.resize(static_cast<size_t>(row_bytes) * rows);
+-        for (u32 y = 0; y < rows; ++y) {
+-            std::memcpy(d.output.data() + static_cast<size_t>(y) * row_bytes,
+-                        input.data() + static_cast<size_t>(y) * pitch, row_bytes);
+-        }
++        d.content_hash = HashBytes(input.data(), input.size());
++        PackLinearRows(d.output, input, pitch, row_bytes, rows);
+         VideoCommon::BufferImageCopy c{};
+         c.buffer_offset = 0;
+         c.buffer_size = d.output.size();
