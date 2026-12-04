@@ -1011,6 +1011,42 @@ QWidget* MainWindow::buildGraphicsTab() {
     speed_row->addStretch();
     form->addRow(tr("Game speed:"), speed_row);
 
+    // These presets change graphics only: game simulation stays at its original speed.
+    // Use the spatial upscaler instead of temporal upscaling/frame generation on integrated GPUs.
+    auto* lowSpecRow = new QHBoxLayout;
+    auto* lowSpec = new QPushButton(tr("Low spec (360p internal)"));
+    auto* ultraLowSpec = new QPushButton(tr("Ultra low spec (240p internal)"));
+    lowSpecRow->addWidget(lowSpec);
+    lowSpecRow->addWidget(ultraLowSpec);
+    form->addRow(tr("Performance presets:"), lowSpecRow);
+    const auto applyLowSpec = [this](int scale) {
+        if (game.state() != QProcess::NotRunning || package.root().isEmpty()) return;
+        const int fsr1 = upscaler_ids.indexOf(QStringLiteral("fsr1"));
+        const int off = framegen_ids.indexOf(QStringLiteral("off"));
+        if (fsr1 < 0 || off < 0) return;
+        const bool wasLoading = loading_settings;
+        loading_settings = true;
+        native_res_combo->setCurrentIndex(0);
+        docked_combo->setCurrentIndex(0);
+        framegen_combo->setCurrentIndex(off);
+        upscaler_combo->setCurrentIndex(fsr1);
+        scale_combo->setCurrentIndex(scale);
+        sharpness_combo->setCurrentIndex(1);
+        jitter_check->setChecked(false);
+        hdr_check->setChecked(false);
+        ultra_check->setChecked(false);
+        present_combo->setCurrentIndex(1); // FIFO: avoid requiring a mailbox swapchain
+        fps_check->setChecked(true);
+        loading_settings = wasLoading;
+        QSettings().setValue(QStringLiteral("native_output_resolution"), 0);
+        saveOverlay();
+        saveSharedRow(QStringLiteral("resolution"), 1);
+        saveSharedRow(QStringLiteral("graphics"), 1);
+        applySettingsNow();
+    };
+    connect(lowSpec, &QPushButton::clicked, this, [applyLowSpec] { applyLowSpec(4); });
+    connect(ultraLowSpec, &QPushButton::clicked, this, [applyLowSpec] { applyLowSpec(5); });
+
     auto* note = new QLabel(tr("The same settings as the in-game menu (F10): a change in game is saved here too. 3-4 player split-screen "
                                "draws each view at 30 fps unless the game was built with \"60 fps split-screen\" (Setup)."));
     note->setWordWrap(true);
