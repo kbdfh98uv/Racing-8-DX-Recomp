@@ -48,7 +48,49 @@ def main():
         apply('descriptor-bind.patch', (patches / '0014-low-spec-descriptor-bind.patch').read_text())
         apply('dynamic-state.patch', (patches / '0015-low-spec-dynamic-state.patch').read_text())
         apply('linear-transfer.patch', (patches / '0016-low-spec-linear-transfer.patch').read_text())
+        apply('memory-bounds.patch', (patches / '0017-low-spec-memory-bounds.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert source.count('predecoded_bytes -= ') == 2
+        assert source.count('predecoded_bytes += ') == 1
+        assert 'predecoded_bytes -= entry.tex.output.capacity();' in source
+        assert 'predecoded_bytes -= it->second.tex.output.capacity();' in source
+        assert 'predecoded_bytes += it->second.tex.output.capacity();' in source
+        assert 'const size_t chunk = batch_limit;' in source
+        assert 'predecoded.contains(job.first)' in source
+        mem_begin = source.index('static u32 BoundedMemorySetting(')
+        mem_end = source.index('\nstruct DescriptorRef', mem_begin)
+        mem_test = root / 'memory_test.cpp'
+        mem_test.write_text(r'''
+#include <cstdint>
+#include <cassert>
+#include <limits>
+#include <initializer_list>
+using u32 = std::uint32_t;
+using u64 = std::uint64_t;
+''' + source[mem_begin:mem_end] + r'''
+int main() {
+    assert(BoundedMemorySetting(nullptr,16,16)==16);
+    for (auto s : {"","0","-1","+4"," 4","4 ","4x","17","99999999999999999999"})
+        assert(BoundedMemorySetting(s,16,16)==16);
+    assert(BoundedMemorySetting("1",16,16)==1);
+    assert(BoundedMemorySetting("4",16,16)==4);
+    assert(BoundedMemorySetting("016",16,16)==16);
+    assert(BoundedMemorySetting("128",700,700)==128);
+    assert(BoundedMemorySetting("701",700,700)==700);
+    for (u64 cap=0;cap<65;++cap)
+        for (u64 used=0;used<70;++used)
+            for (u64 n=0;n<70;++n)
+                assert(FitsPredecodeBudget(used,n,cap)==(used+n<=cap));
+    const auto max=std::numeric_limits<u64>::max();
+    assert(FitsPredecodeBudget(max-1,1,max));
+    assert(!FitsPredecodeBudget(max-1,2,max));
+    assert(!FitsPredecodeBudget(max,1,max));
+    assert(!FitsPredecodeBudget(max,0,max-1));
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(mem_test), '-o', str(root / 'memory_test')], check=True)
+        subprocess.run([str(root / 'memory_test')], check=True)
         linear = source[source.index('    DecodedTexture DecodeLinearTexture('):
                         source.index('    SampledTexture UploadTextureInner(')]
         assert linear.index('HashBytes(input.data(), input.size())') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')

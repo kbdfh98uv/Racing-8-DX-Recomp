@@ -1,0 +1,102 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1017,7 +1017,24 @@
+     }
+ };
+ 
+-struct DescriptorRef {
++// Strict, bounded decimal settings. Invalid input preserves the default.
++static u32 BoundedMemorySetting(const char* value, u32 fallback, u32 limit) {
++    if (!value || !*value) return fallback;
++    u32 n = 0;
++    for (const char* p = value; *p; ++p) {
++        if (*p < '0' || *p > '9') return fallback;
++        const u32 digit = static_cast<u32>(*p - '0');
++        if (digit > limit || n > (limit - digit) / 10) return fallback;
++        n = n * 10 + digit;
++    }
++    return n ? n : fallback;
++}
++
++static bool FitsPredecodeBudget(u64 used, u64 incoming, u64 cap) {
++    return used <= cap && incoming <= cap - used;
++}
++
++struct DescriptorRef {
+     VkDescriptorType type;
+     u32 binding;
+     u32 count;
+@@ -3771,7 +3788,11 @@
+         const auto start = std::chrono::steady_clock::now();
+         const auto elapsed_ms = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+         const u32 count = std::clamp<u32>(std::thread::hardware_concurrency(), 1, 16);
+-        const size_t chunk = std::max<size_t>(count, 16);
++        // Limit simultaneously retained decoded payloads on memory-constrained
++        // systems, without changing the decode/create order or original default.
++        static const u32 batch_limit = BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_TEX_BATCH"), 16, 16);
++        const size_t chunk = batch_limit;
+         size_t done = 0;
+         size_t taken = 0;
+         double decode_ms = 0, create_ms = 0;
+@@ -6098,7 +6119,7 @@
+         if (it == predecoded.end()) return false;
+         PreEntry entry = std::move(it->second);
+         predecoded.erase(it);
+-        predecoded_bytes -= entry.tex.output.size();
++        predecoded_bytes -= entry.tex.output.capacity();
+         lock.unlock();
+         if (SampleGuest(tic, entry.tex.guest_size) != entry.sample) return false; // changed since: decode again
+         out = std::move(entry.tex);
+@@ -6117,7 +6138,7 @@
+                 job = pre_queue.front();
+                 pre_queue.pop_front();
+             }
+-            if (predecoded_bytes.load() > kPredecodeCap) continue; // full: the textures are decoded on demand as before
++            if (predecoded_bytes.load() >= PredecodeCap()) continue; // full: decode on demand as before
+             const auto info = VideoCommon::ImageInfo{job.second};
+             const u32 guest_size = static_cast<u32>(VideoCommon::CalculateGuestSizeInBytes(info));
+             const u64 before = SampleGuest(job.second, guest_size);
+@@ -6134,9 +6155,16 @@
+                 pre_retry.push_back(job.first); // changed while decoding: streaming in
+                 continue;
+             }
+-            std::scoped_lock lock{pre_lock};
+-            predecoded_bytes += d.output.size();
+-            predecoded[job.first] = PreEntry{std::move(d), before, frames};
++            std::scoped_lock lock{pre_lock};
++            // All insertions/removals hold pre_lock. Count retained capacity,
++            // not logical size, and never overwrite an already cached entry.
++            const u64 bytes = d.output.capacity();
++            if (predecoded.contains(job.first) ||
++                !FitsPredecodeBudget(predecoded_bytes.load(), bytes, PredecodeCap())) {
++                continue; // normal on-demand decode remains available
++            }
++            const auto [it, inserted] = predecoded.emplace(job.first, PreEntry{std::move(d), before, frames});
++            if (inserted) predecoded_bytes += it->second.tex.output.capacity();
+         }
+     }
+ 
+@@ -6182,7 +6210,7 @@
+             std::scoped_lock lock{pre_lock};
+             for (auto it = predecoded.begin(); it != predecoded.end();) {
+                 if (frames - it->second.frame > 3600) {
+-                    predecoded_bytes -= it->second.tex.output.size();
++                    predecoded_bytes -= it->second.tex.output.capacity();
+                     pre_seen.erase(it->first);
+                     it = predecoded.erase(it);
+                 } else {
+@@ -10823,7 +10851,11 @@
+         u64 sample = 0;
+         u64 frame = 0;
+     };
+-    static constexpr u64 kPredecodeCap = 700ull << 20;
++    static u64 PredecodeCap() {
++        static const u64 cap = static_cast<u64>(BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_PREDECODE_MIB"), 700, 700)) << 20;
++        return cap;
++    }
+     std::mutex pre_lock;
+     std::unordered_map<u64, PreEntry> predecoded;
+     std::atomic<u64> predecoded_bytes{0};
