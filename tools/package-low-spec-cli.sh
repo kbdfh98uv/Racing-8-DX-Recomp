@@ -17,8 +17,8 @@ for name in kartrecomp-setup kartrecomp-build; do
   [[ "$report" != *"not found"* ]] || { echo "$report" >&2; exit 1; }
   printf '%s\n' "$report" > "$stage/$name-build-host-dependencies.txt"
 done
-install -m 755 "$here/tools/low-spec-use-release.sh" "$here/tools/low-spec-metrics.py" "$here/tools/n100-anv-profile.py" "$stage/tools/"
-cp "$here/docs/LOW_SPEC_EXPERIMENTS.md" "$here/docs/LOW_SPEC_BACKLOG.md" "$here/docs/LOW_SPEC_CLI.md" "$stage/docs/"
+install -m 755 "$here/tools/low-spec-use-release.sh" "$here/tools/low-spec-metrics.py" "$here/tools/n100-anv-profile.py" "$here/tools/ultimate-n100.sh" "$stage/tools/"
+cp "$here/docs/LOW_SPEC_EXPERIMENTS.md" "$here/docs/LOW_SPEC_BACKLOG.md" "$here/docs/LOW_SPEC_CLI.md" "$here/docs/ULTIMATE_N100.md" "$stage/docs/"
 cp "$here/LICENSE" "$here/LEGAL.md" "$stage/"
 {
   printf 'commit=%s\n' "$commit"
@@ -27,6 +27,13 @@ cp "$here/LICENSE" "$here/LEGAL.md" "$stage/"
   printf 'build_host_glibc=%s\n' "$(getconf GNU_LIBC_VERSION)"
   bash "$here/packaging/glibc-floor.sh" "$stage"
 } > "$stage/BUILD_INFO.txt"
+# Record the exact intended engine patchset separately from the official engine stamp.
+{
+  printf 'engine_binary_included=no\nengine_status=blocked_missing_authored_static_loader\n'
+  printf 'pinned_engine_source=5949cab3ba93233ddd1c319bfc6f010f6cfa910a\n'
+  printf 'candidate_patch_stamp=%s-abi6\n' "$(cat "$here"/patches/suyu/*.patch | sha256sum | cut -c1-10)"
+  (cd "$here" && sha256sum patches/suyu/*.patch)
+} > "$stage/ENGINE_PATCHSET.txt"
 # The complete exact corresponding source is published with the archive.
 git -C "$here" archive --format=tar.gz --prefix=low-spec-source/ "$commit" > "$out/low-spec-source.tar.gz"
 (cd "$stage" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
@@ -46,4 +53,6 @@ set -e
 [[ "$setup_rc" == 1 && "$build_rc" == 2 ]]
 grep -q 'usage: kartrecomp-setup' "$tmp/setup-help"
 grep -q 'usage: kartrecomp-build' "$tmp/build-help"
+bash tools/ultimate-n100.sh --help > "$tmp/ultimate-help"
+grep -q "NOT a rebuilt engine" "$tmp/ultimate-help"
 echo "CLI archive smoke PASS"

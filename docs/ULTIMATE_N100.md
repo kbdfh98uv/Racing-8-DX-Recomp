@@ -1,0 +1,61 @@
+# ULTIMATE N100 — v0.30 experimental source and CLI kit
+
+Target: Intel N100 (4 Gracemont cores), Intel UHD integrated GPU, 4 GB RAM, Arch Linux x86-64. This is the final planned optimization sprint, **not a certified full game or engine release**.
+
+## What is actually included
+
+* Compiled fork CLI Setup/Build tools, original-engine bridge, N100 profile wrapper, RAM/DRM/frame-time diagnostics, checksums, exact tracked source tarball including all 19 engine patches.
+* An opt-in generated-C tuning profile for the bundled compiler, and a separate opt-in ANV worker profile.
+* No game files, firmware, keys, generated game modules, Qt binaries, or new engine binary. The strict-static loader source is missing from the pinned upstream tree/patch set. Do not bypass it or edit ABI stamps. The official engine cannot execute patches 0003–0019 merely by using this kit.
+
+## Installation
+
+Download the artifact **ultimate-n100-experimental-linux-x86_64** from a successful Linux low-spec tests run on the low-spec-optimization branch. Unzip it, then:
+
+~~~sh
+sha256sum -c SHA256SUMS
+tar -xzf low-spec-cli-linux-x86_64.tar.gz
+cd low-spec-cli
+sha256sum -c SHA256SUMS
+cat BUILD_INFO.txt
+cat ENGINE_PATCHSET.txt
+bash tools/ultimate-n100.sh --help
+~~~
+
+Use the same trusted official v0.2.5b AppImage for the compiler/exporter/engine, extracted with its --appimage-extract option. Do not modify its contents. Set these paths from the kit folder:
+
+~~~sh
+APPDIR="$HOME/Downloads/squashfs-root"
+PROFILE="$HOME/racing8-n100"
+bash tools/ultimate-n100.sh check "$APPDIR" "$PROFILE"
+bash tools/ultimate-n100.sh preflight "$APPDIR" "$PROFILE"
+~~~
+
+On Arch the standard Intel Vulkan packages are mesa, vulkan-intel and vulkan-tools (install missing packages using your normal system-update policy). Qt compatibility must be checked; the kit does not bundle Qt. If necessary use the documented KARTRECOMP_USE_RELEASE_LIBS=1 option; never force incompatible libraries. See LOW_SPEC_CLI.md.
+
+## Build and play
+
+The build needs at least 2 GiB available RAM (not swap) and sufficient disk; 8 GiB is the base work/data budget and excludes additional content/input copies. Auxiliary Linux x86-64-v3 machine recommended. The bundled compiler is probed before Setup, which still runs its mandatory static verification. Keep the original files.
+
+~~~sh
+bash tools/ultimate-n100.sh setup "$APPDIR" "$PROFILE" \
+  --base /path/base.nsp --update /path/update.nsp \
+  --keys /path/prod.keys --firmware /path/firmware
+bash tools/ultimate-n100.sh verify "$APPDIR" "$PROFILE"
+~~~
+
+Setup uses x86-64-v3 + Gracemont, hot O3/cold O0, and upstream's automatic matching PGO when available; no fast-math/LTO, no extra flags, no global driver settings. Setup-baseline omits the tune only; use separate private profiles. Skip pipeline precompile on the build machine; GPU caches stay local. Move only private profile data/config to the N100, with the same release. Do not share game material.
+
+In the original launcher select Low spec (360p internal, 720p output, FSR1, low effects, no HDR or FG, normal speed); disable CPU pinning and mods. Use the 240p preset only for a separate comparison. Then run:
+
+~~~sh
+bash tools/ultimate-n100.sh play "$APPDIR" "$PROFILE"
+# Matched runtime baseline, same build and graphics:
+bash tools/ultimate-n100.sh play-baseline "$APPDIR" "$PROFILE"
+~~~
+
+The wrapper rejects conflicting launch.env keys; the launcher can also override settings through its UI. The original engine knows only the original upload/snapshot helper settings, not the fork's new worker and texture batch controls. The ANV probe is not proof of actual presentation; verify selected device in engine log. Do not lower the original upload ring blindly.
+
+## Acceptance status
+
+All eight optimization phases and the regression/packaging phases are represented in source. The full patched engine is blocked by missing authored src/frontend_common/kart_static_recomp.cpp and .h. CI checks extracted renderer helpers, not the whole renderer. Actual hardware boot/menu, 3-lap race without OOM/crash, mean >=30 native FPS and 1% low >=24 FPS at normal game speed are pending. No measured improvement versus the original game or promised FPS. Compare at least three alternating matched runs with FG off and log native frame times, swap, memory and fidelity.

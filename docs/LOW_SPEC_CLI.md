@@ -4,7 +4,7 @@ The CI artifact contains our **compiled Setup and Build tools**, not a complete 
 
 ## Download and verify
 
-Open a successful Linux low-spec tests run for this branch; download the artifact named low-spec-cli-linux-x86_64. Unzip the GitHub artifact wrapper, then from that folder:
+Open a successful Linux low-spec tests run for this branch; download the artifact named ultimate-n100-experimental-linux-x86_64 (older runs: low-spec-cli-linux-x86_64). Unzip the GitHub artifact wrapper, then from that folder:
 
 ~~~sh
 sha256sum -c SHA256SUMS
@@ -86,3 +86,5 @@ python3 tools/n100-anv-profile.py candidate -- bash tools/low-spec-use-release.s
 ~~~
 
 The official engine only recognizes its existing upload/snapshot helper settings, not the new fork-only worker/batch limits. A rebuilt matching fork engine is required to exercise the full candidate. The tool does not change your game or overlay files, shader cache, Mesa flags, driver selection or the upload ring size; the original 512 MiB ring and fallback remain because the upstream code warns of lost first-frame draws if it is too small. Both variants clear the same inherited experimental switches and keep driver defaults, original texture time budget, frame-in-flight and submission policies. Candidate: one upload helper, one snapshot helper, two program/pipeline and texture workers, two offline precompile workers, four decoded items per batch. Offline worker limits apply only to precompile commands, not gameplay. Background predecode remains off (presence-sensitive). No FPS/RSS claim; compare warm/cold native frames, 1% lows, swap, GPU memory counters, overflow count and visual fidelity. Check actual engine logs for selected device; reject runs using software rendering.
+
+For the final convenience wrapper and package status see [ULTIMATE_N100.md](ULTIMATE_N100.md).

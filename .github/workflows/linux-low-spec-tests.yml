@@ -9,6 +9,8 @@ on:
       - 'tests/**'
       - 'tools/low-spec-metrics.py'
       - 'tools/n100-anv-profile.py'
+      - 'tools/ultimate-n100.sh'
+      - 'docs/ULTIMATE_N100.md'
       - 'patches/suyu/**'
       - 'tools/low-spec-use-release.sh'
       - 'tools/package-low-spec-cli.sh'
@@ -59,11 +61,13 @@ jobs:
         run: python3 tests/test_low_spec_metrics.py -v
       - name: Original engine bridge tests
         run: bash tests/test_low_spec_use_release.sh
+      - name: Ultimate N100 wrapper regression
+        run: bash tests/test_ultimate_n100.sh
       - name: Package validated Linux CLI
         run: bash tools/package-low-spec-cli.sh build dist-low-spec
       - uses: actions/upload-artifact@v4
         with:
-          name: low-spec-cli-linux-x86_64
+          name: ultimate-n100-experimental-linux-x86_64
           path: dist-low-spec/
           retention-days: 14
           if-no-files-found: error
