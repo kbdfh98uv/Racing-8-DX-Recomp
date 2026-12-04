@@ -82,6 +82,34 @@ private slots:
                          "void blk_main_0000000000000000(GuestContext*);\nconst struct _recomp_ent _seg");
         QCOMPARE(Read(dir.filePath("out/" + pieces[0].name)), expected);
     }
+    void unchangedPiecesAreNotRewrittenAndCorruptPiecesAreRepaired() {
+        QTemporaryDir dir;
+        const QString unit = Write(dir, "recompiled_main_0.c", FixtureUnit());
+        const QString out = dir.filePath("out");
+        QString error;
+        const auto pieces = UnitSplit::Split(unit, out, {}, 4, &error);
+        QCOMPARE(pieces.size(), 4);
+        const QString path = QDir(out).filePath(pieces[0].name);
+        const QByteArray expected = Read(path);
+        QVERIFY(!expected.isEmpty());
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        const QDateTime sentinel = QDateTime::fromSecsSinceEpoch(1600000000);
+        QVERIFY(f.setFileTime(sentinel, QFileDevice::FileModificationTime));
+        f.close();
+        const auto before = QFileInfo(path).lastModified();
+        QCOMPARE(UnitSplit::Split(unit, out, {}, 4, &error).size(), 4);
+        QCOMPARE(QFileInfo(path).lastModified(), before);
+        QCOMPARE(Read(path), expected);
+        QByteArray bad = expected;
+        bad[0] = 'X';
+        Write(dir, "out/" + pieces[0].name, bad); // same length, different contents
+        QCOMPARE(UnitSplit::Split(unit, out, {}, 4, &error).size(), 4);
+        QCOMPARE(Read(path), expected);
+        Write(dir, "out/" + pieces[0].name, expected + "trailing junk");
+        QCOMPARE(UnitSplit::Split(unit, out, {}, 4, &error).size(), 4);
+        QCOMPARE(Read(path), expected);
+    }
     void refusesInvalidPieceCount() {
         QTemporaryDir dir;
         const QString unit = Write(dir, "recompiled_main_0.c", FixtureUnit());
