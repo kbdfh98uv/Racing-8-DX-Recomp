@@ -38,7 +38,24 @@ def main():
         apply('workers.patch', (patches / '0004-low-spec-render-workers.patch').read_text())
         apply('membership.patch', (patches / '0005-low-spec-render-membership.patch').read_text())
         apply('keys.patch', (patches / '0006-low-spec-render-keys.patch').read_text())
+        apply('texture-lifetime.patch', (patches / '0007-low-spec-texture-lifetime.patch').read_text())
         source = (root / RENDERER).read_text()
+        # Structural lifetime regression checks, not a Vulkan or ASTC execution test.
+        decode = source[source.index('    DecodedTexture DecodeTexture('):
+                        source.index('    void ApplyTexturePack(')]
+        assert decode.count('std::vector<u8> input(') == 1
+        assert decode.index('std::vector<u8> input(') < decode.index('d.copies = VideoCommon::UnswizzleImage(')
+        assert 'tic.Address(), info, input, d.output);\n        }\n        for' in decode
+        assert decode.index('d.copies = VideoCommon::UnswizzleImage(') < decode.index('std::vector<u8> rgba(total)')
+        upload = source[source.index('    SampledTexture CreateTexture('):
+                        source.index('    void CopyBufferToTexture(')]
+        release = upload.index('std::vector<u8>{}.swap(d.output);')
+        assert upload.index('std::memcpy(ring_ptr + *staging, d.output.data(), host_size)') < release
+        assert upload.index('CreateStaging(d.output.data(), host_size)') < release
+        assert upload.index('return tex; // ok=false with a format: retry next frame') < release
+        assert release < upload.index('vk.vkCreateImage(')
+        assert 'd.output' not in upload[release + len('std::vector<u8>{}.swap(d.output);'):]
+        assert 'regions.reserve(copies.size());' in upload
         assert source.count('ProgramKeyInto(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source
