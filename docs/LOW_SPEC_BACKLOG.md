@@ -76,3 +76,8 @@ python3 tools/low-spec-metrics.py present local/n100-present.csv --first "$FIRST
 Each row records the interval from the previous successful non-FG present to the named frame. Select a window whose preceding frame is also in the race. The overflow delta excludes the first row's earlier overflows; inspect its cumulative count too. If any samples are missing, do not certify M3 from this range. Verify 60 Hz game clock separately against wall clock. Compare ring occupancy across course loading and races (including worst case); do not infer RSS from ring size. If a later opt-in smaller ring experiment is justified, require zero overflow and visual comparison, same native pacing, no regression in load transitions.
 
 Priorities: get Qt CI result, fix any build failures; compile matching engine on networked Linux; acquire target M1 and measurements; only then tune runtime ring/flight resource usage and UMA allocations. No measured N100 gains or M1/M2/M3 completion yet.
+
+### CI follow-up
+
+- Linux workflow run 47416414290: configure succeeded, build failed in existing storage.cpp:250 because Ubuntu's distro Qt lacks QFileInfo::readSymLink. Qt and telemetry steps skipped. This failure is an environment mismatch, not evidence of a regression in low-spec code.
+- 4482ea8b: switched CI to Qt 6.7.3, matching packaging/linux/build-release-ubuntu2204.sh, and retained the Linux native build dependencies. Run 47416718590 reported in progress at last check; no passing CTest result yet. Check the run and fix actual compiler/test failures at next continuation.
