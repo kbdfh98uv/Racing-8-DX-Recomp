@@ -58,10 +58,10 @@ case "$mode" in
       "$loader" --library-path "$app/usr/lib" --list "$tool"
       "$loader" --library-path "$app/usr/lib" --list "$build/app/kartrecomp-build"
     else
-      ldd "$tool"
-      ldd "$build/app/kartrecomp-build"
       for exe in "$tool" "$build/app/kartrecomp-build"; do
-        if ldd "$exe" | grep -q 'not found'; then die "Unresolved dependency: $exe"; fi
+        report="$(ldd "$exe" 2>&1)" || die "Cannot inspect $exe: $report"
+        printf '%s\n' "$report"
+        [[ "$report" != *"not found"* ]] || die "Unresolved dependency: $exe"
       done
     fi
     ;;
