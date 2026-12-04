@@ -141,6 +141,37 @@ private slots:
             QVERIFY2(c.contains(" -c build-work/") || c.contains(" -c export/"), qPrintable(c));
         }
     }
+    void explicitNoPgoLeavesBundledProfileIntact() {
+        NEEDS_SH();
+        Fixture f;
+        const QString args = f.dir.filePath("clang-args.txt");
+        Write(f.paths.toolchain + "/bin/clang", "#!/bin/sh\necho \"$*\" >> '" + args.toUtf8() +
+              "'\nout=; while [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=\"$2\"; shift; done; echo o > \"$out\"\n", true);
+        const QString profile = QFileInfo(f.paths.hotList).dir().filePath("game.profdata");
+        Write(profile, "profile-data");
+        const QByteArray previous = qgetenv("KARTRECOMP_NO_PGO");
+        qputenv("KARTRECOMP_NO_PGO", "1");
+        const auto result = RunSetupPipeline(f.in, f.layout, f.paths, nullptr, nullptr, {0, 0});
+        if (previous.isNull()) qunsetenv("KARTRECOMP_NO_PGO");
+        else qputenv("KARTRECOMP_NO_PGO", previous);
+        QVERIFY2(result.ok, qPrintable(result.message));
+        QVERIFY(!ReadAll(args).contains("-fprofile-use"));
+        QCOMPARE(ReadAll(profile), QByteArray("profile-data"));
+        QVERIFY(IsBuilt(f.layout, "v1"));
+    }
+    void invalidHotOptimizationFailsBeforeInstallingFiles() {
+        NEEDS_SH();
+        Fixture f;
+        const QByteArray previous = qgetenv("KARTRECOMP_HOT_OPT");
+        qputenv("KARTRECOMP_HOT_OPT", "-Ofast");
+        const auto result = RunSetupPipeline(f.in, f.layout, f.paths, nullptr, nullptr, {0, 0});
+        if (previous.isNull()) qunsetenv("KARTRECOMP_HOT_OPT");
+        else qputenv("KARTRECOMP_HOT_OPT", previous);
+        QVERIFY(!result.ok);
+        QVERIFY(result.message.contains("KARTRECOMP_HOT_OPT"));
+        QVERIFY(QFile::exists(f.in.base));
+        QVERIFY(!QFile::exists(f.layout.base()));
+    }
     void an32BitUpdateStopsBeforeAnythingIsInstalled() {
         NEEDS_SH();
         Fixture f("old-update.nsp");
