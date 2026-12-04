@@ -7,6 +7,7 @@
 #include <QStorageInfo>
 #include <QThread>
 #include <cstdio>
+#include <algorithm>
 
 #include "build_runner.h"
 
@@ -40,7 +41,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Not enough free memory: the build needs at least 3 GB free (close other programs and try again).\n");
         return 2;
     }
-    plan.jobs = jobs > 0 ? jobs : by_ram;
+    // An explicit --jobs is a ceiling, not permission to exceed the RAM safety budget.
+    plan.jobs = jobs > 0 ? std::min(jobs, by_ram) : by_ram;
+    if (jobs > by_ram)
+        std::fprintf(stderr, "Requested %d jobs; limiting to %d for available RAM and CPU.\n", jobs, by_ram);
     if (!BuildRunner::HasDiskSpace(plan.workDir.isEmpty() ? "." : plan.workDir, 6LL << 30) && QStorageInfo(plan.workDir).isValid()) {
         std::fprintf(stderr, "Not enough free disk space in %s: the build needs about 6 GB.\n", qPrintable(plan.workDir));
         return 2;
