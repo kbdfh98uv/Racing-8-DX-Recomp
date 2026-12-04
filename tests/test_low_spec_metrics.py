@@ -84,6 +84,44 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'reset'):
                 metrics.present_stats(p, 5, 6)
 
+    def test_gpu_clients_deduplicate_shared_descriptors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for pid, parent in ((1, 0), (2, 1), (3, 0)):
+                p = root / str(pid)
+                (p / 'fdinfo').mkdir(parents=True)
+                (p / 'stat').write_text(f'{pid} (proc) S {parent} 0')
+            def drm(pid, fd, device, client, size):
+                (root / str(pid) / 'fdinfo' / str(fd)).write_text(
+                    f'drm-driver: i915\ndrm-pdev: {device}\ndrm-client-id: {client}\n'
+                    f'drm-resident-memory: {size} KiB\ndrm-engine-render: 42 ns\n')
+            drm(1, 4, '0000:00:02.0', 8, 100)
+            drm(2, 5, '0000:00:02.0', 8, 101)
+            drm(2, 6, '0000:00:03.0', 8, 300)
+            drm(3, 7, '0000:00:02.0', 9, 500)
+            (root / '1/fdinfo/8').write_text('pos: 0\n')
+            (root / '2/fdinfo/9').write_text('drm-driver: i915\n')
+            (root / 'pressure').mkdir()
+            (root / 'pressure/memory').write_text('some avg10=1.00 total=1000\n')
+            result = metrics.gpu_sample(1, root)
+            self.assertEqual(len(result['clients']), 2)
+            first = result['clients'][0]
+            self.assertEqual(len(first['owners']), 2)
+            self.assertEqual(first['counters']['drm-resident-memory'], '101 KiB')
+            self.assertEqual(first['counters']['drm-engine-render'], '42 ns')
+            self.assertEqual(result['unidentifiable'], 1)
+            self.assertEqual(result['system_pressure']['memory'], 'some avg10=1.00 total=1000')
+            self.assertIsNone(result['system_pressure']['io'])
+
+    def test_gpu_reports_missing_fdinfo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / '1').mkdir()
+            (root / '1/stat').write_text('1 (proc) S 0 0')
+            result = metrics.gpu_sample(1, root)
+            self.assertEqual(result['clients'], [])
+            self.assertEqual(result['unreadable'], 1)
+
     @unittest.skipUnless(Path('/proc/self/smaps_rollup').exists(), 'Linux procfs required')
     def test_live(self):
         result = metrics.sample(os.getpid())
