@@ -330,18 +330,25 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
             j.args = plan.compileArgs + j.args;
             j.root = QFileInfo(plan.workDir).absolutePath(); // the cache folder, which holds both build-work and export
         }
-    // Each job's key. Paths that differ between installs (the include folder, the toolchain's sysroot) are left out of the options;
-    // the headers count by content, the compiler by its size.
+    // Hash the compiler and profile contents once per build. A profile or compiler replaced at the same path
+    // must not silently reuse objects compiled with the old contents.
     {
-        const QByteArray compilerId = QByteArray::number(QFileInfo(plan.compiler).size());
+        QCryptographicHash compilerHash(QCryptographicHash::Sha256);
+        QFile compilerFile(plan.compiler);
+        if (!compilerFile.open(QIODevice::ReadOnly) || !compilerHash.addData(&compilerFile))
+            return {false, QStringLiteral("cannot hash compiler %1").arg(plan.compiler)};
+        const QByteArray compilerId = compilerHash.result().toHex();
+        QHash<QString, QByteArray> profileIds;
         for (Module& m : modules) {
             const QString mdir = QDir(plan.exportDir).filePath(m.dir);
             QCryptographicHash headers(QCryptographicHash::Sha256);
             for (const QString& h : QDir(mdir).entryList({QStringLiteral("*.h")}, QDir::Files, QDir::Name)) {
                 QFile f(QDir(mdir).filePath(h));
-                if (f.open(QIODevice::ReadOnly)) {
-                    if (!headers.addData(&f)) return {false, QStringLiteral("cannot hash header %1").arg(f.fileName())};
-                }
+                headers.addData(h.toUtf8());
+                headers.addData("\0", 1);
+                if (!f.open(QIODevice::ReadOnly) || !headers.addData(&f))
+                    return {false, QStringLiteral("cannot hash header %1").arg(f.fileName())};
+                headers.addData("\0", 1);
             }
             const QByteArray headerId = headers.result().toHex();
             QSet<QString> wanted;
@@ -356,6 +363,20 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
                     if (a.startsWith(QLatin1String("-I")) || a.startsWith(QLatin1String("--sysroot="))) continue;
                     key.addData(a.toUtf8());
                     key.addData("\0", 1);
+                    if (a.startsWith(QLatin1String("-fprofile-use=")) || a.startsWith(QLatin1String("-fprofile-instr-use="))) {
+                        const QString profilePath = QDir(j.root).absoluteFilePath(a.mid(a.indexOf('=') + 1));
+                        auto id = profileIds.constFind(profilePath);
+                        if (id == profileIds.cend()) {
+                            QFile profile(profilePath);
+                            QCryptographicHash hash(QCryptographicHash::Sha256);
+                            if (!profile.open(QIODevice::ReadOnly) || !hash.addData(&profile))
+                                return {false, QStringLiteral("cannot hash profile %1").arg(profilePath)};
+                            profileIds.insert(profilePath, hash.result().toHex());
+                            id = profileIds.constFind(profilePath);
+                        }
+                        key.addData(id.value());
+                        key.addData("\0", 1);
+                    }
                 }
                 j.key = key.result().toHex();
                 wanted << QFileInfo(j.object).fileName();
