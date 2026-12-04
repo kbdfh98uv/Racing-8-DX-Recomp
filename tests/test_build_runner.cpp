@@ -151,6 +151,16 @@ private slots:
         QCOMPARE(runs(), profiled + 2 * first);
         QVERIFY(BuildRunner::Build(plan, nullptr).ok);
         QCOMPARE(runs(), profiled + 2 * first);
+        plan.compileArgs << "-I" + dir.filePath("alternate-headers");
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + 3 * first);
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + 3 * first);
+        plan.compileArgs << "--sysroot=" + dir.filePath("alternate-sysroot");
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + 4 * first);
+        QVERIFY(BuildRunner::Build(plan, nullptr).ok);
+        QCOMPARE(runs(), profiled + 4 * first);
     }
     void oneJobBuildLinksModulesSerially() {
         NEEDS_SH();
