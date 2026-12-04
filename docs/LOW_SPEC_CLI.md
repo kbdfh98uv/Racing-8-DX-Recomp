@@ -1,0 +1,58 @@
+# Experimental Linux CLI kit
+
+The CI artifact contains our **compiled Setup and Build tools**, not a complete AppImage or a new game engine. It contains no game, keys, firmware, recompiled game code, or Qt binaries. It uses a trusted official release you provide. Keep all generated game data private.
+
+## Download and verify
+
+Open a successful Linux low-spec tests run for this branch; download the artifact named low-spec-cli-linux-x86_64. Unzip the GitHub artifact wrapper, then from that folder:
+
+~~~sh
+sha256sum -c SHA256SUMS
+tar -xzf low-spec-cli-linux-x86_64.tar.gz
+cd low-spec-cli
+sha256sum -c SHA256SUMS
+cat BUILD_INFO.txt
+~~~
+
+The separate source tarball is the exact corresponding tracked source for the binaries. The executables are x86-64 Linux binaries built on Ubuntu 24.04 with Qt 6.7.3; this is not a portable standalone binary bundle. The recorded glibc floor and dependency checks determine whether they can start on your machine. A current Arch install is a candidate, not a certified target. An older Mint installation may need to compile the source locally.
+
+## Official release bridge
+
+Extract a trusted compatible official AppImage locally and use its squashfs-root folder. Do not replace its binaries or edit ENGINE_VERSION/module.json. Choose an absolute dedicated profile directory outside both trees. From inside the extracted kit:
+
+~~~sh
+APPDIR=/absolute/path/squashfs-root
+PROFILE="$HOME/racing8-low-spec"
+bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" check
+~~~
+
+The check inspects our two CLI binaries' dynamic dependencies, not game/engine ABI. If system Qt is missing, try the explicitly opt-in official release library directory:
+
+~~~sh
+export KARTRECOMP_USE_RELEASE_LIBS=1
+bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" check
+~~~
+
+This uses the system dynamic loader's --library-path only for the fork's CLI. It does not export a new LD_LIBRARY_PATH into the engine or compiler. If the check fails or the original engine cannot start, do not force library compatibility: use a matching system Qt or build locally. Keep the same official release for Setup, verify and play.
+
+On an auxiliary Linux PC with adequate RAM and disk, run Setup using private inputs (replace paths). Check that the target N100 supports x86-64-v3 first, as documented in LOW_SPEC_EXPERIMENTS.md.
+
+~~~sh
+KARTRECOMP_TARGET_ARCH=x86-64-v3 bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" setup \
+  --skip-pipeline-precompile \
+  --base /path/base.nsp --update /path/update.nsp \
+  --keys /path/prod.keys --firmware /path/firmware
+bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" verify
+~~~
+
+This retains the 3 GiB available memory safety gate and the mandatory static test boot. No JIT, skipped blocks, or changes to simulation speed. The script preserves original game inputs. Cross-device shader preparation remains separate: retain export files if local precompile needs them.
+
+Transfer the private profile data/config to the N100 and keep the same engine release; do not transfer GPU caches. Use the bridge with the new paths on the N100:
+
+~~~sh
+bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" check
+bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" verify
+bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" play
+~~~
+
+The play route delegates to the official AppRun play, with the selected XDG profile. It is not a direct Qt-free engine invocation. Configure FG off, normal game speed, and low graphics in the original launcher before comparisons. Read LOW_SPEC_EXPERIMENTS.md for matched direct-memory/PGO variants. The optional official library route and actual game boot remain untested on target hardware; a dependency check alone does not certify M1.
