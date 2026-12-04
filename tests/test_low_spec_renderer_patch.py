@@ -42,7 +42,76 @@ def main():
         apply('pipeline-layout.patch', (patches / '0008-low-spec-pipeline-layout.patch').read_text())
         apply('pipeline-state.patch', (patches / '0009-low-spec-pipeline-state.patch').read_text())
         apply('shader-storage.patch', (patches / '0010-low-spec-shader-storage.patch').read_text())
+        apply('index-scratch.patch', (patches / '0011-low-spec-index-scratch.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert source.count('ring_head = flight * (ring_size / kFlights);') == 1
+        assert 'ring_head = flight * (ring_size / kFlights);\n        zero_vertex_offset.reset();' in source
+        assert source.count('ZeroVertexOffset()') == 2
+        assert 'GrowIndexScratch(index_scratch, bytes);' in source
+        assert 'GrowIndexScratch(index_wide, count);' in source
+        # Test the exact helpers with an in-memory bump allocator. No GPU is
+        # involved; this checks the reuse, reset, failure and active prefix.
+        begin = source.index('    std::optional<u64> ZeroVertexOffset()')
+        end = source.index('    /// defer:', begin)
+        scratch_test = root / 'scratch_test.cpp'
+        scratch_test.write_text(r'''
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <vector>
+using u64 = std::uint64_t;
+using u8 = std::uint8_t;
+using u16 = std::uint16_t;
+struct Harness {
+    std::array<u8, 256> ring{};
+    u8* ring_ptr = ring.data();
+    u64 head = 0;
+    unsigned allocations = 0;
+    std::optional<u64> zero_vertex_offset;
+    std::optional<u64> Allocate(u64 size, u64 align) {
+        ++allocations;
+        const u64 at = (head + align - 1) & ~(align - 1);
+        if (at + size > ring.size()) return std::nullopt;
+        head = at + size;
+        return at;
+    }
+''' + source[begin:end] + r'''
+};
+int main() {
+    Harness h;
+    h.ring.fill(0xAB);
+    assert(h.ZeroVertexOffset() == 0);
+    for (int i = 0; i < 1000; ++i) assert(h.ZeroVertexOffset() == 0);
+    assert(h.allocations == 1 && h.head == 64);
+    for (unsigned i = 0; i < 64; ++i) assert(h.ring[i] == 0);
+    assert(h.ring[64] == 0xAB);
+    h.zero_vertex_offset.reset(); h.head = 128;
+    assert(h.ZeroVertexOffset() == 128);
+    assert(h.allocations == 2);
+    for (unsigned i = 128; i < 192; ++i) assert(h.ring[i] == 0);
+    h.zero_vertex_offset.reset(); h.head = 240;
+    assert(!h.ZeroVertexOffset() && !h.zero_vertex_offset);
+    h.head = 0; assert(h.ZeroVertexOffset() == 0);
+    std::vector<u8> narrow(128, 42);
+    std::vector<u16> wide(128, 1234);
+    auto* p = narrow.data();
+    for (unsigned count : {1u, 64u, 128u, 3u, 127u}) {
+        Harness::GrowIndexScratch(narrow, count);
+        Harness::GrowIndexScratch(wide, count);
+        assert(narrow.data() == p && narrow.size() == 128 && wide.size() == 128);
+        for (unsigned i = 0; i < count; ++i) { narrow[i] = static_cast<u8>(i); wide[i] = narrow[i]; }
+        for (unsigned i = 0; i < count; ++i) assert(wide[i] == static_cast<u8>(i));
+    }
+    Harness::GrowIndexScratch(narrow, 4096);
+    Harness::GrowIndexScratch(wide, 4096);
+    assert(narrow.size() == 4096 && wide.size() == 4096);
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(scratch_test), '-o', str(root / 'scratch_test')], check=True)
+        subprocess.run([str(root / 'scratch_test')], check=True)
         assert source.count('entry.descriptor_elements += list[i].count;') == 1
         assert 'image_infos.reserve(prog->descriptor_elements);' in source
         assert 'image_total += d.count;' not in source

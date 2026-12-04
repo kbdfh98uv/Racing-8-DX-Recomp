@@ -1,0 +1,83 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2991,7 +2991,26 @@
+         return offset;
+     }
+ 
+-    /// defer: the copy is queued and done, spread over the upload threads, before the commands are handed to the GPU (FlushUploads).
++    // The zero-stride dummy vertex binding is read-only and all draws can
++    // share one 64-byte allocation until this flight's ring is reset.
++    std::optional<u64> ZeroVertexOffset() {
++        if (!zero_vertex_offset) {
++            const auto offset = Allocate(64, 16);
++            if (!offset) return std::nullopt;
++            std::memset(ring_ptr + *offset, 0, 64);
++            zero_vertex_offset = offset;
++        }
++        return zero_vertex_offset;
++    }
++
++    // Only the active prefix is consumed; both index scratch paths overwrite
++    // that prefix completely. Avoid reinitializing an already allocated tail.
++    template <class T>
++    static void GrowIndexScratch(std::vector<T>& scratch, size_t count) {
++        if (scratch.size() < count) scratch.resize(count);
++    }
++
++    /// defer: the copy is queued and done, spread over the upload threads, before the commands are handed to the GPU (FlushUploads).
+     /// Only for data the render thread never reads back itself (vertex buffers; constants are read by FindCamera and others).
+     std::optional<u64> UploadGpu(u64 gpu, u64 size, u64 align, bool defer = false) {
+         Profile::Scope ps{prof, Profile::Upload};
+@@ -4646,7 +4665,7 @@
+             // Read and scan in ordinary memory: the upload ring is host-coherent
+             // (write-combined) and reading it back is very slow.
+             const u64 bytes = static_cast<u64>(count) * isize;
+-            index_scratch.resize(bytes);
++            GrowIndexScratch(index_scratch, bytes);
+             {
+                 Profile::Scope ps_up{prof, Profile::Upload};
+                 upload_bytes += bytes;
+@@ -4663,7 +4682,7 @@
+                 if (!wide) {
+                     return false;
+                 }
+-                index_wide.resize(count);
++                GrowIndexScratch(index_wide, count);
+                 for (u32 i = 0; i < count; ++i) {
+                     index_wide[i] = index_scratch[i];
+                     highest = std::max<u32>(highest, index_wide[i]);
+@@ -4704,9 +4723,8 @@
+         vb_offsets.clear();
+         for (const u32 stream : layout.streams) {
+             if (stream == kZeroStream) {
+-                const auto zeros = Allocate(64, 16);
+-                if (!zeros) return false;
+-                std::memset(ring_ptr + *zeros, 0, 64);
++                const auto zeros = ZeroVertexOffset();
++                if (!zeros) return false;
+                 vb_buffers.push_back(ring);
+                 vb_offsets.push_back(*zeros);
+                 continue;
+@@ -9377,8 +9395,9 @@
+         vk.vkResetFences(device, 1, &fence);
+         DestroyRetired(); // what was replaced while the frame before the last was recorded: no frame on the GPU can use it
+         vk.vkResetDescriptorPool(device, descriptor_pool, 0);
+-        ring_head = flight * (ring_size / kFlights);
+-        ApplyOverlay();
++        ring_head = flight * (ring_size / kFlights);
++        zero_vertex_offset.reset();
++        ApplyOverlay();
+         UpdateJitter();
+         ScanTextureDescriptors();
+         hook_color = hook_depth = nullptr;
+@@ -10396,7 +10415,8 @@
+     VkBuffer ring = VK_NULL_HANDLE;
+     VkDeviceMemory ring_memory = VK_NULL_HANDLE;
+     u8* ring_ptr = nullptr;
+-    u64 ring_head = 0;
++    u64 ring_head = 0;
++    std::optional<u64> zero_vertex_offset; ///< invalidated at every flight ring reset
+     bool jitter_enabled = false; ///< KARTRECOMP_JITTER
+     UpscalerHost upscaler;       ///< KARTRECOMP_UPSCALER or the overlay's choice (see upscaler.h)
+     // In-game overlay menu (F10 / L3+R3): model in overlay_menu.h, drawn after the final blit.
