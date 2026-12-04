@@ -199,6 +199,19 @@ private slots:
         QVERIFY2(r.ok, qPrintable(r.message));
         QVERIFY(IsBuilt(g.layout, "v1"));
     }
+    void crossDeviceBuildSkipsOnlyPipelinePreparation() {
+        NEEDS_SH();
+        Fixture f;
+        Write(f.dir.filePath("pipelines.txt"), "# kartrecomp pipelines 1 4.0.1\n");
+        f.in.skipPipelinePrecompile = true;
+        QList<int> marks;
+        const auto r = RunSetupPipeline(f.in, f.layout, f.paths, [&](int p, const QString&) { marks << p; }, nullptr, {0, 0});
+        QVERIFY2(r.ok, qPrintable(r.message));
+        QVERIFY(IsBuilt(f.layout, "v1"));
+        QVERIFY(marks.contains(950)); // test boot still required
+        QVERIFY(!marks.contains(990)); // no GPU-specific precompile
+        QCOMPARE(marks.last(), 1000);
+    }
     void aFailedVerificationNeverStampsTheModules() {
         NEEDS_SH();
         Fixture f;
