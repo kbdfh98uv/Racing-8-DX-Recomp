@@ -179,3 +179,16 @@ The historical module-vs-static experiment in `docs/PIPELINE.md` reported 40,682
 The current integration patch switches the engine path to `KartStaticRecomp::CheckEngineModules`, `ForceHleApplets` and `Register`, but neither patch 0001 nor the inspected repository's main branch adds `kart_static_recomp.cpp/.h`. The old Windows loader gives us a proven export/ABI reference; the Linux module directory and manifest behavior are documented; the missing first-party adapter still needs to be implemented or recovered and tested.
 
 Do not port the entire old loader wholesale. Use its narrow ABI facts to define a platform-neutral loader boundary, then keep the new project's own AOT module contract independent of Suyu's runtime types.
+
+
+## 9. Pinned-source existence check — 2026-12-05
+
+The exact engine source pin was resolved in the canonical repository `suyu-emu/suyu-v0.0.4` at commit `5949cab3ba93233ddd1c319bfc6f010f6cfa910a`. At that exact commit, GitHub's repository contents API returns 404 for all three paths expected by patch 0001:
+
+- `src/frontend_common/kart_static_recomp.cpp`
+- `src/frontend_common/kart_static_recomp.h`
+- `src/kartrecomp_static_recomp.cmake`
+
+Patch 0001 references the CMake file and the two C++ files, but adds none of them. The CI fetch script currently checks for the C++ pair and exits before CMake configuration; it does not reach the missing CMake include. Therefore, supplying only the C++ pair would not be enough: the CMake include must also be recovered, supplied or removed as part of a corrected first-party build definition.
+
+The old Windows loader in the pinned `src/suyu_cmd/suyu.cpp` is present and gives the DLL ABI reference described above. It does not supply the missing `KartStaticRecomp` adapter or a Linux `KARTRECOMP_MODULE_DIR` implementation. The repository's own `docs/PIPELINE.md` and `tools/spike/build-modules.sh` document the Linux shared-library experiment, but they are not implementation source for that adapter.
