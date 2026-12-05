@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/cases"
+# Apply just the header's new-file hunk from the integration patch.
+git -C "$tmp" apply --include=src/frontend_common/kart_module_manifest.h "$root/patches/suyu/0022-strict-module-manifest.patch"
+header="$tmp/src/frontend_common"
+test -s "$header/kart_module_manifest.h"
+g++ -std=c++20 -Wall -Wextra -Werror -O2 -I"$header" "$root/tests/test_module_manifest.cpp" -o "$tmp/gcc"
+"$tmp/gcc" "$tmp/cases"
+clang++ -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -I"$header" "$root/tests/test_module_manifest.cpp" -o "$tmp/clang"
+"$tmp/clang" "$tmp/cases"
