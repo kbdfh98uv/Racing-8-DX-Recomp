@@ -180,3 +180,10 @@ SwitchRECOMP queda como primera referencia externa para estudiar la traducción 
 6. Benchmarks reproducibles de compilación, memoria pico, tamaño de salida, tiempo de CPU por frame, 1% lows, GPU y RAM en el Intel N100.
 
 Esta decisión actualiza la prioridad de investigación, no el estado de implementación: no se ha integrado ni validado todavía un backend SwitchRECOMP en este repositorio.
+
+
+## Exporter ownership clarification — 2026-12-05
+
+The repository's first-party C post-processing tools and module compiler must not be mistaken for the AArch64 translator. `app/src/setup_pipeline.cpp` invokes the separate `paths.exporter` executable to export NSO content and generate C; `BuildRunner` compiles the generated C into native host modules. Tools such as `recomp-chain.py`, `recomp-regcache.py`, `split_export.py` and `split_units.py` modify generated C after export. They do not decode raw AArch64 instructions or own the semantic translation. The actual exporter source is still external/Suyu-derived in the current integration.
+
+See [EXPORTER_OWNERSHIP_BOUNDARY.md](EXPORTER_OWNERSHIP_BOUNDARY.md) for the source-by-source ownership map, evidence and migration sequence. This makes the next major milestone explicit: a first-party AArch64 decoder/lowering pipeline must replace `paths.exporter` before the project can be called independent.
