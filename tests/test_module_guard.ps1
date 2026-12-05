@@ -13,6 +13,10 @@ function Expect($code, $fragment, $what, [string[]]$arguments) {
         Write-Host "FAIL: $what (exit $LASTEXITCODE, wanted $code with '$fragment'): $out"; exit 1
     }
 }
+Remove-Item Env:KARTRECOMP_MODULE_DIR, Env:KARTRECOMP_VERIFY_BOOT, Env:KARTRECOMP_PRECOMPILE -ErrorAction SilentlyContinue
+$version = $env:ENGINE_VERSION
+if (-not $version) { $version = (Get-Content (Join-Path $EngineDir "ENGINE_VERSION") -Raw).Trim() }
+if (-not $version) { throw "Missing engine version" }
 Expect 5 "No game has been built yet" "no module folder" @()
 New-Item -ItemType Directory -Path "$tmp\empty" | Out-Null
 Expect 5 "No game has been built yet" "empty module folder" @("--module-dir", "$tmp\empty")
@@ -24,10 +28,20 @@ __declspec(dllexport) void recomp_image_set_base(unsigned long long b) { (void)b
 '@ | Set-Content "$tmp\stub.c"
 & clang --target=x86_64-pc-windows-msvc -shared -o "$tmp\badabi\recompiled_image.dll" "$tmp\stub.c"
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: cannot build the stub module"; exit 1 }
+Expect 4 "invalid module manifest" "missing manifest" @("--module-dir", "$tmp\badabi")
+$manifest = '{"engineVersion":"' + $version + '","update":"4.0.1"}'
+[System.IO.File]::WriteAllText("$tmp\badabi\module.pending.json", $manifest)
+Expect 4 "invalid module manifest" "unverified normal boot" @("--module-dir", "$tmp\badabi")
+$env:KARTRECOMP_VERIFY_BOOT = "1"
+try { Expect 4 "ABI 99" "verification uses pending manifest" @("--module-dir", "$tmp\badabi") }
+finally { Remove-Item Env:KARTRECOMP_VERIFY_BOOT -ErrorAction SilentlyContinue }
+[System.IO.File]::WriteAllText("$tmp\badabi\module.json", '{"engineVersion":"' + $version + '","update":"4.0.1","update":"4.0.1"}')
+Expect 4 "invalid module manifest" "duplicate key" @("--module-dir", "$tmp\badabi")
+[System.IO.File]::WriteAllText("$tmp\badabi\module.json", $manifest)
 Expect 4 "ABI 99" "module with an unsupported ABI" @("--module-dir", "$tmp\badabi")
 New-Item -ItemType Directory -Path "$tmp\otherengine" | Out-Null
 Copy-Item "$tmp\badabi\recompiled_image.dll" "$tmp\otherengine\"
-'{ "engineVersion": "some-other-engine" }' | Set-Content "$tmp\otherengine\module.json"
+'{ "engineVersion": "some-other-engine", "update": "4.0.1" }' | Set-Content "$tmp\otherengine\module.json"
 Expect 4 "some-other-engine" "modules built for another engine version" @("--module-dir", "$tmp\otherengine")
 Remove-Item -Recurse -Force $tmp
 Write-Host "PASS"

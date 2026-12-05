@@ -1,0 +1,1300 @@
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -1,605 +1,617 @@
+-// SPDX-License-Identifier: GPL-2.0-or-later
+-// kart-recomp: registration of the statically linked recompiled modules with ArmRecomp, shared by the desktop static build
+-// (suyu_cmd/suyu.cpp) and the Android app (android/app/src/main/jni/native.cpp). Compiled into each of those targets (with
+-// their SUYU_RECOMP_* definitions) by src/kartrecomp_static_recomp.cmake. Moved verbatim from suyu.cpp.
+-#include "core/arm/recomp/kart_hook_trace.h"
+-#include "core/arm/recomp/host_hooks.h"
+-#include "common/kart_tune_sites.h"
+-#include "frontend_common/kart_static_recomp.h"
+-#include "frontend_common/kart_native_library.h"
+-#include "frontend_common/huge_code.h"
+-
+-#include <algorithm>
+-#include <cstdlib>
+-#include <cstdio>
+-#include <filesystem>
+-#include <fstream>
+-#include <iterator>
+-#include <optional>
+-#include <utility>
+-#include <string>
+-#include <vector>
+-
+-#ifdef _WIN32
+-#include <windows.h>
+-#else
+-#include <dlfcn.h>
+-#endif
+-
+-#include "common/common_types.h"
+-#include "common/logging/log.h"
+-#include "common/settings.h"
+-#include "core/arm/recomp/arm_recomp.h"
+-#include "core/arm/recomp/recomp_gap_session.h"
+-#include "core/arm/recomp/recomp_guard_gen.h"
+-#include "core/arm/recomp/recomp_image_features.h"
+-
+-// Statically linked recompiled CPU modules.
+-//
+-// A per-game build of this executable (see SUYU_CMD_RECOMP_DIR in
+-// src/suyu_cmd/CMakeLists.txt) compiles in a generated recomp_registration.c
+-// that lists the game's modules in NSO load order. That makes the exported
+-// game a single self-contained binary - there is nothing to LoadLibrary and no
+-// recompiled_*.dll to ship beside it. The layout below must match the struct
+-// the generator emits.
+-extern "C" {
+-struct SuyuRecompStaticModule {
+-    const char* name;
+-    void (*(*lookup)(u64))(void*);
+-    void (*set_base)(u64);
+-    void (*run_slice)(void*);
+-    unsigned (*image_abi)();
+-};
+-#if defined(SUYU_CMD_STATIC_RECOMP) && !defined(KARTRECOMP_ENGINE)
+-const SuyuRecompStaticModule* suyu_recomp_static_modules_v4(unsigned* count);
+-#ifdef SUYU_RECOMP_GUARD_V2
+-int suyu_recomp_static_guard_v2(unsigned version);
+-#endif
+-#ifdef SUYU_RECOMP_FASTMEM_V1
+-// ABI 6 registrations: 1 only if every module reports FM1 and accepts this
+-// host's layout (see Core::GetRecompFastmemLayout).
+-int suyu_recomp_static_fastmem_v1(u32 page_bits, u32 stride_log2, u64 pointer_mask,
+-                                  u32 off_table, u32 off_limit);
+-#endif
+-#ifdef SUYU_RECOMP_FEATURES_V1
+-// ABI 6 registrations: the OR of every module's recomp_image_features().
+-unsigned suyu_recomp_static_features_v1(void);
+-#endif
+-#ifdef SUYU_RECOMP_GUARD_GEN_V1
+-// ABI 6 GG1 registrations: every module's recomp_image_guard_gen_v1 result, in
+-// load order. Returns the number filled, or 0 if any module refused.
+-struct SuyuRecompGuardGenModule {
+-    u32* word;
+-    const u64* base;
+-    u64 code_lo;
+-    u64 code_end;
+-};
+-unsigned suyu_recomp_static_guard_gen_v1(u32 host_version, SuyuRecompGuardGenModule* out,
+-                                         unsigned max);
+-#endif
+-#ifdef SUYU_RECOMP_FPX_V1
+-// FPX1 registrations: nonzero (the modules' recomp_image_fpx_v1 answer) only if
+-// every module reports FPX1 and accepts this host's view (Core::GetRecompFpxLayout).
+-unsigned suyu_recomp_static_fpx_v1(u32 off_fpcr, u32 off_fpsr, u64 inhibit_bit);
+-#endif
+-#endif
+-}
+-
+-
+-extern "C" int recomp_block_hook(void* raw, uint64_t module_offset); // core/arm/recomp/arm_recomp.cpp
+-extern "C" int recomp_call_hooks(void* raw);                     // core/arm/recomp/arm_recomp.cpp
+-
+-namespace {
+-struct RecompModule {
+-    Core::RecompBlockFn (*lookup)(u64){};
+-    void (*set_base)(u64){};
+-    Core::RecompBlockFn run_slice{};
+-    unsigned image_abi{};
+-    unsigned (*guard_v2)(unsigned){};
+-    std::string name; // informational, for recomp_gaps.json
+-    // The module's block index (absolute addresses), filled once its base is set: the combined lookup reads it directly instead
+-    // of asking each module in turn (a miss in a module's own lookup ends in a binary search over its segments, and calls from
+-    // the game into the SDK, about 2.4 million a second, missed three modules first).
+-    int (*index)(u64*, u64*, Core::RecompBlockFn**){};
+-    u64 idx_lo{}, idx_hi{};
+-    Core::RecompBlockFn* idx{};
+-    void (*extern_v1)(Core::RecompBlockFn (*)(u64), u64, u64){}; ///< XM1: hands the module the cross-module entry below
+-    bool xm_skip{}; ///< KARTRECOMP_XM_TARGETS leaves this module out
+-    KartStaticRecomp::NativeLibrary library{};
+-    uint8_t* (*hooks)(int (*)(void*, uint64_t)){};
+-    Core::RecompDirectMemSetter direct{};
+-    Core::RecompVerifyCodeFn verify{};
+-    const u64* verify_base{};
+-    float* (*tune)(){};
+-    std::string filename{};
+-};
+-
+-#ifdef _WIN32
+-constexpr const char* kLibExt = ".dll";
+-#else
+-constexpr const char* kLibExt = ".so";
+-#endif
+-
+-// Loads recompiled_<name><ext> from `dir` in NSO load order (rtld, main = "image", subsdk0..9, sdk) and runs the per-image
+-// handshakes (ABI, features, generation guard, fastmem layout, exact FP). False on the first refusal, with the reason logged.
+-template <class Accept, class FastmemLayout, class FpxLayout>
+-bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>& modules, Accept&& accept_abi,
+-                   unsigned& bundle_abi, unsigned& fpx, int& fpx_modules, bool& guard_ready,
+-                   std::vector<Core::RecompGuardGen::Module>& guard_gen_modules, const FastmemLayout& fastmem_layout,
+-                   const FpxLayout& fpx_layout) {
+-    std::vector<std::string> order = {"rtld", "image"};
+-    for (int i = 0; i < 10; ++i) order.push_back("subsdk" + std::to_string(i));
+-    order.push_back("sdk");
+-    for (const auto& name : order) {
+-        const auto file = dir / ("recompiled_" + name + kLibExt);
+-        std::error_code ec;
+-        if (!std::filesystem::exists(file, ec)) continue;
+-        KartStaticRecomp::NativeLibrary h(file);
+-        if (!h) {
+-            LOG_CRITICAL(Frontend, "Cannot load {}", file.string());
+-            return false;
+-        }
+-        using LookupFn = Core::RecompBlockFn (*)(u64);
+-        using SetBaseFn = void (*)(u64);
+-        auto lookup = h.Symbol<LookupFn>("recomp_image_lookup");
+-        auto set_base = h.Symbol<SetBaseFn>("recomp_image_set_base");
+-        RecompModule candidate{};
+-        candidate.filename = file.filename().string();
+-        // Resolve now; publish host callbacks only after the complete bundle is accepted.
+-        candidate.hooks = name == "image"
+-            ? h.Symbol<decltype(candidate.hooks)>("recomp_main_hooks_v1") : nullptr;
+-        auto run_slice = h.Symbol<Core::RecompBlockFn>("recomp_image_run_slice");
+-        auto image_abi = h.Symbol<unsigned (*)()>("recomp_image_abi");
+-        const unsigned abi = image_abi ? image_abi() : 0;
+-        if (!accept_abi(abi)) return false;
+-        if (!lookup || !set_base || !run_slice) {
+-            LOG_CRITICAL(Frontend, "{} lacks required lookup, base or slice export; re-export", file.string());
+-            return false;
+-        }
+-        if (abi == 6) {
+-            auto features = h.Symbol<unsigned (*)()>("recomp_image_features");
+-            auto fastmem_v1 = h.Symbol<unsigned (*)(u32, u32, u64, u32, u32)>("recomp_image_fastmem_v1");
+-            if (const u32 unknown = features ? Core::RecompImageFeature::Unsupported(features()) : 0) {
+-                LOG_CRITICAL(Frontend, "{} requires image features {:#x} that this engine does not implement; rebuild the game",
+-                             file.string(), unknown);
+-                return false;
+-            }
+-            if (features && (features() & Core::RecompImageFeature::GuardGen1)) {
+-                using GuardGenFn = u32* (*)(u32, u64*, u64*, const u64**);
+-                auto guard_gen_v1 = h.Symbol<GuardGenFn>("recomp_image_guard_gen_v1");
+-                Core::RecompGuardGen::Module gg{};
+-                gg.word = guard_gen_v1 ? guard_gen_v1(Core::RecompGuardGen::kHostVersion, &gg.code_lo, &gg.code_end, &gg.base)
+-                                       : nullptr;
+-                if (!gg.word) {
+-                    LOG_CRITICAL(Frontend, "{} refused the generation guard handshake; rebuild the game", file.string());
+-                    return false;
+-                }
+-                guard_gen_modules.push_back(gg);
+-            }
+-            if (!features || !(features() & 1u) || !fastmem_v1 ||
+-                fastmem_v1(fastmem_layout.page_bits, fastmem_layout.stride_log2, fastmem_layout.pointer_mask,
+-                           fastmem_layout.off_table, fastmem_layout.off_limit) != 1) {
+-                LOG_CRITICAL(Frontend, "{} does not match this engine's fastmem layout; rebuild the game", file.string());
+-                return false;
+-            }
+-            if (features() & Core::RecompImageFeature::DirectMem1) {
+-                auto direct_v1 = h.Symbol<Core::RecompDirectMemSetter>("recomp_image_direct_v1");
+-                if (!direct_v1) {
+-                    LOG_CRITICAL(Frontend, "{} reports direct memory but has no recomp_image_direct_v1; rebuild the game", file.string());
+-                    return false;
+-                }
+-                candidate.direct = direct_v1;
+-            }
+-            if (features() & Core::RecompImageFeature::GuardWhole1) {
+-                auto verify_v1 = h.Symbol<Core::RecompVerifyCodeFn>("recomp_image_verify_code_v1");
+-                // The generation-guard handshake just above recorded where this module keeps its load base.
+-                if (!verify_v1 || !(features() & Core::RecompImageFeature::GuardGen1) || guard_gen_modules.empty()) {
+-                    LOG_CRITICAL(Frontend, "{} leaves the per-block code check out but cannot verify its code; rebuild the game", file.string());
+-                    return false;
+-                }
+-                candidate.verify = verify_v1;
+-                candidate.verify_base = guard_gen_modules.back().base;
+-            }
+-            // Tuning points (common/kart_tune_sites.h): optional; a game built before them simply has none.
+-            candidate.tune = h.Symbol<decltype(candidate.tune)>("recomp_image_tune_v1");
+-            const bool has_fpx = (features() & Core::RecompImageFeature::ExactFpX1) != 0;
+-            unsigned fpx_answer = 0;
+-            if (has_fpx) {
+-                auto fpx_v1 = h.Symbol<unsigned (*)(u32, u32, u64)>("recomp_image_fpx_v1");
+-                fpx_answer = fpx_v1 ? fpx_v1(fpx_layout.off_fpcr, fpx_layout.off_fpsr, fpx_layout.inhibit_bit) : 0;
+-            }
+-            if ((has_fpx && !fpx_answer) || (fpx_modules >= 0 && fpx_modules != (has_fpx ? 1 : 0))) {
+-                LOG_CRITICAL(Frontend, "{} does not match this engine's FP layout or the other modules; rebuild the game",
+-                             file.string());
+-                return false;
+-            }
+-            fpx_modules = has_fpx ? 1 : 0;
+-            fpx = fpx_answer;
+-        }
+-#ifdef __linux__
+-        if (const char* v = std::getenv("KARTRECOMP_HUGE_CODE"); v && std::atoi(v) >= (name == "image" ? 1 : 3)) {
+-            KartHugeCode::Remap(file.string(), std::atoi(v));
+-        }
+-#endif
+-        auto guard = h.Symbol<unsigned (*)(unsigned)>("recomp_image_guard_v2");
+-        candidate.lookup = lookup;
+-        candidate.set_base = set_base;
+-        candidate.run_slice = run_slice;
+-        candidate.image_abi = abi;
+-        candidate.guard_v2 = guard;
+-        candidate.name = name == "image" ? "main" : name;
+-        candidate.index = h.Symbol<decltype(candidate.index)>("recomp_image_index");
+-        candidate.extern_v1 = h.Symbol<decltype(candidate.extern_v1)>("recomp_image_extern_v1");
+-        candidate.library = std::move(h);
+-        modules.push_back(std::move(candidate));
+-        LOG_INFO(Frontend, "Recompiled module [{}] loaded from {}", modules.size() - 1, file.string());
+-    }
+-    if (modules.empty()) {
+-        LOG_CRITICAL(Frontend, "No recompiled_*{} modules in {}", kLibExt, dir.string());
+-        return false;
+-    }
+-    guard_ready = true;
+-    for (const auto& m : modules) {
+-        if (!m.guard_v2 || m.guard_v2(0) != 2) guard_ready = false;
+-    }
+-    for (const auto& m : modules) {
+-        if (m.guard_v2) m.guard_v2(guard_ready ? 2 : 0);
+-    }
+-    (void)bundle_abi;
+-    return true;
+-}
+-struct PreparedBundle {
+-    std::vector<RecompModule> modules;
+-    unsigned abi{}, fpx{};
+-    bool guard_ready{};
+-    std::vector<Core::RecompGuardGen::Module> guard_gen;
+-};
+-// Engine startup is single-threaded. This retains the validated libraries until Register consumes them.
+-std::optional<PreparedBundle> pending_bundle;
+-} // namespace
+-
+-namespace KartStaticRecomp {
+-
+-bool Register() {
+-    // Native recompiled CPU modules, in NSO load order: rtld(0), main(1),
+-    // subsdk0-N(2..N+1), sdk(last). Whichever way they arrive, registering any
+-    // of them makes ArmRecomp run the game's CPU natively instead of dynarmic.
+-    static std::vector<RecompModule> s_recomp_modules;
+-    if (!s_recomp_modules.empty()) return false; // process-lifetime registration, not hot reload
+-    bool recomp_guard_ready = false;
+-    // ABI 5 and ABI 6 (FM1 fast path) images are both accepted, but never
+-    // mixed: ABI 6 extends the shared GuestContext, so one bundle has one ABI.
+-    unsigned recomp_bundle_abi = 0;
+-    // FPX1 (exact native FP) is all or nothing across a bundle: its kill
+-    // switch is a context bit that only FPX1 modules keep from the guest.
+-    // Nonzero: the handshake answer, whose low byte is the compiled fast path.
+-    unsigned recomp_fpx = 0;
+-    [[maybe_unused]] int recomp_fpx_modules = -1;
+-    [[maybe_unused]] const auto fpx_layout = Core::GetRecompFpxLayout();
+-    [[maybe_unused]] const auto accept_recomp_abi = [&recomp_bundle_abi](unsigned abi) {
+-        if (abi != 5 && abi != 6) {
+-            LOG_CRITICAL(Frontend, "Recompiled image ABI {} is not 5 or 6; re-export all modules",
+-                         abi);
+-            return false;
+-        }
+-        if (recomp_bundle_abi != 0 && abi != recomp_bundle_abi) {
+-            LOG_CRITICAL(Frontend,
+-                         "Recompiled images mix ABI {} and {}; re-export all modules together",
+-                         recomp_bundle_abi, abi);
+-            return false;
+-        }
+-        recomp_bundle_abi = abi;
+-        return true;
+-    };
+-    [[maybe_unused]] const auto fastmem_layout = Core::GetRecompFastmemLayout();
+-    // ABI 6 GG1: filled by the handshakes below, handed over after SetRecompLookup.
+-    std::vector<Core::RecompGuardGen::Module> recomp_guard_gen_modules;
+-
+-    // Modules built from the user's own export as shared libraries (recompiled_<name>.so / .dll in KARTRECOMP_MODULE_DIR), in
+-    // NSO load order. Same handshakes as the Windows export's recompiled_*.dll path; a refused module stops the start.
+-    const char* module_dir_env = std::getenv("KARTRECOMP_MODULE_DIR");
+-    if (pending_bundle) {
+-        auto prepared = std::move(*pending_bundle);
+-        pending_bundle.reset();
+-        s_recomp_modules = std::move(prepared.modules);
+-        recomp_bundle_abi = prepared.abi;
+-        recomp_fpx = prepared.fpx;
+-        recomp_guard_ready = prepared.guard_ready;
+-        recomp_guard_gen_modules = std::move(prepared.guard_gen);
+-    } else if (module_dir_env && *module_dir_env) {
+-        std::vector<RecompModule> candidates;
+-        if (!LoadModuleDir(module_dir_env, candidates, accept_recomp_abi, recomp_bundle_abi, recomp_fpx,
+-                           recomp_fpx_modules, recomp_guard_ready, recomp_guard_gen_modules, fastmem_layout, fpx_layout)) {
+-            return false;
+-        }
+-        s_recomp_modules = std::move(candidates);
+-    } else
+-    // Preferred path: modules compiled straight into this executable. Nothing
+-    // to find on disk, nothing to load, and no version skew between the exe and
+-    // its modules.
+-#if defined(SUYU_CMD_STATIC_RECOMP) && !defined(KARTRECOMP_ENGINE)
+-    {
+-        unsigned count = 0;
+-        const SuyuRecompStaticModule* mods = suyu_recomp_static_modules_v4(&count);
+-        for (unsigned i = 0; i < count; ++i) {
+-            if (!mods[i].image_abi) {
+-                LOG_CRITICAL(Frontend, "Static image predates correctness ABI 5; re-export all modules");
+-                return false;
+-            }
+-            if (!accept_recomp_abi(mods[i].image_abi())) {
+-                return false;
+-            }
+-            s_recomp_modules.push_back({mods[i].lookup, mods[i].set_base, mods[i].run_slice,
+-                                        mods[i].image_abi(), nullptr,
+-                                        mods[i].name ? mods[i].name : ""});
+-            LOG_INFO(Frontend, "Static recompiled module [{}] {} — ArmRecomp active", i,
+-                     mods[i].name ? mods[i].name : "?");
+-        }
+-#ifdef SUYU_RECOMP_GUARD_V2
+-        recomp_guard_ready = suyu_recomp_static_guard_v2(2) != 0;
+-#endif
+-        if (recomp_bundle_abi == 6) {
+-            // A feature bit is a requirement on the host: refuse any this host
+-            // does not implement before trusting any other handshake.
+-            bool features_known = false;
+-            unsigned features = 0;
+-#ifdef SUYU_RECOMP_FEATURES_V1
+-            features = suyu_recomp_static_features_v1();
+-            features_known = true;
+-#endif
+-            if (!features_known) {
+-                LOG_CRITICAL(Frontend, "ABI 6 static modules predate the feature registry; "
+-                                       "re-export all modules with this build");
+-                return false;
+-            }
+-            if (const u32 unknown = Core::RecompImageFeature::Unsupported(features)) {
+-                LOG_CRITICAL(Frontend,
+-                             "Static recompiled modules require image features {:#x} that this "
+-                             "host does not implement; update suyu or re-export with this build",
+-                             unknown);
+-                return false;
+-            }
+-            // GG1 images complete the FM1 handshake only after this one.
+-            if (features & Core::RecompImageFeature::GuardGen1) {
+-                bool guard_gen_ok = false;
+-#ifdef SUYU_RECOMP_GUARD_GEN_V1
+-                std::vector<SuyuRecompGuardGenModule> gg(count);
+-                const unsigned filled = suyu_recomp_static_guard_gen_v1(
+-                    Core::RecompGuardGen::kHostVersion, gg.data(), count);
+-                guard_gen_ok = filled == count;
+-                for (unsigned i = 0; guard_gen_ok && i < filled; ++i) {
+-                    recomp_guard_gen_modules.push_back(
+-                        {gg[i].word, gg[i].base, gg[i].code_lo, gg[i].code_end});
+-                }
+-#endif
+-                if (!guard_gen_ok) {
+-                    LOG_CRITICAL(Frontend, "ABI 6 static modules refused the generation guard "
+-                                           "handshake; re-export all modules with this build");
+-                    return false;
+-                }
+-            }
+-            bool fastmem_ok = false;
+-#ifdef SUYU_RECOMP_FASTMEM_V1
+-            fastmem_ok = suyu_recomp_static_fastmem_v1(
+-                             fastmem_layout.page_bits, fastmem_layout.stride_log2,
+-                             fastmem_layout.pointer_mask, fastmem_layout.off_table,
+-                             fastmem_layout.off_limit) == 1;
+-#endif
+-            if (!fastmem_ok) {
+-                LOG_CRITICAL(Frontend, "ABI 6 static modules do not match this host's fastmem "
+-                                       "layout; re-export all modules with this build");
+-                return false;
+-            }
+-            if (features & Core::RecompImageFeature::ExactFpX1) {
+-#ifdef SUYU_RECOMP_FPX_V1
+-                recomp_fpx = suyu_recomp_static_fpx_v1(fpx_layout.off_fpcr, fpx_layout.off_fpsr,
+-                                                       fpx_layout.inhibit_bit);
+-#endif
+-                if (!recomp_fpx) {
+-                    LOG_CRITICAL(Frontend, "FPX1 static modules are mixed or do not match this "
+-                                           "host's FP layout; re-export all modules with this build");
+-                    return false;
+-                }
+-            }
+-        }
+-    }
+-#else
+-    {}
+-#endif
+-
+-    if (!s_recomp_modules.empty()) {
+-        // Combined lookup: try each module's lookup until one returns non-null.
+-        Core::SetRecompLookup([](u64 pc) -> Core::RecompBlockFn {
+-            static const bool slow = std::getenv("KARTRECOMP_SLOW_LOOKUP") != nullptr;
+-            if (!slow) {
+-                for (const auto& m : s_recomp_modules) {
+-                    if (m.idx && pc >= m.idx_lo && pc <= m.idx_hi && ((pc - m.idx_lo) & 3) == 0) {
+-                        if (auto fn = m.idx[(pc - m.idx_lo) >> 2]) return m.run_slice ? m.run_slice : fn;
+-                        break; // inside this module's index but not a block start: the per-module lookups decide
+-                    }
+-                }
+-            }
+-            for (const auto& m : s_recomp_modules) {
+-                if (auto fn = m.lookup(pc)) return m.run_slice ? m.run_slice : fn;
+-            }
+-            return nullptr;
+-        });
+-        // SetRecompLookup may reset the previous registry. Publish only now, after
+-        // successful validation and transfer of ownership to the live module vector.
+-        for (const auto& m : s_recomp_modules) {
+-            if (m.hooks) Core::KartHookTrace::SetHookMap(m.hooks(&recomp_block_hook));
+-            if (m.direct) Core::AddRecompDirectMemModule(m.direct);
+-            if (m.verify) Core::AddRecompVerifyModule(m.verify, m.verify_base, m.filename);
+-            if (m.tune) KartTune::g_table.store(m.tune(), std::memory_order_release);
+-        }
+-        const bool long_slices = std::all_of(
+-            s_recomp_modules.cbegin(), s_recomp_modules.cend(), [](const RecompModule& module) {
+-                return module.image_abi >= 4 && module.run_slice != nullptr;
+-            });
+-        Core::SetRecompLongSlices(long_slices);
+-        Core::SetRecompCodeGuardReady(recomp_guard_ready);
+-        LOG_INFO(Frontend, "Recompiled instruction guard-v2: {}",
+-                 recomp_guard_ready ? "ready" : "not negotiated");
+-        // Every ABI 6 module passed the handshake above, or loading stopped.
+-        Core::SetRecompFastmemReady(recomp_bundle_abi == 6);
+-        LOG_INFO(Frontend, "Recompiled image ABI {}; page-table fastmem: {}", recomp_bundle_abi,
+-                 recomp_bundle_abi == 6 ? "negotiated" : "not used");
+-        // After SetRecompLookup, which forgets any earlier modules, and before
+-        // the process exists. Logs its own outcome.
+-        Core::SetRecompGuardGenModules(std::move(recomp_guard_gen_modules));
+-        // Every FPX1 module passed its handshake above, or loading stopped.
+-        Core::SetRecompFpxReady(recomp_fpx != 0);
+-        LOG_INFO(Frontend, "Recompiled FPX1 native FP: {} (handshake {:#x})",
+-                 recomp_fpx ? "negotiated" : "not used", recomp_fpx);
+-        // Route base to the module at the same index in load order.
+-        // rtld=index0, main=index1, subsdk0=index2, ..., sdk=last.
+-        Core::SetRecompBaseSetter([](size_t index, const char*, u64 base) {
+-            if (index < s_recomp_modules.size() && s_recomp_modules[index].set_base) {
+-                s_recomp_modules[index].set_base(base);
+-                auto& m = s_recomp_modules[index];
+-                if (m.index && !m.index(&m.idx_lo, &m.idx_hi, &m.idx)) m.idx = nullptr;
+-                // XM1: generated code that branches into another module (the game calling the SDK through its import stubs,
+-                // the SDK calling back) asks `enter` for the target's slice runner and calls it directly; null sends it to the
+-                // dispatcher as before. Hooked addresses (graphics calls, return watches) and the debugging tools that watch
+-                // every dispatch keep the dispatcher. KARTRECOMP_NO_XM=1 turns it off (images built before XM1 never ask).
+-                static const bool xm = !std::getenv("KARTRECOMP_NO_XM") && !Core::KartHookTrace::CoverageEnabled() &&
+-                                       !Core::KartHookTrace::StringWatchEnabled();
+-                static constexpr Core::RecompBlockFn (*enter)(u64) = [](u64 pc) -> Core::RecompBlockFn {
+-                    // A hooked target (the game's graphics calls: thousands a frame) runs its hooks on this native frame, then
+-                    // the block if no hook took the call (KARTRECOMP_XM_HOOKS=0: back to the dispatcher as before).
+-                    static const bool inline_hooks = [] { const char* v = std::getenv("KARTRECOMP_XM_HOOKS"); return !(v && v[0] == '0'); }();
+-                    if (Core::RecompHooks::MayHook(pc)) {
+-                        if (!inline_hooks || pc >= (u64{0xFFFF'FFFE} << 32)) return nullptr; // return traps: the dispatcher
+-                        static constexpr Core::RecompBlockFn hooked = [](void* raw) {
+-                            if (recomp_call_hooks(raw)) return;
+-                            const u64 at = *reinterpret_cast<const u64*>(static_cast<const u8*>(raw) + 256); // GuestContextView::pc (static_assert in arm_recomp.cpp)
+-                            for (const auto& mod : s_recomp_modules) {
+-                                if (mod.idx && at >= mod.idx_lo && at <= mod.idx_hi && ((at - mod.idx_lo) & 3) == 0) {
+-                                    if (const auto fn = mod.idx[(at - mod.idx_lo) >> 2]) fn(raw);
+-                                    return;
+-                                }
+-                            }
+-                        };
+-                        // Only for a target this would enter anyway (a block in a module taking XM1 targets).
+-                        for (const auto& mod : s_recomp_modules) {
+-                            if (mod.idx && pc >= mod.idx_lo && pc <= mod.idx_hi && ((pc - mod.idx_lo) & 3) == 0) {
+-                                return !mod.xm_skip && mod.idx[(pc - mod.idx_lo) >> 2] ? hooked : nullptr;
+-                            }
+-                        }
+-                        return nullptr;
+-                    }
+-                    for (const auto& mod : s_recomp_modules) {
+-                        if (mod.idx && pc >= mod.idx_lo && pc <= mod.idx_hi && ((pc - mod.idx_lo) & 3) == 0) {
+-                            if (mod.xm_skip) return nullptr;
+-                            // The block itself, not the module's slice runner: a slice keeps going while the pc stays in its
+-                            // module, so a callee returning into a caller of the same module would run the caller's code one
+-                            // native level deeper each time (a loop calling through rtld's stubs overflowed the stack). The
+-                            // block returns at the callee's RET, and the caller's native frame continues.
+-                            return mod.idx[(pc - mod.idx_lo) >> 2];
+-                        }
+-                    }
+-                    return nullptr;
+-                };
+-                // Only targets in these modules are entered directly (KARTRECOMP_XM_TARGETS=main,sdk,... to choose). Default: the
+-                // SDK, which is where the game's calls go (all of the measured gain). Targets in rtld or subsdk0 broke a Grand Prix
+-                // near the award ceremony (a garbage object pointer in an SDK release function, frame ~97,000); sdk+main passed.
+-                static const std::string xm_targets = [] {
+-                    const char* v = std::getenv("KARTRECOMP_XM_TARGETS");
+-                    return std::string{","} + (v ? v : "sdk") + ",";
+-                }();
+-                if (xm_targets.find("," + m.name + ",") == std::string::npos) m.xm_skip = true;
+-                if (xm && m.idx && m.extern_v1) {
+-                    m.extern_v1(enter, m.idx_lo, m.idx_hi);
+-                    LOG_INFO(Frontend, "cross-module native calls (XM1) on for {} ({:#x}-{:#x})", m.name, m.idx_lo, m.idx_hi);
+-                }
+-                // Misses in this module are gaps a re-export can close.
+-                Core::RecompGaps::NoteImage(base, s_recomp_modules[index].name);
+-            }
+-        });
+-    }
+-    return true;
+-}
+-
+-#ifdef KARTRECOMP_ENGINE
+-#ifndef KARTRECOMP_ENGINE_VERSION
+-#define KARTRECOMP_ENGINE_VERSION "dev"
+-#endif
+-int CheckEngineModules(int& argc, char**& argv) {
+-    pending_bundle.reset();
+-    std::string dir;
+-    for (int i = 1; i < argc; ++i) {
+-        if (std::string(argv[i]) == "--module-dir" && i + 1 < argc) {
+-            dir = argv[i + 1];
+-            for (int j = i; j + 2 < argc + 1; ++j) argv[j] = argv[j + 2]; // remove the option from what getopt sees
+-            argc -= 2;
+-            break;
+-        }
+-    }
+-    if (dir.empty()) {
+-        if (const char* env = std::getenv("KARTRECOMP_MODULE_DIR")) dir = env;
+-    }
+-    std::error_code ec;
+-    if (dir.empty() || !std::filesystem::exists(std::filesystem::path(dir) / ("recompiled_image" + std::string(kLibExt)), ec)) {
+-        std::fprintf(stderr, "No game has been built yet (no recompiled modules in '%s'). Build it from the launcher first.\n", dir.c_str());
+-        return 5;
+-    }
+-    // module.json (written by the builder after a verified build) names the engine the modules were built for.
+-    if (std::ifstream info{std::filesystem::path(dir) / "module.json"}) {
+-        const std::string text((std::istreambuf_iterator<char>(info)), std::istreambuf_iterator<char>());
+-        const std::string key = "\"engineVersion\": \"";
+-        if (const auto at = text.find(key); at != std::string::npos) {
+-            const auto from = at + key.size();
+-            const std::string built_for = text.substr(from, text.find('"', from) - from);
+-            if (built_for != KARTRECOMP_ENGINE_VERSION) {
+-                std::fprintf(stderr, "These game modules were built for engine %s but this is engine %s: rebuild the game.\n",
+-                             built_for.c_str(), KARTRECOMP_ENGINE_VERSION);
+-                return 4;
+-            }
+-        }
+-    }
+-    std::vector<RecompModule> modules;
+-    unsigned abi = 0, fpx = 0;
+-    int fpx_modules = -1;
+-    bool guard_ready = false;
+-    std::vector<Core::RecompGuardGen::Module> gg;
+-    std::string refusal;
+-    const auto accept = [&](unsigned a) {
+-        if (a != 5 && a != 6) { refusal = "module ABI " + std::to_string(a) + " is not supported by this engine (needs 5 or 6): rebuild the game"; return false; }
+-        if (abi && abi != a) {
+-            refusal = "Mixed module ABI " + std::to_string(abi) + " and " + std::to_string(a);
+-            return false;
+-        }
+-        abi = a;
+-        return true;
+-    };
+-    if (!LoadModuleDir(dir, modules, accept, abi, fpx, fpx_modules, guard_ready, gg, Core::GetRecompFastmemLayout(),
+-                       Core::GetRecompFpxLayout())) {
+-        std::fprintf(stderr, "%s\n", refusal.empty() ? "These game modules do not match this engine: rebuild the game." : refusal.c_str());
+-        return 4;
+-    }
+-#ifdef _WIN32
+-    if (_putenv_s("KARTRECOMP_MODULE_DIR", dir.c_str()) != 0) return 4;
+-#else
+-    if (setenv("KARTRECOMP_MODULE_DIR", dir.c_str(), 1) != 0) return 4;
+-#endif
+-    pending_bundle.emplace(PreparedBundle{std::move(modules), abi, fpx, guard_ready, std::move(gg)});
+-    return 0;
+-}
+-#endif
+-
+-void ForceHleApplets() {
+-    using Settings::AppletMode;
+-    auto& v = Settings::values;
+-    for (auto* mode : {&v.cabinet_applet_mode, &v.controller_applet_mode, &v.error_applet_mode,
+-                       &v.player_select_applet_mode, &v.swkbd_applet_mode, &v.mii_edit_applet_mode,
+-                       &v.web_applet_mode, &v.photo_viewer_applet_mode, &v.offline_web_applet_mode}) {
+-        mode->SetValue(AppletMode::HLE);
+-    }
+-    for (auto* mode : {&v.data_erase_applet_mode, &v.net_connect_applet_mode, &v.shop_applet_mode,
+-                       &v.login_share_applet_mode, &v.wifi_web_auth_applet_mode, &v.my_page_applet_mode}) {
+-        mode->SetValue(AppletMode::HLE);
+-    }
+-    LOG_INFO(Frontend, "Strict static build: all library applets forced to HLE");
+-}
+-
+-} // namespace KartStaticRecomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++// kart-recomp: registration of the statically linked recompiled modules with ArmRecomp, shared by the desktop static build
++// (suyu_cmd/suyu.cpp) and the Android app (android/app/src/main/jni/native.cpp). Compiled into each of those targets (with
++// their SUYU_RECOMP_* definitions) by src/kartrecomp_static_recomp.cmake. Moved verbatim from suyu.cpp.
++#include "core/arm/recomp/kart_hook_trace.h"
++#include "core/arm/recomp/host_hooks.h"
++#include "common/kart_tune_sites.h"
++#include "frontend_common/kart_static_recomp.h"
++#include "frontend_common/kart_native_library.h"
++#include "frontend_common/kart_module_manifest.h"
++#include "frontend_common/huge_code.h"
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstdio>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <optional>
++#include <utility>
++#include <string>
++#include <vector>
++
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <dlfcn.h>
++#endif
++
++#include "common/common_types.h"
++#include "common/logging/log.h"
++#include "common/settings.h"
++#include "core/arm/recomp/arm_recomp.h"
++#include "core/arm/recomp/recomp_gap_session.h"
++#include "core/arm/recomp/recomp_guard_gen.h"
++#include "core/arm/recomp/recomp_image_features.h"
++
++// Statically linked recompiled CPU modules.
++//
++// A per-game build of this executable (see SUYU_CMD_RECOMP_DIR in
++// src/suyu_cmd/CMakeLists.txt) compiles in a generated recomp_registration.c
++// that lists the game's modules in NSO load order. That makes the exported
++// game a single self-contained binary - there is nothing to LoadLibrary and no
++// recompiled_*.dll to ship beside it. The layout below must match the struct
++// the generator emits.
++extern "C" {
++struct SuyuRecompStaticModule {
++    const char* name;
++    void (*(*lookup)(u64))(void*);
++    void (*set_base)(u64);
++    void (*run_slice)(void*);
++    unsigned (*image_abi)();
++};
++#if defined(SUYU_CMD_STATIC_RECOMP) && !defined(KARTRECOMP_ENGINE)
++const SuyuRecompStaticModule* suyu_recomp_static_modules_v4(unsigned* count);
++#ifdef SUYU_RECOMP_GUARD_V2
++int suyu_recomp_static_guard_v2(unsigned version);
++#endif
++#ifdef SUYU_RECOMP_FASTMEM_V1
++// ABI 6 registrations: 1 only if every module reports FM1 and accepts this
++// host's layout (see Core::GetRecompFastmemLayout).
++int suyu_recomp_static_fastmem_v1(u32 page_bits, u32 stride_log2, u64 pointer_mask,
++                                  u32 off_table, u32 off_limit);
++#endif
++#ifdef SUYU_RECOMP_FEATURES_V1
++// ABI 6 registrations: the OR of every module's recomp_image_features().
++unsigned suyu_recomp_static_features_v1(void);
++#endif
++#ifdef SUYU_RECOMP_GUARD_GEN_V1
++// ABI 6 GG1 registrations: every module's recomp_image_guard_gen_v1 result, in
++// load order. Returns the number filled, or 0 if any module refused.
++struct SuyuRecompGuardGenModule {
++    u32* word;
++    const u64* base;
++    u64 code_lo;
++    u64 code_end;
++};
++unsigned suyu_recomp_static_guard_gen_v1(u32 host_version, SuyuRecompGuardGenModule* out,
++                                         unsigned max);
++#endif
++#ifdef SUYU_RECOMP_FPX_V1
++// FPX1 registrations: nonzero (the modules' recomp_image_fpx_v1 answer) only if
++// every module reports FPX1 and accepts this host's view (Core::GetRecompFpxLayout).
++unsigned suyu_recomp_static_fpx_v1(u32 off_fpcr, u32 off_fpsr, u64 inhibit_bit);
++#endif
++#endif
++}
++
++
++extern "C" int recomp_block_hook(void* raw, uint64_t module_offset); // core/arm/recomp/arm_recomp.cpp
++extern "C" int recomp_call_hooks(void* raw);                     // core/arm/recomp/arm_recomp.cpp
++
++namespace {
++struct RecompModule {
++    Core::RecompBlockFn (*lookup)(u64){};
++    void (*set_base)(u64){};
++    Core::RecompBlockFn run_slice{};
++    unsigned image_abi{};
++    unsigned (*guard_v2)(unsigned){};
++    std::string name; // informational, for recomp_gaps.json
++    // The module's block index (absolute addresses), filled once its base is set: the combined lookup reads it directly instead
++    // of asking each module in turn (a miss in a module's own lookup ends in a binary search over its segments, and calls from
++    // the game into the SDK, about 2.4 million a second, missed three modules first).
++    int (*index)(u64*, u64*, Core::RecompBlockFn**){};
++    u64 idx_lo{}, idx_hi{};
++    Core::RecompBlockFn* idx{};
++    void (*extern_v1)(Core::RecompBlockFn (*)(u64), u64, u64){}; ///< XM1: hands the module the cross-module entry below
++    bool xm_skip{}; ///< KARTRECOMP_XM_TARGETS leaves this module out
++    KartStaticRecomp::NativeLibrary library{};
++    uint8_t* (*hooks)(int (*)(void*, uint64_t)){};
++    Core::RecompDirectMemSetter direct{};
++    Core::RecompVerifyCodeFn verify{};
++    const u64* verify_base{};
++    float* (*tune)(){};
++    std::string filename{};
++};
++
++#ifdef _WIN32
++constexpr const char* kLibExt = ".dll";
++#else
++constexpr const char* kLibExt = ".so";
++#endif
++
++// Loads recompiled_<name><ext> from `dir` in NSO load order (rtld, main = "image", subsdk0..9, sdk) and runs the per-image
++// handshakes (ABI, features, generation guard, fastmem layout, exact FP). False on the first refusal, with the reason logged.
++template <class Accept, class FastmemLayout, class FpxLayout>
++bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>& modules, Accept&& accept_abi,
++                   unsigned& bundle_abi, unsigned& fpx, int& fpx_modules, bool& guard_ready,
++                   std::vector<Core::RecompGuardGen::Module>& guard_gen_modules, const FastmemLayout& fastmem_layout,
++                   const FpxLayout& fpx_layout) {
++    std::vector<std::string> order = {"rtld", "image"};
++    for (int i = 0; i < 10; ++i) order.push_back("subsdk" + std::to_string(i));
++    order.push_back("sdk");
++    for (const auto& name : order) {
++        const auto file = dir / ("recompiled_" + name + kLibExt);
++        std::error_code ec;
++        const auto status = std::filesystem::symlink_status(file, ec);
++        if (status.type() == std::filesystem::file_type::not_found) continue;
++        if (ec || !std::filesystem::is_regular_file(status)) {
++            LOG_CRITICAL(Frontend, "Invalid native module file {}", file.string());
++            return false;
++        }
++        KartStaticRecomp::NativeLibrary h(file);
++        if (!h) {
++            LOG_CRITICAL(Frontend, "Cannot load {}", file.string());
++            return false;
++        }
++        using LookupFn = Core::RecompBlockFn (*)(u64);
++        using SetBaseFn = void (*)(u64);
++        auto lookup = h.Symbol<LookupFn>("recomp_image_lookup");
++        auto set_base = h.Symbol<SetBaseFn>("recomp_image_set_base");
++        RecompModule candidate{};
++        candidate.filename = file.filename().string();
++        // Resolve now; publish host callbacks only after the complete bundle is accepted.
++        candidate.hooks = name == "image"
++            ? h.Symbol<decltype(candidate.hooks)>("recomp_main_hooks_v1") : nullptr;
++        auto run_slice = h.Symbol<Core::RecompBlockFn>("recomp_image_run_slice");
++        auto image_abi = h.Symbol<unsigned (*)()>("recomp_image_abi");
++        const unsigned abi = image_abi ? image_abi() : 0;
++        if (!accept_abi(abi)) return false;
++        if (!lookup || !set_base || !run_slice || !h.Symbol<u64 (*)()>("recomp_image_entry")) {
++            LOG_CRITICAL(Frontend, "{} lacks required lookup, base, entry or slice export; re-export", file.string());
++            return false;
++        }
++        if (abi == 6) {
++            auto features = h.Symbol<unsigned (*)()>("recomp_image_features");
++            auto fastmem_v1 = h.Symbol<unsigned (*)(u32, u32, u64, u32, u32)>("recomp_image_fastmem_v1");
++            if (const u32 unknown = features ? Core::RecompImageFeature::Unsupported(features()) : 0) {
++                LOG_CRITICAL(Frontend, "{} requires image features {:#x} that this engine does not implement; rebuild the game",
++                             file.string(), unknown);
++                return false;
++            }
++            if (features && (features() & Core::RecompImageFeature::GuardGen1)) {
++                using GuardGenFn = u32* (*)(u32, u64*, u64*, const u64**);
++                auto guard_gen_v1 = h.Symbol<GuardGenFn>("recomp_image_guard_gen_v1");
++                Core::RecompGuardGen::Module gg{};
++                gg.word = guard_gen_v1 ? guard_gen_v1(Core::RecompGuardGen::kHostVersion, &gg.code_lo, &gg.code_end, &gg.base)
++                                       : nullptr;
++                if (!gg.word || !gg.base || gg.code_lo >= gg.code_end) {
++                    LOG_CRITICAL(Frontend, "{} refused the generation guard handshake; rebuild the game", file.string());
++                    return false;
++                }
++                guard_gen_modules.push_back(gg);
++            }
++            if (!features || !(features() & 1u) || !fastmem_v1 ||
++                fastmem_v1(fastmem_layout.page_bits, fastmem_layout.stride_log2, fastmem_layout.pointer_mask,
++                           fastmem_layout.off_table, fastmem_layout.off_limit) != 1) {
++                LOG_CRITICAL(Frontend, "{} does not match this engine's fastmem layout; rebuild the game", file.string());
++                return false;
++            }
++            if (features() & Core::RecompImageFeature::DirectMem1) {
++                auto direct_v1 = h.Symbol<Core::RecompDirectMemSetter>("recomp_image_direct_v1");
++                if (!direct_v1) {
++                    LOG_CRITICAL(Frontend, "{} reports direct memory but has no recomp_image_direct_v1; rebuild the game", file.string());
++                    return false;
++                }
++                candidate.direct = direct_v1;
++            }
++            if (features() & Core::RecompImageFeature::GuardWhole1) {
++                auto verify_v1 = h.Symbol<Core::RecompVerifyCodeFn>("recomp_image_verify_code_v1");
++                // The generation-guard handshake just above recorded where this module keeps its load base.
++                if (!verify_v1 || !(features() & Core::RecompImageFeature::GuardGen1) || guard_gen_modules.empty()) {
++                    LOG_CRITICAL(Frontend, "{} leaves the per-block code check out but cannot verify its code; rebuild the game", file.string());
++                    return false;
++                }
++                candidate.verify = verify_v1;
++                candidate.verify_base = guard_gen_modules.back().base;
++            }
++            // Tuning points (common/kart_tune_sites.h): optional; a game built before them simply has none.
++            candidate.tune = h.Symbol<decltype(candidate.tune)>("recomp_image_tune_v1");
++            const bool has_fpx = (features() & Core::RecompImageFeature::ExactFpX1) != 0;
++            unsigned fpx_answer = 0;
++            if (has_fpx) {
++                auto fpx_v1 = h.Symbol<unsigned (*)(u32, u32, u64)>("recomp_image_fpx_v1");
++                fpx_answer = fpx_v1 ? fpx_v1(fpx_layout.off_fpcr, fpx_layout.off_fpsr, fpx_layout.inhibit_bit) : 0;
++            }
++            if ((has_fpx && !fpx_answer) || (fpx_modules >= 0 && fpx_modules != (has_fpx ? 1 : 0))) {
++                LOG_CRITICAL(Frontend, "{} does not match this engine's FP layout or the other modules; rebuild the game",
++                             file.string());
++                return false;
++            }
++            fpx_modules = has_fpx ? 1 : 0;
++            fpx = fpx_answer;
++        }
++#ifdef __linux__
++        if (const char* v = std::getenv("KARTRECOMP_HUGE_CODE"); v && std::atoi(v) >= (name == "image" ? 1 : 3)) {
++            KartHugeCode::Remap(file.string(), std::atoi(v));
++        }
++#endif
++        auto guard = h.Symbol<unsigned (*)(unsigned)>("recomp_image_guard_v2");
++        candidate.lookup = lookup;
++        candidate.set_base = set_base;
++        candidate.run_slice = run_slice;
++        candidate.image_abi = abi;
++        candidate.guard_v2 = guard;
++        candidate.name = name == "image" ? "main" : name;
++        candidate.index = h.Symbol<decltype(candidate.index)>("recomp_image_index");
++        candidate.extern_v1 = h.Symbol<decltype(candidate.extern_v1)>("recomp_image_extern_v1");
++        candidate.library = std::move(h);
++        modules.push_back(std::move(candidate));
++        LOG_INFO(Frontend, "Recompiled module [{}] loaded from {}", modules.size() - 1, file.string());
++    }
++    if (modules.empty()) {
++        LOG_CRITICAL(Frontend, "No recompiled_*{} modules in {}", kLibExt, dir.string());
++        return false;
++    }
++    guard_ready = true;
++    for (const auto& m : modules) {
++        if (!m.guard_v2 || m.guard_v2(0) != 2) guard_ready = false;
++    }
++    for (const auto& m : modules) {
++        if (m.guard_v2) m.guard_v2(guard_ready ? 2 : 0);
++    }
++    (void)bundle_abi;
++    return true;
++}
++struct PreparedBundle {
++    std::vector<RecompModule> modules;
++    unsigned abi{}, fpx{};
++    bool guard_ready{};
++    std::vector<Core::RecompGuardGen::Module> guard_gen;
++};
++// Engine startup is single-threaded. This retains the validated libraries until Register consumes them.
++std::optional<PreparedBundle> pending_bundle;
++} // namespace
++
++namespace KartStaticRecomp {
++
++bool Register() {
++    // Native recompiled CPU modules, in NSO load order: rtld(0), main(1),
++    // subsdk0-N(2..N+1), sdk(last). Whichever way they arrive, registering any
++    // of them makes ArmRecomp run the game's CPU natively instead of dynarmic.
++    static std::vector<RecompModule> s_recomp_modules;
++    if (!s_recomp_modules.empty()) return false; // process-lifetime registration, not hot reload
++    bool recomp_guard_ready = false;
++    // Strict module registration accepts ABI 6 only, including the FM1 layout.
++    unsigned recomp_bundle_abi = 0;
++    // FPX1 (exact native FP) is all or nothing across a bundle: its kill
++    // switch is a context bit that only FPX1 modules keep from the guest.
++    // Nonzero: the handshake answer, whose low byte is the compiled fast path.
++    unsigned recomp_fpx = 0;
++    [[maybe_unused]] int recomp_fpx_modules = -1;
++    [[maybe_unused]] const auto fpx_layout = Core::GetRecompFpxLayout();
++    [[maybe_unused]] const auto accept_recomp_abi = [&recomp_bundle_abi](unsigned abi) {
++        if (abi != 6) {
++            LOG_CRITICAL(Frontend, "Recompiled image ABI {} is not 6; re-export all modules",
++                         abi);
++            return false;
++        }
++        if (recomp_bundle_abi != 0 && abi != recomp_bundle_abi) {
++            LOG_CRITICAL(Frontend,
++                         "Recompiled images mix ABI {} and {}; re-export all modules together",
++                         recomp_bundle_abi, abi);
++            return false;
++        }
++        recomp_bundle_abi = abi;
++        return true;
++    };
++    [[maybe_unused]] const auto fastmem_layout = Core::GetRecompFastmemLayout();
++    // ABI 6 GG1: filled by the handshakes below, handed over after SetRecompLookup.
++    std::vector<Core::RecompGuardGen::Module> recomp_guard_gen_modules;
++
++    // Modules built from the user's own export as shared libraries (recompiled_<name>.so / .dll in KARTRECOMP_MODULE_DIR), in
++    // NSO load order. Same handshakes as the Windows export's recompiled_*.dll path; a refused module stops the start.
++    const char* module_dir_env = std::getenv("KARTRECOMP_MODULE_DIR");
++    if (pending_bundle) {
++        auto prepared = std::move(*pending_bundle);
++        pending_bundle.reset();
++        s_recomp_modules = std::move(prepared.modules);
++        recomp_bundle_abi = prepared.abi;
++        recomp_fpx = prepared.fpx;
++        recomp_guard_ready = prepared.guard_ready;
++        recomp_guard_gen_modules = std::move(prepared.guard_gen);
++    } else if (module_dir_env && *module_dir_env) {
++        std::vector<RecompModule> candidates;
++        if (!LoadModuleDir(module_dir_env, candidates, accept_recomp_abi, recomp_bundle_abi, recomp_fpx,
++                           recomp_fpx_modules, recomp_guard_ready, recomp_guard_gen_modules, fastmem_layout, fpx_layout)) {
++            return false;
++        }
++        s_recomp_modules = std::move(candidates);
++    } else
++    // Preferred path: modules compiled straight into this executable. Nothing
++    // to find on disk, nothing to load, and no version skew between the exe and
++    // its modules.
++#if defined(SUYU_CMD_STATIC_RECOMP) && !defined(KARTRECOMP_ENGINE)
++    {
++        unsigned count = 0;
++        const SuyuRecompStaticModule* mods = suyu_recomp_static_modules_v4(&count);
++        for (unsigned i = 0; i < count; ++i) {
++            if (!mods[i].image_abi) {
++                LOG_CRITICAL(Frontend, "Static image predates correctness ABI 5; re-export all modules");
++                return false;
++            }
++            if (!accept_recomp_abi(mods[i].image_abi())) {
++                return false;
++            }
++            s_recomp_modules.push_back({mods[i].lookup, mods[i].set_base, mods[i].run_slice,
++                                        mods[i].image_abi(), nullptr,
++                                        mods[i].name ? mods[i].name : ""});
++            LOG_INFO(Frontend, "Static recompiled module [{}] {} — ArmRecomp active", i,
++                     mods[i].name ? mods[i].name : "?");
++        }
++#ifdef SUYU_RECOMP_GUARD_V2
++        recomp_guard_ready = suyu_recomp_static_guard_v2(2) != 0;
++#endif
++        if (recomp_bundle_abi == 6) {
++            // A feature bit is a requirement on the host: refuse any this host
++            // does not implement before trusting any other handshake.
++            bool features_known = false;
++            unsigned features = 0;
++#ifdef SUYU_RECOMP_FEATURES_V1
++            features = suyu_recomp_static_features_v1();
++            features_known = true;
++#endif
++            if (!features_known) {
++                LOG_CRITICAL(Frontend, "ABI 6 static modules predate the feature registry; "
++                                       "re-export all modules with this build");
++                return false;
++            }
++            if (const u32 unknown = Core::RecompImageFeature::Unsupported(features)) {
++                LOG_CRITICAL(Frontend,
++                             "Static recompiled modules require image features {:#x} that this "
++                             "host does not implement; update suyu or re-export with this build",
++                             unknown);
++                return false;
++            }
++            // GG1 images complete the FM1 handshake only after this one.
++            if (features & Core::RecompImageFeature::GuardGen1) {
++                bool guard_gen_ok = false;
++#ifdef SUYU_RECOMP_GUARD_GEN_V1
++                std::vector<SuyuRecompGuardGenModule> gg(count);
++                const unsigned filled = suyu_recomp_static_guard_gen_v1(
++                    Core::RecompGuardGen::kHostVersion, gg.data(), count);
++                guard_gen_ok = filled == count;
++                for (unsigned i = 0; guard_gen_ok && i < filled; ++i) {
++                    recomp_guard_gen_modules.push_back(
++                        {gg[i].word, gg[i].base, gg[i].code_lo, gg[i].code_end});
++                }
++#endif
++                if (!guard_gen_ok) {
++                    LOG_CRITICAL(Frontend, "ABI 6 static modules refused the generation guard "
++                                           "handshake; re-export all modules with this build");
++                    return false;
++                }
++            }
++            bool fastmem_ok = false;
++#ifdef SUYU_RECOMP_FASTMEM_V1
++            fastmem_ok = suyu_recomp_static_fastmem_v1(
++                             fastmem_layout.page_bits, fastmem_layout.stride_log2,
++                             fastmem_layout.pointer_mask, fastmem_layout.off_table,
++                             fastmem_layout.off_limit) == 1;
++#endif
++            if (!fastmem_ok) {
++                LOG_CRITICAL(Frontend, "ABI 6 static modules do not match this host's fastmem "
++                                       "layout; re-export all modules with this build");
++                return false;
++            }
++            if (features & Core::RecompImageFeature::ExactFpX1) {
++#ifdef SUYU_RECOMP_FPX_V1
++                recomp_fpx = suyu_recomp_static_fpx_v1(fpx_layout.off_fpcr, fpx_layout.off_fpsr,
++                                                       fpx_layout.inhibit_bit);
++#endif
++                if (!recomp_fpx) {
++                    LOG_CRITICAL(Frontend, "FPX1 static modules are mixed or do not match this "
++                                           "host's FP layout; re-export all modules with this build");
++                    return false;
++                }
++            }
++        }
++    }
++#else
++    {}
++#endif
++
++    if (!s_recomp_modules.empty()) {
++        // Combined lookup: try each module's lookup until one returns non-null.
++        Core::SetRecompLookup([](u64 pc) -> Core::RecompBlockFn {
++            static const bool slow = std::getenv("KARTRECOMP_SLOW_LOOKUP") != nullptr;
++            if (!slow) {
++                for (const auto& m : s_recomp_modules) {
++                    if (m.idx && pc >= m.idx_lo && pc <= m.idx_hi && ((pc - m.idx_lo) & 3) == 0) {
++                        if (auto fn = m.idx[(pc - m.idx_lo) >> 2]) return m.run_slice ? m.run_slice : fn;
++                        break; // inside this module's index but not a block start: the per-module lookups decide
++                    }
++                }
++            }
++            for (const auto& m : s_recomp_modules) {
++                if (auto fn = m.lookup(pc)) return m.run_slice ? m.run_slice : fn;
++            }
++            return nullptr;
++        });
++        // SetRecompLookup may reset the previous registry. Publish only now, after
++        // successful validation and transfer of ownership to the live module vector.
++        for (const auto& m : s_recomp_modules) {
++            if (m.hooks) Core::KartHookTrace::SetHookMap(m.hooks(&recomp_block_hook));
++            if (m.direct) Core::AddRecompDirectMemModule(m.direct);
++            if (m.verify) Core::AddRecompVerifyModule(m.verify, m.verify_base, m.filename);
++            if (m.tune) KartTune::g_table.store(m.tune(), std::memory_order_release);
++        }
++        const bool long_slices = std::all_of(
++            s_recomp_modules.cbegin(), s_recomp_modules.cend(), [](const RecompModule& module) {
++                return module.image_abi >= 4 && module.run_slice != nullptr;
++            });
++        Core::SetRecompLongSlices(long_slices);
++        Core::SetRecompCodeGuardReady(recomp_guard_ready);
++        LOG_INFO(Frontend, "Recompiled instruction guard-v2: {}",
++                 recomp_guard_ready ? "ready" : "not negotiated");
++        // Every ABI 6 module passed the handshake above, or loading stopped.
++        Core::SetRecompFastmemReady(recomp_bundle_abi == 6);
++        LOG_INFO(Frontend, "Recompiled image ABI {}; page-table fastmem: {}", recomp_bundle_abi,
++                 recomp_bundle_abi == 6 ? "negotiated" : "not used");
++        // After SetRecompLookup, which forgets any earlier modules, and before
++        // the process exists. Logs its own outcome.
++        Core::SetRecompGuardGenModules(std::move(recomp_guard_gen_modules));
++        // Every FPX1 module passed its handshake above, or loading stopped.
++        Core::SetRecompFpxReady(recomp_fpx != 0);
++        LOG_INFO(Frontend, "Recompiled FPX1 native FP: {} (handshake {:#x})",
++                 recomp_fpx ? "negotiated" : "not used", recomp_fpx);
++        // Route base to the module at the same index in load order.
++        // rtld=index0, main=index1, subsdk0=index2, ..., sdk=last.
++        Core::SetRecompBaseSetter([](size_t index, const char*, u64 base) {
++            if (index < s_recomp_modules.size() && s_recomp_modules[index].set_base) {
++                s_recomp_modules[index].set_base(base);
++                auto& m = s_recomp_modules[index];
++                if (m.index && !m.index(&m.idx_lo, &m.idx_hi, &m.idx)) m.idx = nullptr;
++                // XM1: generated code that branches into another module (the game calling the SDK through its import stubs,
++                // the SDK calling back) asks `enter` for the target's slice runner and calls it directly; null sends it to the
++                // dispatcher as before. Hooked addresses (graphics calls, return watches) and the debugging tools that watch
++                // every dispatch keep the dispatcher. KARTRECOMP_NO_XM=1 turns it off (images built before XM1 never ask).
++                static const bool xm = !std::getenv("KARTRECOMP_NO_XM") && !Core::KartHookTrace::CoverageEnabled() &&
++                                       !Core::KartHookTrace::StringWatchEnabled();
++                static constexpr Core::RecompBlockFn (*enter)(u64) = [](u64 pc) -> Core::RecompBlockFn {
++                    // A hooked target (the game's graphics calls: thousands a frame) runs its hooks on this native frame, then
++                    // the block if no hook took the call (KARTRECOMP_XM_HOOKS=0: back to the dispatcher as before).
++                    static const bool inline_hooks = [] { const char* v = std::getenv("KARTRECOMP_XM_HOOKS"); return !(v && v[0] == '0'); }();
++                    if (Core::RecompHooks::MayHook(pc)) {
++                        if (!inline_hooks || pc >= (u64{0xFFFF'FFFE} << 32)) return nullptr; // return traps: the dispatcher
++                        static constexpr Core::RecompBlockFn hooked = [](void* raw) {
++                            if (recomp_call_hooks(raw)) return;
++                            const u64 at = *reinterpret_cast<const u64*>(static_cast<const u8*>(raw) + 256); // GuestContextView::pc (static_assert in arm_recomp.cpp)
++                            for (const auto& mod : s_recomp_modules) {
++                                if (mod.idx && at >= mod.idx_lo && at <= mod.idx_hi && ((at - mod.idx_lo) & 3) == 0) {
++                                    if (const auto fn = mod.idx[(at - mod.idx_lo) >> 2]) fn(raw);
++                                    return;
++                                }
++                            }
++                        };
++                        // Only for a target this would enter anyway (a block in a module taking XM1 targets).
++                        for (const auto& mod : s_recomp_modules) {
++                            if (mod.idx && pc >= mod.idx_lo && pc <= mod.idx_hi && ((pc - mod.idx_lo) & 3) == 0) {
++                                return !mod.xm_skip && mod.idx[(pc - mod.idx_lo) >> 2] ? hooked : nullptr;
++                            }
++                        }
++                        return nullptr;
++                    }
++                    for (const auto& mod : s_recomp_modules) {
++                        if (mod.idx && pc >= mod.idx_lo && pc <= mod.idx_hi && ((pc - mod.idx_lo) & 3) == 0) {
++                            if (mod.xm_skip) return nullptr;
++                            // The block itself, not the module's slice runner: a slice keeps going while the pc stays in its
++                            // module, so a callee returning into a caller of the same module would run the caller's code one
++                            // native level deeper each time (a loop calling through rtld's stubs overflowed the stack). The
++                            // block returns at the callee's RET, and the caller's native frame continues.
++                            return mod.idx[(pc - mod.idx_lo) >> 2];
++                        }
++                    }
++                    return nullptr;
++                };
++                // Only targets in these modules are entered directly (KARTRECOMP_XM_TARGETS=main,sdk,... to choose). Default: the
++                // SDK, which is where the game's calls go (all of the measured gain). Targets in rtld or subsdk0 broke a Grand Prix
++                // near the award ceremony (a garbage object pointer in an SDK release function, frame ~97,000); sdk+main passed.
++                static const std::string xm_targets = [] {
++                    const char* v = std::getenv("KARTRECOMP_XM_TARGETS");
++                    return std::string{","} + (v ? v : "sdk") + ",";
++                }();
++                if (xm_targets.find("," + m.name + ",") == std::string::npos) m.xm_skip = true;
++                if (xm && m.idx && m.extern_v1) {
++                    m.extern_v1(enter, m.idx_lo, m.idx_hi);
++                    LOG_INFO(Frontend, "cross-module native calls (XM1) on for {} ({:#x}-{:#x})", m.name, m.idx_lo, m.idx_hi);
++                }
++                // Misses in this module are gaps a re-export can close.
++                Core::RecompGaps::NoteImage(base, s_recomp_modules[index].name);
++            }
++        });
++    }
++    return true;
++}
++
++#ifdef KARTRECOMP_ENGINE
++#ifndef KARTRECOMP_ENGINE_VERSION
++#define KARTRECOMP_ENGINE_VERSION "dev"
++#endif
++int CheckEngineModules(int& argc, char**& argv) {
++    pending_bundle.reset();
++    std::string dir;
++    for (int i = 1; i < argc; ++i) {
++        if (std::string(argv[i]) == "--module-dir" && i + 1 < argc) {
++            dir = argv[i + 1];
++            for (int j = i; j + 2 < argc + 1; ++j) argv[j] = argv[j + 2]; // remove the option from what getopt sees
++            argc -= 2;
++            break;
++        }
++    }
++    if (dir.empty()) {
++        if (const char* env = std::getenv("KARTRECOMP_MODULE_DIR")) dir = env;
++    }
++    std::error_code ec;
++    if (dir.empty() || !std::filesystem::exists(std::filesystem::path(dir) / ("recompiled_image" + std::string(kLibExt)), ec)) {
++        std::fprintf(stderr, "No game has been built yet (no recompiled modules in '%s'). Build it from the launcher first.\n", dir.c_str());
++        return 5;
++    }
++    // Unverified builds have a separate manifest. Only the explicit test-boot
++    // or shader-precompile mode may read it, and it must pass the same checks.
++    const auto root = std::filesystem::path(dir);
++    auto manifest_path = root / "module.json";
++    const char* verify = std::getenv("KARTRECOMP_VERIFY_BOOT");
++    const char* precompile = std::getenv("KARTRECOMP_PRECOMPILE");
++    const auto status = std::filesystem::symlink_status(manifest_path, ec);
++    if (status.type() == std::filesystem::file_type::not_found &&
++        ((verify && std::string_view(verify) == "1") || (precompile && *precompile))) {
++        manifest_path = root / "module.pending.json";
++    }
++    ModuleManifest manifest;
++    if (!ReadModuleManifest(manifest_path, manifest)) {
++        std::fprintf(stderr, "Missing or invalid module manifest: rebuild the game.\n");
++        return 4;
++    }
++    if (manifest.engine_version != KARTRECOMP_ENGINE_VERSION) {
++        std::fprintf(stderr, "These game modules were built for engine %s but this is engine %s: rebuild the game.\n",
++                     manifest.engine_version.c_str(), KARTRECOMP_ENGINE_VERSION);
++        return 4;
++    }
++    std::vector<RecompModule> modules;
++    unsigned abi = 0, fpx = 0;
++    int fpx_modules = -1;
++    bool guard_ready = false;
++    std::vector<Core::RecompGuardGen::Module> gg;
++    std::string refusal;
++    const auto accept = [&](unsigned a) {
++        if (a != 6) { refusal = "module ABI " + std::to_string(a) + " is not supported by this engine (needs 6): rebuild the game"; return false; }
++        if (abi && abi != a) {
++            refusal = "Mixed module ABI " + std::to_string(abi) + " and " + std::to_string(a);
++            return false;
++        }
++        abi = a;
++        return true;
++    };
++    if (!LoadModuleDir(dir, modules, accept, abi, fpx, fpx_modules, guard_ready, gg, Core::GetRecompFastmemLayout(),
++                       Core::GetRecompFpxLayout())) {
++        std::fprintf(stderr, "%s\n", refusal.empty() ? "These game modules do not match this engine: rebuild the game." : refusal.c_str());
++        return 4;
++    }
++#ifdef _WIN32
++    if (_putenv_s("KARTRECOMP_MODULE_DIR", dir.c_str()) != 0) return 4;
++#else
++    if (setenv("KARTRECOMP_MODULE_DIR", dir.c_str(), 1) != 0) return 4;
++#endif
++    pending_bundle.emplace(PreparedBundle{std::move(modules), abi, fpx, guard_ready, std::move(gg)});
++    return 0;
++}
++#endif
++
++void ForceHleApplets() {
++    using Settings::AppletMode;
++    auto& v = Settings::values;
++    for (auto* mode : {&v.cabinet_applet_mode, &v.controller_applet_mode, &v.error_applet_mode,
++                       &v.player_select_applet_mode, &v.swkbd_applet_mode, &v.mii_edit_applet_mode,
++                       &v.web_applet_mode, &v.photo_viewer_applet_mode, &v.offline_web_applet_mode}) {
++        mode->SetValue(AppletMode::HLE);
++    }
++    for (auto* mode : {&v.data_erase_applet_mode, &v.net_connect_applet_mode, &v.shop_applet_mode,
++                       &v.login_share_applet_mode, &v.wifi_web_auth_applet_mode, &v.my_page_applet_mode}) {
++        mode->SetValue(AppletMode::HLE);
++    }
++    LOG_INFO(Frontend, "Strict static build: all library applets forced to HLE");
++}
++
++} // namespace KartStaticRecomp
+diff --git a/src/frontend_common/kart_module_manifest.h b/src/frontend_common/kart_module_manifest.h
+new file mode 100644
+--- /dev/null
++++ b/src/frontend_common/kart_module_manifest.h
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <string_view>
++#include <utility>
++
++namespace KartStaticRecomp {
++// Closed schema: the builder emits two ASCII identifier strings. Reject all
++// other members, duplicates, non-string values and trailing input. Escapes
++// are intentionally not part of this version's identifier representation.
++struct ModuleManifest {
++    std::string engine_version;
++    std::string update;
++};
++inline bool ParseModuleManifest(std::string_view text, ModuleManifest& out) {
++    ModuleManifest parsed;
++    size_t pos = 0;
++    const auto ws = [&] {
++        while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t' ||
++               text[pos] == '\r' || text[pos] == '\n')) ++pos;
++    };
++    const auto take = [&](char c) {
++        ws();
++        if (pos == text.size() || text[pos] != c) return false;
++        ++pos;
++        return true;
++    };
++    const auto token = [&](std::string& value) {
++        if (!take('"')) return false;
++        const auto start = pos;
++        while (pos < text.size() && text[pos] != '"') {
++            const char c = text[pos++];
++            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++                  (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) return false;
++        }
++        if (pos == text.size() || pos == start || pos - start > 128) return false;
++        value.assign(text.substr(start, pos - start));
++        ++pos;
++        return true;
++    };
++    if (!take('{')) return false;
++    for (int i = 0; i < 2; ++i) {
++        std::string key, value;
++        if (!token(key) || !take(':') || !token(value)) return false;
++        if (key == "engineVersion" && parsed.engine_version.empty()) parsed.engine_version = value;
++        else if (key == "update" && parsed.update.empty()) parsed.update = value;
++        else return false;
++        if (i == 0 && !take(',')) return false;
++    }
++    if (!take('}')) return false;
++    ws();
++    if (pos != text.size() || parsed.engine_version.empty() ||
++        (parsed.update != "3.0.4" && parsed.update != "4.0.1")) return false;
++    out = std::move(parsed);
++    return true;
++}
++inline bool ReadModuleManifest(const std::filesystem::path& path, ModuleManifest& out) {
++    constexpr size_t limit = 4096;
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) || ec) return false;
++    std::ifstream stream(path, std::ios::binary);
++    char buffer[limit + 1];
++    stream.read(buffer, sizeof(buffer));
++    if (!stream.eof() || stream.bad() || stream.gcount() > static_cast<std::streamsize>(limit)) return false;
++    return ParseModuleManifest(std::string_view(buffer, static_cast<size_t>(stream.gcount())), out);
++}
++} // namespace KartStaticRecomp

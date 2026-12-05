@@ -211,6 +211,21 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     if (!plan.codePatches.isEmpty() && !QFile::copy(QDir(layout.exportDir()).filePath("code_patches.txt"), QDir(layout.moduleDir()).filePath("code_patches.txt")))
         return {false, QCoreApplication::translate("Messages", "Cannot write the code patch list into %1.").arg(layout.moduleDir())};
 
+    // A failed or interrupted test boot must never mark a game as installed.
+    const QString pendingPath = layout.moduleDir() + "/module.pending.json";
+    struct PendingCleanup {
+        QString path;
+        ~PendingCleanup() { QFile::remove(path); }
+    } pendingCleanup{pendingPath};
+    const QByteArray manifestBytes = QJsonDocument(QJsonObject{
+        {"engineVersion", paths.engineVersion}, {"update", updateName}
+    }).toJson(QJsonDocument::Compact);
+    {
+        QSaveFile pending(pendingPath);
+        if (!pending.open(QIODevice::WriteOnly) || pending.write(manifestBytes) != manifestBytes.size() || !pending.commit())
+            return {false, QStringLiteral("Cannot write module.pending.json")};
+    }
+
     report(950, QCoreApplication::translate("Messages", "Testing the game"));
     const VerifyResult verdict = VerifyBuild(paths.engine, layout, 150, cancel);
     if (!verdict.ok) return {false, verdict.message};
@@ -250,9 +265,9 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
     if (!metadata.open(QIODevice::WriteOnly) || metadata.write(metadataBytes) != metadataBytes.size() || !metadata.commit())
         return {false, QStringLiteral("Cannot write build-variant.json")};
 
-    QFile stamp(layout.moduleDir() + "/module.json");
-    if (!stamp.open(QIODevice::WriteOnly)) return {false, QCoreApplication::translate("Messages", "Cannot write %1.").arg(stamp.fileName())};
-    stamp.write("{ \"engineVersion\": \"" + paths.engineVersion.toUtf8() + "\", \"update\": \"" + updateName.toUtf8() + "\" }\n");
+    QSaveFile stamp(layout.moduleDir() + "/module.json");
+    if (!stamp.open(QIODevice::WriteOnly) || stamp.write(manifestBytes) != manifestBytes.size() || !stamp.commit())
+        return {false, QCoreApplication::translate("Messages", "Cannot write %1.").arg(stamp.fileName())};
     report(1000, QCoreApplication::translate("Messages", "The game is built"));
     return {true, {}};
 }
