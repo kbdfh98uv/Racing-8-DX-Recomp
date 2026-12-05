@@ -79,6 +79,48 @@ class StaticRegistryTests(unittest.TestCase):
             self.assertIn("expected all ABI 6 modules", result.stderr)
             self.assertFalse((root / "recomp_registration.c").exists())
 
+    def test_bad_abi_declarations_fail_even_with_python_optimization(self) -> None:
+        for declaration in (
+            "#define RECOMP_IMAGE_ABI 60\n",
+            "// #define RECOMP_IMAGE_ABI 6\n#define RECOMP_IMAGE_ABI 5\n",
+            "/*\n#define RECOMP_IMAGE_ABI 6\n*/\n",
+            "#define RECOMP_IMAGE_ABI 6\n#define RECOMP_IMAGE_ABI 5\n",
+            "#define RECOMP_IMAGE_ABI 6 + 1\n",
+        ):
+            with self.subTest(declaration=declaration), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                self.make_module(root, "main")
+                (root / "main" / "recomp_runtime.h").write_text(declaration, encoding="utf-8")
+                for flags in ([], ["-O"]):
+                    result = subprocess.run(
+                        [sys.executable, *flags, str(GENERATOR), str(root)],
+                        text=True, capture_output=True, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("expected all ABI 6 modules", result.stderr)
+                    self.assertFalse((root / "recomp_registration.c").exists())
+                    self.assertFalse((root / "recomp_abi_v4.h").exists())
+
+    def test_valid_abi_with_whitespace_and_comment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.make_module(root, "main")
+            (root / "main" / "recomp_runtime.h").write_text(
+                "  # define RECOMP_IMAGE_ABI 6 /* current ABI */\n", encoding="utf-8"
+            )
+            result = self.run_generator(root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_invalid_module_identifier_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.make_module(root, "main")
+            self.make_module(root, "bad-module")
+            result = self.run_generator(root)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("invalid C module identifier", result.stderr)
+            self.assertFalse((root / "recomp_registration.c").exists())
+
     def test_no_discoverable_modules_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

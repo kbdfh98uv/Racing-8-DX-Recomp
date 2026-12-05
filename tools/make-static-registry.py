@@ -8,6 +8,7 @@ no .so), so this reproduces that output. Keep it in step with the C++ writer.
   python3 tools/make-static-registry.py <export>/usr/bin/aot_cache/exefs
 """
 import os
+import re
 import sys
 
 root = sys.argv[1]
@@ -16,11 +17,26 @@ mods = [d for d in os.listdir(root)
 order = [m for m in ["rtld", "main"] + [f"subsdk{i}" for i in range(10)] + ["sdk"] if m in mods]
 order += sorted(m for m in mods if m not in order)
 
-abi = set()
+# These names are interpolated into C identifiers and string literals.
+# Validate before emitting any registry files.
 for m in order:
-    h = open(f"{root}/{m}/recomp_runtime.h", errors="replace").read()
-    abi.add("6" if "#define RECOMP_IMAGE_ABI 6" in h else "other")
-assert abi == {"6"}, f"expected all ABI 6 modules, got {abi}"
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", m) is None:
+        sys.exit(f"invalid C module identifier: {m!r}")
+
+# Reject malformed, missing and ambiguous ABI declarations, including when
+# Python runs with -O. Strip comments before matching preprocessor lines.
+if not order:
+    sys.exit("expected all ABI 6 modules, got no discoverable modules")
+for m in order:
+    try:
+        with open(f"{root}/{m}/recomp_runtime.h", encoding="utf-8") as header:
+            h = header.read()
+    except (OSError, UnicodeError) as exc:
+        sys.exit(f"cannot read ABI header for {m}: {exc}")
+    h = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", lambda x: " " + "\n" * x.group().count("\n"), h)
+    definitions = re.findall(r"^[ \t]*#[ \t]*define[ \t]+RECOMP_IMAGE_ABI\b([^\n]*)", h, re.MULTILINE)
+    if len(definitions) != 1 or definitions[0].strip() != "6":
+        sys.exit(f"expected all ABI 6 modules, got {m}: {definitions!r}")
 
 o = []
 w = o.append
