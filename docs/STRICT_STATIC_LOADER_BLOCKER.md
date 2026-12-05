@@ -85,3 +85,16 @@ The CI job log independently confirms all patches 0001–0019 applied before the
 The loader/runtime may need to resolve a computed guest PC at runtime (for function pointers, virtual calls or jump tables). That is compatible with static recompilation only when the lookup selects a block/function that was already translated and compiled into a validated native module. The dispatcher must not decode the guest instruction at the destination, generate machine code, or transfer to an interpreter.
 
 A lookup miss, an address outside all compiled guest ranges, or an ABI mismatch must be reported explicitly (or raised as the guest fault defined by the runtime contract). It must never silently execute an empty function, skip a call, or fall back to a JIT/interpreter. This permits efficient AOT block chaining and native function-pointer dispatch without weakening the project's no-interpreter/no-JIT rule.
+
+
+## Pinned source inspection update — 2026-12-05
+
+The pinned commit was resolved under the canonical repository `suyu-emu/suyu-v0.0.4` (the old `dougchansan/suyu-v0.0.4` URL redirects there). At the exact commit `5949cab3ba93233ddd1c319bfc6f010f6cfa910a`, the following all return 404:
+
+- `src/frontend_common/kart_static_recomp.cpp`
+- `src/frontend_common/kart_static_recomp.h`
+- `src/kartrecomp_static_recomp.cmake`
+
+Patch 0001 references the first two from the C++ target and the CMake include from `src/suyu_cmd/CMakeLists.txt`, but does not add any of these files. Current CI stops earlier on the C++ pair. Even after those two files are supplied, CMake configuration will encounter the missing `src/kartrecomp_static_recomp.cmake` include unless the build definition is corrected too.
+
+The pinned `src/suyu_cmd/suyu.cpp` does contain an existing Windows DLL compatibility loader with the module naming order and native exports documented in [STATIC_MODULE_LOADER_SPEC.md](STATIC_MODULE_LOADER_SPEC.md). That is a narrow historical ABI reference, not the missing platform-neutral `KartStaticRecomp` implementation. The original project's `docs/PIPELINE.md` records a Linux `.so` spike under `KARTRECOMP_MODULE_DIR`, and its earlier builder plan proposes `LoadRecompModules`; neither document is the actual loader implementation. No code has been copied from the Suyu tree.
