@@ -1,0 +1,29 @@
+name: Phase 3 exact relocation methods
+on:
+  push:
+    branches: [low-spec-optimization-phase3-relocations, low-spec-optimization]
+    paths:
+      - '.github/workflows/phase3-relocation-methods.yml'
+      - 'tests/test_phase3_relocations.py'
+      - 'patches/suyu/**'
+      - 'runtime/kart_runtime/strict_relocation.h'
+      - 'runtime/kart_runtime/guest_module_layout.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  relocation-methods:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover patched source
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"
+      - name: Compile actual methods with bounded synthetic guest memory
+        run: |
+          ulimit -c 0
+          python3 tests/test_phase3_relocations.py "$RUNNER_TEMP/fork/src/core/arm/recomp/arm_recomp.cpp" "$RUNNER_TEMP/test-relocations.cpp"
+          g++ -std=c++20 -O1 -Wall -Wextra -Werror -I runtime/kart_runtime "$RUNNER_TEMP/test-relocations.cpp" -o "$RUNNER_TEMP/test-gcc"
+          "$RUNNER_TEMP/test-gcc"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I runtime/kart_runtime "$RUNNER_TEMP/test-relocations.cpp" -o "$RUNNER_TEMP/test-clang"
+          "$RUNNER_TEMP/test-clang"
