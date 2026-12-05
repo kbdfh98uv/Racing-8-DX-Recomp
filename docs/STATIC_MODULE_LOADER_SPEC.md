@@ -144,3 +144,38 @@ Do not invent any of these details to make the project compile. If the original 
 - `docs/STRICT_STATIC_LOADER_BLOCKER.md`: reproducible clean-checkout blocker and recovery status.
 
 This document is a contract and investigation record only. It does not implement the loader, prove strict-static operation, or claim that the current Suyu-derived engine pipeline is independently buildable.
+
+
+## 8. Recovered Windows loader and module-build history — 2026-12-05
+
+The missing adapter's intended behavior is now better constrained by inspecting the exact pinned source commit `5949cab3ba93233ddd1c319bfc6f010f6cfa910a` in the canonical `suyu-emu/suyu-v0.0.4` repository. This was a narrow inspection of the existing module interface, not a choice to use Suyu as the new engine base.
+
+### Existing Windows compatibility loader at the pinned revision
+
+In `src/suyu_cmd/suyu.cpp`, the Windows compatibility path loads modules next to the executable, in this order:
+
+`recompiled_rtld.dll`, `recompiled_image.dll` (guest `main`), `recompiled_subsdk0.dll` through `recompiled_subsdk9.dll`, then `recompiled_sdk.dll`.
+
+It uses `LoadLibraryW` and resolves these core exports:
+- `recomp_image_lookup(u64)`
+- `recomp_image_set_base(u64)`
+- `recomp_image_run_slice(void*)` (optional in the old path)
+- `recomp_image_abi()`
+
+The old source accepts ABI 5 or 6 and rejects a bundle that mixes ABI versions. It also negotiates optional ABI 6 interfaces when the module advertises them, including feature bits, fast-memory layout, generated code guard and exact floating-point state. The shared block lookup asks each registered module's `lookup(pc)`; when an entry is found, it returns that module's `run_slice` when available, otherwise the block function. A base-setter callback assigns the guest base to the module at the corresponding NSO load-order index.
+
+This is the concrete historical ABI baseline. It is not automatically the final ABI for the independent runtime: the new runtime must define and version its own stable C ABI rather than inheriting emulator-specific `GuestContext` and feature layouts by default.
+
+### Linux/shared-library experiment recorded by this repository
+
+The original project documents a shared-library spike using `KARTRECOMP_MODULE_DIR` and filenames `recompiled_<module>.so`. `tools/spike/build-modules.sh` builds separate module projects for `rtld`, `main` (renamed to `image`), `subsdk0` and `sdk`; the top-level project comments also describe the wider supported name range through `subsdk9`.
+
+The prior plan proposed extracting a cross-platform `LoadRecompModules(directory)` returning `LoadedModule` records with a library handle, lookup/run-slice callbacks, guest base and ABI. This is a documented design proposal, not a checked-in implementation of the missing `KartStaticRecomp` wrapper. The older plan proposed an engine manifest with `engineVersion`, `exportHash` and `unitCount`; the actual current `app/src/setup_pipeline.cpp` writer stamps only `engineVersion` and `update`. The loader must validate what the actual builder writes, not silently assume fields from an earlier plan.
+
+The historical module-vs-static experiment in `docs/PIPELINE.md` reported 40,682 vs 38,045 core-0 samples (within its stated ~3% noise band) and both runs reported `fully static`. Those figures were from the project's previous test machine and scripted race; they are **not N100 measurements** and do not establish current clean-checkout reproducibility.
+
+### Implications for the missing source
+
+The current integration patch switches the engine path to `KartStaticRecomp::CheckEngineModules`, `ForceHleApplets` and `Register`, but neither patch 0001 nor the inspected repository's main branch adds `kart_static_recomp.cpp/.h`. The old Windows loader gives us a proven export/ABI reference; the Linux module directory and manifest behavior are documented; the missing first-party adapter still needs to be implemented or recovered and tested.
+
+Do not port the entire old loader wholesale. Use its narrow ABI facts to define a platform-neutral loader boundary, then keep the new project's own AOT module contract independent of Suyu's runtime types.
