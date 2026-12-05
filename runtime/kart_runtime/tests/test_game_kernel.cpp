@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Tests for kart_runtime/game_kernel.h: game threads on virtual cores with a scripted executor (each step of a thread's
+// "code" sets its registers and makes a system call), over a fake memory backend with real bytes.
+#include "../game_kernel.h"
+
+#include <cassert>
+#include <cstdio>
+#include <map>
+#include <unordered_map>
+
+using namespace KartRuntime;
+
+namespace {
+
+constexpr uint64_t Page = AddressSpace::PageSize;
+
+class Backend final : public AddressSpace::Backend {
+public:
+    Backend() : bytes(64 << 20) {}
+    void Map(uint64_t va, uint64_t size, uint64_t phys, uint32_t) override {
+        std::scoped_lock lk{m};
+        for (uint64_t o = 0; o < size; o += Page) pages[(va + o) / Page] = phys + o;
+    }
+    void Unmap(uint64_t va, uint64_t size) override {
+        std::scoped_lock lk{m};
+        for (uint64_t o = 0; o < size; o += Page) pages.erase((va + o) / Page);
+    }
+    void Protect(uint64_t, uint64_t, uint32_t) override {}
+    uint8_t* Host(uint64_t va) {
+        std::scoped_lock lk{m};
+        const auto it = pages.find(va / Page);
+        return it == pages.end() ? nullptr : bytes.data() + it->second + va % Page;
+    }
+    std::vector<uint8_t> bytes;
+    std::mutex m;
+    std::unordered_map<uint64_t, uint64_t> pages;
+};
+
+AddressSpace::Layout Layout() {
+    AddressSpace::Layout l;
+    l.space_size = 0x80'0000'0000;
+    l.code_start = 0x800'0000;
+    l.code_size = 0x7f'f800'0000;
+    l.heap_start = 0x21'0360'0000;
+    l.heap_size = 0x2'0000'0000;
+    l.alias_start = 0x11'0360'0000;
+    l.alias_size = 0x10'0000'0000;
+    l.stack_start = 0x10'8360'0000;
+    l.stack_size = 0x8000'0000;
+    l.kmap_start = 0x8360'0000;
+    l.kmap_size = 0x10'0000'0000;
+    return l;
+}
+
+/// A thread's code: steps, each setting registers and returning a system call number (after the call, the next step sees the
+/// results in x0, x1...).
+using Step = std::function<int(ThreadContext&)>;
+
+class ScriptExecutor final : public Executor {
+public:
+    std::map<uint64_t, std::vector<Step>> programs; ///< by entry pc
+    int Run(GuestThread& t, int) override {
+        if (!t.executor_data) {
+            std::scoped_lock lk{m};
+            t.executor_data = &state[&t];
+            state[&t].program = &programs.at(t.ctx.pc);
+        }
+        auto& s = *static_cast<State*>(t.executor_data);
+        if (s.next >= s.program->size()) return 0x0A; // falls off the end: ExitThread
+        return (*s.program)[s.next++](t.ctx);
+    }
+    void Interrupt(int) override {}
+
+private:
+    struct State {
+        const std::vector<Step>* program = nullptr;
+        size_t next = 0;
+    };
+    std::mutex m;
+    std::map<GuestThread*, State> state;
+};
+
+} // namespace
+
+int main() {
+    Backend backend;
+    PhysicalAllocator phys(0, 64 << 20);
+    AddressSpace mem(Layout(), backend, phys);
+    GameKernel* gk = nullptr;
+    NativeKernel handles{{
+        [&](uint64_t a, void* out, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                uint8_t* p = backend.Host(a + i);
+                if (!p) return false;
+                static_cast<uint8_t*>(out)[i] = *p;
+            }
+            return true;
+        },
+        [&](uint64_t a, const void* in, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                uint8_t* p = backend.Host(a + i);
+                if (!p) return false;
+                *p = static_cast<const uint8_t*>(in)[i];
+            }
+            return true;
+        },
+        [&] { gk->BeginWait(); },
+        [&] { gk->EndWait(); },
+        [] { return uint64_t{0x51}; },
+    }};
+    SyncArbiter sync{{
+        [&](uint64_t a) { return reinterpret_cast<uint32_t*>(backend.Host(a)); },
+        [&] { gk->BeginWait(); },
+        [&] { gk->EndWait(); },
+    }};
+    CoreScheduler sched{4, true};
+    ScriptExecutor exec;
+    GameKernel::Config cfg;
+    cfg.program_id = 0x0100152000022000;
+    cfg.entry = 0x8000'0000;
+    cfg.main_core = 0;
+    cfg.total_memory = 0xcd50'0000;
+    GameKernel kernel{cfg, mem, handles, sync, sched, exec};
+    gk = &kernel;
+    sync.Unlock(0); // (no-op: keeps the arbiter's lazy state initialised the same way in every run)
+
+    // Shared state the scripts record into.
+    std::atomic<int> child_ran{0};
+    std::atomic<uint64_t> heap{0}, child_handle{0}, word{0}, info_total{0}, main_core{9}, moved_core{9};
+    std::atomic<uint32_t> wait_result{1}, wait_index{9}, query_state{0}, shm_result{1};
+    uint64_t child_id = 0, self_id = 0;
+
+    const uint64_t child_entry = 0x8000'1000, sleeper_entry = 0x8000'2000;
+    // Child: report, wait on an address until main signals it, exit.
+    exec.programs[child_entry] = {
+        [&](ThreadContext& c) {
+            child_ran = 1;
+            c.x[1] = GameKernel::CurrentThreadHandle;
+            return 0x25; // GetThreadId
+        },
+        [&](ThreadContext& c) {
+            child_id = c.x[1];
+            c.x[0] = word.load();
+            c.x[1] = 2; // WaitIfEqual
+            c.x[2] = 0;
+            c.x[3] = ~uint64_t{0}; // forever
+            return 0x34;
+        },
+    };
+    // Sleeper: waits forever on its own handle-less object... (a thread that only ends by shutdown).
+    std::atomic<uint64_t> sleeper_core{9};
+    exec.programs[sleeper_entry] = {
+        [&](ThreadContext&) { return 0x10; }, // GetCurrentProcessorNumber: the core its mask chose before it started
+        [&](ThreadContext& c) {
+            sleeper_core = c.x[0];
+            c.x[0] = 60'000'000'000; // 60 s
+            return 0x0B;
+        },
+    };
+    exec.programs[cfg.entry] = {
+        [&](ThreadContext& c) { // the main thread's handle came in x1
+            c.x[1] = GameKernel::CurrentThreadHandle;
+            return 0x25;
+        },
+        [&](ThreadContext& c) {
+            self_id = c.x[1];
+            c.x[1] = 0x400000;
+            return 0x01; // SetHeapSize
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            heap = c.x[1];
+            word = heap + 0x100;
+            // Child stack: alias 0x4000 of heap into the stack region, as the SDK does.
+            c.x[0] = Layout().stack_start + 0x1000'0000;
+            c.x[1] = heap + 0x10000;
+            c.x[2] = 0x4000;
+            return 0x04; // MapMemory
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            c.x[1] = child_entry;
+            c.x[2] = 0;
+            c.x[3] = Layout().stack_start + 0x1000'4000;
+            c.x[4] = 44;
+            c.x[5] = 1; // another core (main spins below while it waits for the child)
+            return 0x08; // CreateThread
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            child_handle = c.x[1];
+            c.x[0] = c.x[1];
+            return 0x09; // StartThread
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            return 0x10; // GetCurrentProcessorNumber
+        },
+        [&](ThreadContext& c) {
+            main_core = c.x[0];
+            // Let the child reach its wait, then signal it.
+            while (sync.Waiting() == 0) std::this_thread::yield();
+            c.x[0] = word.load();
+            c.x[1] = 0; // Signal
+            c.x[2] = 0;
+            c.x[3] = 1;
+            return 0x35;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            // Wait for the child to end: the handle list in the heap.
+            const uint32_t h = static_cast<uint32_t>(child_handle.load());
+            std::memcpy(backend.Host(heap + 0x200), &h, 4);
+            c.x[1] = heap + 0x200;
+            c.x[2] = 1;
+            c.x[3] = 5'000'000'000;
+            return 0x18;
+        },
+        [&](ThreadContext& c) {
+            wait_result = static_cast<uint32_t>(c.x[0]);
+            wait_index = static_cast<uint32_t>(c.x[1]);
+            c.x[0] = heap + 0x300; // QueryMemory into the heap
+            c.x[2] = Layout().stack_start + 0x1000'0000;
+            return 0x06;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            MemoryInfo info{};
+            std::memcpy(&info, backend.Host(heap + 0x300), sizeof(info));
+            query_state = info.state;
+            c.x[1] = 6; // TotalMemorySize
+            c.x[2] = GameKernel::CurrentProcessHandle;
+            c.x[3] = 0;
+            return 0x29;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            info_total = c.x[1];
+            c.x[0] = GameKernel::CurrentThreadHandle;
+            c.x[1] = static_cast<uint64_t>(-1);
+            c.x[2] = 0b0100; // core 2 only
+            return 0x0F; // SetThreadCoreMask
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            return 0x10;
+        },
+        [&](ThreadContext& c) {
+            moved_core = c.x[0];
+            // Transfer memory locks the pages; a second lock is refused.
+            c.x[1] = heap + 0x20000;
+            c.x[2] = 0x10000;
+            c.x[3] = 0;
+            return 0x15;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            assert(mem.Query(heap + 0x20000).attribute == MemAttr::Locked);
+            c.x[0] = c.x[1];
+            return 0x16; // CloseHandle: unlocked
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0 && mem.Query(heap + 0x20000).attribute == 0);
+            // A thread that sleeps a minute: shutdown must end it.
+            c.x[1] = sleeper_entry;
+            c.x[3] = Layout().stack_start + 0x2000'0000;
+            c.x[4] = 50;
+            c.x[5] = 1;
+            return 0x08;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            child_handle = c.x[1];
+            // Created for core 1, moved to core 2 before it starts (as the game does with its workers).
+            c.x[0] = c.x[1];
+            c.x[1] = static_cast<uint64_t>(-1);
+            c.x[2] = 0b100;
+            return 0x0F;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            c.x[0] = child_handle.load();
+            return 0x09;
+        },
+        [&](ThreadContext& c) {
+            shm_result = static_cast<uint32_t>(c.x[0]);
+            return 0x0A; // ExitThread
+        },
+    };
+
+    assert(kernel.StartMain() == 0);
+    while (!kernel.MainThread()->ended) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(child_ran == 1 && child_id != self_id && child_id >= 0x60);
+    assert(wait_result == 0 && wait_index == 0);
+    assert(query_state == MemState::Stack);
+    assert(info_total == 0xcd50'0000);
+    assert(main_core == 0 && moved_core == 2);
+    assert(shm_result == 0);
+    std::printf("threads: create, start, ids, address wait + signal, wait for a thread's end, core moves\n");
+    std::printf("memory calls: heap, alias stack, query into guest memory, transfer lock + close\n");
+
+    // The sleeper is still asleep; shutdown ends it at once.
+    while (sleeper_core == 9) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(sleeper_core == 2);
+    std::printf("core mask set before the start: the thread starts on that core\n");
+    assert(kernel.LiveThreads() == 1);
+    const auto t0 = std::chrono::steady_clock::now();
+    kernel.Shutdown();
+    assert(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+    assert(kernel.LiveThreads() == 0);
+    std::printf("shutdown: a sleeping thread ends at once\n");
+    std::printf("game_kernel: all tests passed\n");
+    return 0;
+}

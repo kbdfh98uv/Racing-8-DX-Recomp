@@ -42,6 +42,17 @@ for p in "$here"/patches/suyu/*.patch; do
   git -C "$source" apply --whitespace=nowarn "$p"
 done
 
+# kart_runtime is first-party source in this repository. The historical integration
+# patch also carried an identical copy; replace that copy with the canonical tree
+# before building so future runtime changes do not need to be edited inside a diff.
+runtime="$here/runtime/kart_runtime"
+[[ -d "$runtime" ]] || { echo "Missing first-party runtime source: $runtime" >&2; exit 1; }
+rm -rf -- "$source/src/kart_runtime"
+mkdir -p -- "$source/src/kart_runtime"
+cp -a -- "$runtime/." "$source/src/kart_runtime/"
+diff -qr -- "$runtime" "$source/src/kart_runtime" >/dev/null
+
+
 # The engine's strict-static loader is required by CMake and suyu.cpp.
 # A clean checkout must contain the real implementation, not a generated stub.
 missing=()

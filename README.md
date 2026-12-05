@@ -87,14 +87,17 @@ Windows: built locally with Visual Studio 2022 and Qt 6.7 (steps in `COOPERATE.m
 
 ## Credits
 
-Built on the suyu/Eden emulator code (GPL-3.0), AMD FidelityFX (MIT) for FSR 3.1 and frame generation, NVIDIA's public NGX SDK for the DLSS
-plugin (its libraries are never redistributed). Not endorsed by any of them.
+The engine retains selected Suyu/Eden GPL-3.0 libraries (notably content/crypto, audio, input, profile/Mii and shader translation).
+Its game kernel, service runtime and NVN-to-Vulkan renderer are project-native; it does not run the game through an emulator JIT.
+See [ENGINE OWNERSHIP](docs/ENGINE_OWNERSHIP.md) for the dependency boundary. AMD FidelityFX (MIT) is used for FSR 3.1 and frame
+generation; NVIDIA's public NGX SDK is used by the optional DLSS plugin (its libraries are never redistributed). Not endorsed by any of them.
 
 ## Repository layout
 
 ```
 app/            Qt6 launcher source
-patches/suyu/   our changes to the suyu fork (static explicit content + DLC, host hooks, native renderer)
+runtime/        first-party, standalone kart_runtime source and tests
+patches/suyu/   engine integration patches (static modules, host hooks, native renderer adapters)
 plugins/        FSR 3 and DLSS plugins (built against the vendors' SDKs, fetched at build time)
 packaging/      AppImage packaging
 tools/          helper scripts (recompiler, TAS and benchmark tools, packing)

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Tests for kart_runtime/native_fs.h: nn::fs rules (paths, handles, results, directory entries) over an in-memory tree.
+#include "../native_fs.h"
+
+#include <cassert>
+#include <cstdio>
+
+using KartRuntime::NativeFs;
+
+namespace {
+
+class FakeTree : public NativeFs::Tree {
+public:
+    std::map<std::string, std::string> files{{"Course/a.bin", "0123456789"}, {"Course/b.bin", "xy"}, {"top.txt", "hello"}};
+    std::vector<std::string> dirs{"", "Course", "Course/Empty"};
+    std::map<int64_t, std::string> open;
+    int64_t next = 0;
+
+    int64_t OpenFile(const std::string& p) override {
+        const auto it = files.find(p);
+        if (it == files.end()) return -1;
+        open[next] = p;
+        return next++;
+    }
+    void CloseFile(int64_t id) override { open.erase(id); }
+    uint64_t FileSize(int64_t id) override { return files[open.at(id)].size(); }
+    uint64_t ReadFile(int64_t id, uint64_t off, void* out, uint64_t size) override {
+        const std::string& d = files[open.at(id)];
+        const uint64_t n = std::min<uint64_t>(size, d.size() - off);
+        std::memcpy(out, d.data() + off, n);
+        return n;
+    }
+    bool IsDirectory(const std::string& p) override { return std::find(dirs.begin(), dirs.end(), p) != dirs.end(); }
+    bool List(const std::string& p, std::vector<Entry>& out) override {
+        if (!IsDirectory(p)) return false;
+        const std::string prefix = p.empty() ? "" : p + "/";
+        for (const auto& d : dirs)
+            if (!d.empty() && d.starts_with(prefix) && d.find('/', prefix.size()) == std::string::npos && d != p)
+                out.push_back({d.substr(prefix.size()), true, 0});
+        for (const auto& [f, data] : files)
+            if (f.starts_with(prefix) && f.find('/', prefix.size()) == std::string::npos)
+                out.push_back({f.substr(prefix.size()), false, data.size()});
+        return true;
+    }
+};
+
+} // namespace
+
+int main() {
+    NativeFs fs;
+    auto tree = std::make_shared<FakeTree>();
+    fs.Mount("rom", tree);
+
+    std::string mount, rel;
+    assert(NativeFs::Split("rom:/a//b/./c/../d", &mount, &rel) && mount == "rom" && rel == "a/b/d");
+    assert(NativeFs::Split("rom:/", &mount, &rel) && rel.empty());
+    assert(!NativeFs::Split("/no/mount", &mount, &rel));
+    assert(fs.Handles("rom:/top.txt") && !fs.Handles("save:/x") && !fs.Handles("plain"));
+
+    uint64_t h = 0;
+    assert(fs.OpenFile("rom:/Course/a.bin", 1, &h) == NativeFs::ResultSuccess && NativeFs::IsOurs(h));
+    assert(!NativeFs::IsOurs(0x0000'0080'1234'5678ull));
+    int64_t size = 0;
+    assert(fs.GetFileSize(h, &size) == 0 && size == 10);
+    char buf[16]{};
+    uint64_t read = 0;
+    assert(fs.ReadFile(h, 4, buf, 16, &read) == 0 && read == 6 && std::memcmp(buf, "456789", 6) == 0);
+    assert(fs.ReadFile(h, 10, buf, 4, &read) == 0 && read == 0);                 // at the end: nothing, no error
+    assert(fs.ReadFile(h, 11, buf, 4, &read) == NativeFs::ResultOutOfRange);    // past the end
+    assert(fs.ReadFileExact(h, 8, buf, 2) == 0 && buf[0] == '8');
+    assert(fs.ReadFileExact(h, 8, buf, 3) == NativeFs::ResultOutOfRange);
+    fs.CloseFile(h);
+    assert(tree->open.empty());
+
+    assert(fs.OpenFile("rom:/Course/missing.bin", 1, &h) == NativeFs::ResultPathNotFound);
+    assert(fs.OpenFile("rom:/Course", 1, &h) == NativeFs::ResultPathNotFound); // a directory
+    assert(fs.OpenFile("rom:/top.txt", 3, &h) == NativeFs::ResultUnsupportedOperation);
+
+    int type = -1;
+    assert(fs.GetEntryType("rom:/Course", &type) == 0 && type == 0);
+    assert(fs.GetEntryType("rom:/Course/b.bin", &type) == 0 && type == 1);
+    assert(fs.GetEntryType("rom:/nothing", &type) == NativeFs::ResultPathNotFound);
+    assert(tree->open.empty());
+
+    uint64_t d = 0;
+    assert(fs.OpenDirectory("rom:/Course", 3, &d) == 0 && NativeFs::IsOurs(d));
+    std::vector<uint8_t> entries(NativeFs::EntrySize * 2);
+    int64_t count = 0;
+    assert(fs.ReadDirectory(d, entries.data(), 2, &count) == 0 && count == 2);
+    assert(std::string(reinterpret_cast<char*>(entries.data())) == "Empty" && entries[0x304] == 0); // directories first
+    assert(std::string(reinterpret_cast<char*>(entries.data() + NativeFs::EntrySize)) == "a.bin");
+    assert(entries[NativeFs::EntrySize + 0x304] == 1);
+    int64_t esize = 0;
+    std::memcpy(&esize, entries.data() + NativeFs::EntrySize + 0x308, 8);
+    assert(esize == 10);
+    assert(fs.ReadDirectory(d, entries.data(), 2, &count) == 0 && count == 1); // b.bin
+    assert(fs.ReadDirectory(d, entries.data(), 2, &count) == 0 && count == 0);
+    fs.CloseDirectory(d);
+    assert(fs.OpenDirectory("rom:/", 2, &d) == 0); // files only
+    assert(fs.ReadDirectory(d, entries.data(), 2, &count) == 0 && count == 1);
+    assert(std::string(reinterpret_cast<char*>(entries.data())) == "top.txt");
+    fs.CloseDirectory(d);
+    assert(fs.OpenDirectory("rom:/top.txt", 3, &d) == NativeFs::ResultPathNotFound);
+    assert(fs.OpenCount() == 0);
+
+    // A file stays readable after its mount is gone (the tree is kept alive by the open file).
+    assert(fs.OpenFile("rom:/top.txt", 1, &h) == 0);
+    fs.Unmount("rom");
+    assert(fs.ReadFileExact(h, 0, buf, 5) == 0 && std::memcmp(buf, "hello", 5) == 0);
+    fs.CloseFile(h);
+    assert(!fs.Handles("rom:/top.txt"));
+    std::printf("native_fs: all tests passed\n");
+    return 0;
+}
