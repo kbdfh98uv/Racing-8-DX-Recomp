@@ -90,19 +90,25 @@ QStringList CommonArgs(bool hot, const QString& includeDir) {
 }
 } // namespace
 
-// The instruction set the game's code is compiled for. The generated code guards its vector and FMA fast paths with the compiler's
-// own feature macros (arm64_to_c.h), so a lower level only drops those fast paths: results are identical, just slower.
+// The generated code is compiled for a complete x86-64 psABI ISA level, not a hand-picked subset of feature flags.
+// x86-64 is the guaranteed SSE2 baseline. The compiler's level builtin includes the complete feature/OS-state requirements
+// for v2/v3; checking only AVX2/BMI2/FMA is not sufficient to claim x86-64-v3.
 QString BuildRunner::TargetArch() {
     const QString forced = qEnvironmentVariable("KARTRECOMP_TARGET_ARCH");
     if (!forced.isEmpty()) return forced;
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
     __builtin_cpu_init();
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("bmi2") && __builtin_cpu_supports("fma")) return QStringLiteral("x86-64-v3");
-    if (__builtin_cpu_supports("sse4.2") && __builtin_cpu_supports("popcnt")) return QStringLiteral("x86-64-v2");
-    return QStringLiteral("x86-64");
-#else
-    return QStringLiteral("x86-64-v3");
+    if (__builtin_cpu_supports("x86-64-v3")) return QStringLiteral("x86-64-v3");
+    if (__builtin_cpu_supports("x86-64-v2")) return QStringLiteral("x86-64-v2");
 #endif
+    // Unknown compiler/architecture: prefer compatibility over assuming optional instructions exist.
+    return QStringLiteral("x86-64");
+}
+
+bool BuildRunner::ValidTargetArch() {
+    const QString arch = TargetArch();
+    return arch == QLatin1String("x86-64") || arch == QLatin1String("x86-64-v2") ||
+           arch == QLatin1String("x86-64-v3");
 }
 
 QString BuildRunner::TargetTune() {
@@ -337,6 +343,8 @@ void BuildPlan::useToolchain(const QString& t) {
 
 BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(int, int, const QString&)>& progress,
                                const std::atomic<bool>* cancel) {
+    if (!ValidTargetArch())
+        return {false, QStringLiteral("KARTRECOMP_TARGET_ARCH must be x86-64, x86-64-v2 or x86-64-v3 (never native)")};
     if (!ValidTargetTune())
         return {false, QStringLiteral("KARTRECOMP_TARGET_TUNE must be empty, generic, gracemont or alderlake")};
     if (!ValidHotOptimization())
