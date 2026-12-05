@@ -35,16 +35,23 @@ On Arch the standard Intel Vulkan packages are mesa, vulkan-intel and vulkan-too
 
 ## Build and play
 
-The build needs at least 2 GiB available RAM (not swap) and sufficient disk; 8 GiB is the base work/data budget and excludes additional content/input copies. Auxiliary Linux x86-64-v3 machine recommended. The bundled compiler is probed before Setup, which still runs its mandatory static verification. Keep the original files.
+The build needs at least 2 GiB available RAM (not swap) and sufficient disk; 8 GiB is the base work/data budget and excludes additional content/input copies. An auxiliary Linux x86-64 build host with 8 GiB or more RAM is recommended; x86-64-v3 is required only for the optional v3 candidate. The bundled compiler is probed before Setup, which still runs its mandatory static verification. Keep the original files.
 
 ~~~sh
-bash tools/ultimate-n100.sh setup "$APPDIR" "$PROFILE" \
+# Optional AVX2-class candidate: full x86-64-v3 + Gracemont scheduling tune.
+bash tools/ultimate-n100.sh setup "$APPDIR" "$PROFILE_V3" \
   --base /path/base.nsp --update /path/update.nsp \
   --keys /path/prod.keys --firmware /path/firmware
-bash tools/ultimate-n100.sh verify "$APPDIR" "$PROFILE"
+bash tools/ultimate-n100.sh verify "$APPDIR" "$PROFILE_V3"
+
+# Compatibility A/B: x86-64/SSE2 baseline with the same Gracemont tune.
+bash tools/ultimate-n100.sh setup-sse2 "$APPDIR" "$PROFILE_SSE2" \
+  --base /path/base.nsp --update /path/update.nsp \
+  --keys /path/prod.keys --firmware /path/firmware
+bash tools/ultimate-n100.sh verify "$APPDIR" "$PROFILE_SSE2"
 ~~~
 
-Setup uses x86-64-v3 + Gracemont, hot O3/cold O0, and upstream's automatic matching PGO when available; no fast-math/LTO, no extra flags, no global driver settings. Setup-baseline omits the tune only; use separate private profiles. Skip pipeline precompile on the build machine; GPU caches stay local. Move only private profile data/config to the N100, with the same release. Do not share game material.
+`setup` uses x86-64-v3 + Gracemont, hot O3/cold O0, and upstream's automatic matching PGO when available; it refuses to select v3 unless the build host reports that complete ISA level. `setup-sse2` uses plain x86-64 (the SSE2 baseline) with the same Gracemont tune, so the ISA is the only intended difference. `setup-baseline` leaves ISA selection and scheduling tune at the matching release defaults; it is **not** the SSE2 baseline. Use separate private profiles for every build variant. All modes keep no fast-math/LTO, no extra flags and no global driver settings. Skip pipeline precompile on the build machine; GPU caches stay local. Move only private profile data/config to the N100, with the same release. Do not share game material.
 
 In the original launcher select Low spec (360p internal, 720p output, FSR1, low effects, no HDR or FG, normal speed); disable CPU pinning and mods. Use the 240p preset only for a separate comparison. Then run:
 
