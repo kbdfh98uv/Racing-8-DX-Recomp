@@ -1,0 +1,21 @@
+name: Phase 5 code guard bounds
+on:
+  push:
+    branches: [low-spec-optimization-phase5-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guard-bounds:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate guard span and mapping checks
+        run: |
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror runtime/kart_runtime/tests/test_guest_code_guard.cpp -o "$RUNNER_TEMP/guard-gcc"
+          "$RUNNER_TEMP/guard-gcc"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined runtime/kart_runtime/tests/test_guest_code_guard.cpp -o "$RUNNER_TEMP/guard-clang"
+          "$RUNNER_TEMP/guard-clang"
+      - name: Verify patch chain on pinned engine
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"

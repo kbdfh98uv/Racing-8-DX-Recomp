@@ -1,0 +1,164 @@
+--- a/src/core/arm/recomp/arm_recomp.h
++++ b/src/core/arm/recomp/arm_recomp.h
+@@ -84,7 +84,8 @@
+ /// where its load base is kept; before any guest code runs the engine has it check the game's code in memory against what the
+ /// module was generated from, and stops with a clear message on a mismatch.
+ using RecompVerifyCodeFn = unsigned (*)(const u8* code_at_base);
+-void AddRecompVerifyModule(RecompVerifyCodeFn verify, const u64* base, std::string name);
++void AddRecompVerifyModule(RecompVerifyCodeFn verify, const u64* base, std::string name,
++                           u64 code_lo, u64 code_end);
+ /// Fault counts since the last call, as a log line ("" when direct memory is off or nothing happened).
+ std::string TakeRecompDirectMemReport();
+ /// Once per presented frame: empties the pages that absorb writes to unmapped memory (kart_runtime/direct_memory.h).
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -24,6 +24,7 @@
+ #include "kart_runtime/direct_memory.h"
+ #include "kart_runtime/strict_relocation.h"
+ #include "kart_runtime/guest_context_abi.h"
++#include "kart_runtime/guest_code_guard.h"
+ #if defined(__linux__)
+ #include <dlfcn.h>
+ #endif
+@@ -719,6 +720,7 @@
+     RecompVerifyCodeFn verify;
+     const u64* base;
+     std::string name;
++    u64 code_lo, code_end;
+ };
+ std::vector<VerifyModule> g_verify_modules;
+ std::atomic<bool> g_verify_pending{false};
+@@ -731,10 +733,27 @@
+     const u8* const arena = system.DeviceMemory().buffer.VirtualBasePointer();
+     // The modules learn their load bases when the first guest thread looks up its first block (ModuleBaseFor), which calls
+     // this again; before that there is nothing to compare.
++    const bool strict = HasRecompLayoutValidator();
++    if (!strict) {
++        for (const auto& m : g_verify_modules) {
++            if (m.base && *m.base == 0) return;
++        }
++    }
+     for (const auto& m : g_verify_modules) {
+-        if (m.base && *m.base == 0) return;
+-    }
+-    for (const auto& m : g_verify_modules) {
++        if (strict) {
++            // The strict first verification runs under g_process_init_lock,
++            // after all base setters. Later calls see verify_pending == false.
++            const u64 base = m.base ? *m.base : 0;
++            const auto it = g_validated_layouts.find(base);
++            auto& memory = system.ApplicationMemory();
++            if (!arena || it == g_validated_layouts.end() || it->second.name != m.name ||
++                !KartRuntime::ValidGuardMapping(it->second, base, m.code_lo, m.code_end,
++                    memory.GetPageTableView().address_space_max,
++                    [&](u64 at, u64 size) { return memory.IsValidVirtualAddressRange(at, size); })) {
++                LOG_CRITICAL(Core_ARM, "GW1 range or base mismatch for {}", m.name);
++                std::abort();
++            }
++        }
+         if (!arena || !m.base || m.verify(arena + *m.base) != 1) {
+             LOG_CRITICAL(Core_ARM, "The game's code in memory is not the code the recompiled module '{}' was built from (a different "
+                                    "game update, or a mod or cheat that patches code). Run Setup again to rebuild the game.", m.name);
+@@ -758,6 +777,10 @@
+     if (!g_dm_wanted.load(std::memory_order_acquire) || g_dm_active.load(std::memory_order_acquire)) return;
+     std::scoped_lock lk{g_dm_lock};
+     if (g_dm_active.load(std::memory_order_acquire)) return;
++    if (HasRecompLayoutValidator() && (!entries || !address_space_max || address_space_max > (u64{1} << 39))) {
++        LOG_CRITICAL(Core_ARM, "DM1 requires a valid guest page table and address-space limit");
++        std::abort();
++    }
+     u8* const arena = system.DeviceMemory().buffer.VirtualBasePointer();
+     g_dm_entries.store(static_cast<const Common::PageTable::PageEntryData*>(entries));
+     g_dm_limit.store(address_space_max);
+@@ -800,12 +823,13 @@
+ }
+ } // namespace
+ 
+-void AddRecompVerifyModule(RecompVerifyCodeFn verify, const u64* base, std::string name) {
++void AddRecompVerifyModule(RecompVerifyCodeFn verify, const u64* base, std::string name,
++                           u64 code_lo, u64 code_end) {
+     std::scoped_lock lk{g_dm_lock};
+     for (const auto& m : g_verify_modules) {
+         if (m.verify == verify) return; // the loader runs twice
+     }
+-    g_verify_modules.push_back({verify, base, std::move(name)});
++    g_verify_modules.push_back({verify, base, std::move(name), code_lo, code_end});
+     g_verify_pending.store(true, std::memory_order_release);
+ }
+ 
+@@ -1161,7 +1185,8 @@
+         bridge.page_bits = view.page_bits;
+         bridge.pointer_mask = view.pointer_mask;
+         bridge.address_space_max = view.address_space_max;
+-        ActivateDirectMem(system, view.entries, view.address_space_max);
++        // Strict startup must validate every base and finish GW1 first.
++        if (!HasRecompLayoutValidator()) ActivateDirectMem(system, view.entries, view.address_space_max);
+         if (kSlowPathAbove != 0 && kSlowPathAbove < bridge.address_space_max &&
+             TotalStaticBlocks() >= kSlowPathAfterBlocks) {
+             bridge.address_space_max = kSlowPathAbove;
+@@ -2220,6 +2245,12 @@
+         }
+     }
+ 
++    if (HasRecompLayoutValidator() && g_dm_wanted.load(std::memory_order_acquire) &&
++        !g_dm_active.load(std::memory_order_acquire)) {
++        const auto view = impl->system.ApplicationMemory().GetPageTableView();
++        ActivateDirectMem(impl->system, view.entries, view.address_space_max);
++    }
++
+     // ABI 6 GG1: the first run of each process decides which modules may skip
+     // their per-entry check. Module bases are set by now (above, or by the
+     // explicit prepare callback), and no block of this process has run yet.
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -9,6 +9,7 @@
+ #include "frontend_common/kart_native_library.h"
+ #include "frontend_common/kart_module_manifest.h"
+ #include "kart_runtime/guest_context_abi.h"
++#include "kart_runtime/guest_code_guard.h"
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -111,6 +112,7 @@
+     Core::RecompDirectMemSetter direct{};
+     Core::RecompVerifyCodeFn verify{};
+     const u64* verify_base{};
++    u64 guard_lo{}, guard_end{};
+     float* (*tune)(){};
+     std::string filename{};
+     u64 (*entry)(){};
+@@ -178,10 +180,13 @@
+                 Core::RecompGuardGen::Module gg{};
+                 gg.word = guard_gen_v1 ? guard_gen_v1(Core::RecompGuardGen::kHostVersion, &gg.code_lo, &gg.code_end, &gg.base)
+                                        : nullptr;
+-                if (!gg.word || !gg.base || gg.code_lo >= gg.code_end) {
++                if (!gg.word || !gg.base || gg.code_lo >= gg.code_end ||
++                    (gg.code_lo & 3) || (gg.code_end & 3)) {
+                     LOG_CRITICAL(Frontend, "{} refused the generation guard handshake; rebuild the game", file.string());
+                     return false;
+                 }
++                candidate.guard_lo = gg.code_lo;
++                candidate.guard_end = gg.code_end;
+                 guard_gen_modules.push_back(gg);
+             }
+             if (!features || !(features() & 1u) || !fastmem_v1 ||
+@@ -431,7 +436,7 @@
+         for (const auto& m : s_recomp_modules) {
+             if (m.hooks) Core::KartHookTrace::SetHookMap(m.hooks(&recomp_block_hook));
+             if (m.direct) Core::AddRecompDirectMemModule(m.direct);
+-            if (m.verify) Core::AddRecompVerifyModule(m.verify, m.verify_base, m.filename);
++            if (m.verify) Core::AddRecompVerifyModule(m.verify, m.verify_base, m.name, m.guard_lo, m.guard_end);
+             if (m.tune) KartTune::g_table.store(m.tune(), std::memory_order_release);
+         }
+         const bool long_slices = std::all_of(
+@@ -464,6 +469,10 @@
+                 if (!native.entry || !native.set_base) return false;
+                 expected.emplace_back(native.name);
+                 layouts[i].entry_offset = native.entry();
++                if (native.guard_end && !KartRuntime::ValidGuardSpan(layouts[i], native.guard_lo, native.guard_end)) {
++                    LOG_CRITICAL(Frontend, "Native guard span outside NSO text: {}", native.name);
++                    return false;
++                }
+             }
+             const auto result = KartRuntime::ValidateGuestModuleLayouts(expected, layouts, begin, end, page_size);
+             if (!result) {
