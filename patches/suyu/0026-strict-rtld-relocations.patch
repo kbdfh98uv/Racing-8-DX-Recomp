@@ -474,7 +474,7 @@
              return std::nullopt;
          }
 -        *mapped = {{}, load_base, image_size, text_offset, text_size, text_offset};
-+        const u64 data_offset = codeset.DataSegment().addr;
++        const u64 data_offset = GetInteger(codeset.DataSegment().addr);
 +        const u64 data_size = codeset.DataSegment().size;
 +        if (data_offset > image_size || data_size > image_size - data_offset) return std::nullopt;
 +        const u64 ro_offset = nso_header.segments[1].location;
