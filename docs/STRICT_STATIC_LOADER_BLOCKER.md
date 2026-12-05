@@ -69,3 +69,10 @@ The current branch tree was checked for the missing filenames and matching front
 The repository advertises a `backup/low-spec-before-v025b` branch, but its listed head could not be resolved by the commit/tree API during this check; that branch is **not** counted as inspected. This search therefore narrows the likely recovery options but does not prove the files never existed in an unpushed workspace, inaccessible history, or an external artifact.
 
 The CI job log independently confirms all patches 0001–0019 applied before the explicit missing-source check failed. The subsequent CMake configure, engine/exporter compile, strict module guard and artifact steps were skipped. This is the reproducible blocker, not a compiler diagnostic.
+
+
+## Static execution contract: AOT code dispatch is not interpretation
+
+The loader/runtime may need to resolve a computed guest PC at runtime (for function pointers, virtual calls or jump tables). That is compatible with static recompilation only when the lookup selects a block/function that was already translated and compiled into a validated native module. The dispatcher must not decode the guest instruction at the destination, generate machine code, or transfer to an interpreter.
+
+A lookup miss, an address outside all compiled guest ranges, or an ABI mismatch must be reported explicitly (or raised as the guest fault defined by the runtime contract). It must never silently execute an empty function, skip a call, or fall back to a JIT/interpreter. This permits efficient AOT block chaining and native function-pointer dispatch without weakening the project's no-interpreter/no-JIT rule.
