@@ -52,6 +52,15 @@ It also does not establish that the current full engine is independent of Suyu. 
 - Do not introduce Suyu's JIT, Dynarmic, interpreter dispatch or emulated GPU as a fallback.
 - Keep work on `low-spec-optimization`; do not push this investigation to `main`.
 
+## Loader contract drafted — 2026-12-05
+
+The call sites and generated-code interfaces have now been separated from unknown implementation details in [STATIC_MODULE_LOADER_SPEC.md](STATIC_MODULE_LOADER_SPEC.md). The specification records the verified preflight/registration call sequence, manifest version field, expected module ordering comment, AOT slice/dispatch interfaces and current negative-only module-guard coverage. It explicitly leaves signatures, manifest schema, memory mapping, relocations, complete exports and fault semantics unresolved until source recovery or an authored ABI design.
+
+Important correction to the execution contract: a bounded runtime lookup into already compiled native AOT blocks is allowed for computed branches and cross-module function pointers. It is not an interpreter or JIT. A lookup miss must fail explicitly. The legacy null-call recovery in patch 0002, which skips a null indirect call by returning to its link register, is not acceptable in the final strict runtime.
+
+The specification is documentation only; it creates no loader source and does not unblock the current CI job.
+
+
 ## Next engineering decision
 
 The immediate next task is **source recovery or a first-party loader specification**, not performance tuning. Optimizing the renderer or compiler before the strict-static loader can be built and validated would produce measurements for an execution path that is not yet reproducible.
