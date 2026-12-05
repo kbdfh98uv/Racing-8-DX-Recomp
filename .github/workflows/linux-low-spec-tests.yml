@@ -14,6 +14,7 @@ on:
       - 'patches/suyu/**'
       - 'tools/low-spec-use-release.sh'
       - 'tools/package-low-spec-cli.sh'
+      - 'packaging/windows/fetch-fork.sh'
       - 'docs/LOW_SPEC_CLI.md'
       - 'CMakeLists.txt'
       - '.github/workflows/linux-low-spec-tests.yml'
@@ -49,6 +50,8 @@ jobs:
           version: 6.7.3
           arch: linux_gcc_64
           cache: true
+      - name: Fetch-fork non-destructive destination regression
+        run: bash tests/test_fetch_fork_safety.sh
       - name: Configure
         run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - name: Build
