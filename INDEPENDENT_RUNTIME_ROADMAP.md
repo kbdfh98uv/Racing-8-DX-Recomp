@@ -36,10 +36,11 @@ Missing static coverage or unsupported behavior must fail loudly. Never skip a g
 
 1. Audit provenance and map the Suyu-derived engine boundary.
 2. Preserve independent app/tooling improvements, but label the current engine as legacy.
-3. Specify guest ISA subset, module format, ABI, memory model and runtime interfaces.
-4. Build a standalone translator prototype using synthetic test inputs.
-5. Build a standalone runtime prototype that executes generated host code.
-6. Replace the legacy engine integration only after the independent prototype passes its tests.
+3. Compare candidate backends before adopting them. The SwitchRECOMP assessment and decision are in [RECOMPILER_BACKEND_EVALUATION.md](docs/RECOMPILER_BACKEND_EVALUATION.md); it is not a drop-in replacement for the strict-static, native-GPU target.
+4. Specify guest ISA subset, module format, ABI, memory model and runtime interfaces.
+5. Build a standalone translator prototype with a machine-readable coverage report, synthetic fixtures and no runtime interpreter fallback.
+6. Build a standalone runtime prototype that executes generated host code through `kart_runtime`.
+7. Replace the legacy engine integration only after static coverage, semantic tests, game acceptance and N100 performance gates pass.
 
 ## Definition of done
 
