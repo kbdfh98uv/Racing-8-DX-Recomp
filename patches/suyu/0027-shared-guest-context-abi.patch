@@ -1,0 +1,161 @@
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -23,6 +23,7 @@
+ #include "core/arm/recomp/arm_recomp.h"
+ #include "kart_runtime/direct_memory.h"
+ #include "kart_runtime/strict_relocation.h"
++#include "kart_runtime/guest_context_abi.h"
+ #if defined(__linux__)
+ #include <dlfcn.h>
+ #endif
+@@ -54,116 +55,9 @@
+ }
+ 
+ namespace {
+-// Mirrors the prefix of the GuestContext the recompiler emits. Only the fields
+-// the emulator needs to observe or mutate are modelled; the generated struct
+-// carries additional members after these (heap bookkeeping, save-data handles)
+-// which the recompiled code manages itself and we never touch.
+-struct GuestContextView {
+-    u64 x[32];
+-    u64 pc;
+-    u8 n, z, c, v;
+-    u8* mem;
+-    u64 mem_size;
+-    u64 mem_base_vaddr;
+-    int halted;
+-    u64 pending_svc;
+-    // The SIMD/FP register file and thread pointer sit immediately after
+-    // pending_svc in the emitted struct. They have to be modelled here rather
+-    // than left off the end: the recompiler emits SIMD code, so a context
+-    // switch that did not carry these would silently lose every floating-point
+-    // and vector register the guest had live.
+-    u64 vreg[32][2];
+-    u64 tpidr_el0;
+-    const void* host_mem;
+-    // TPIDRRO_EL0 - the kernel-published thread-local region, whose first
+-    // 0x100 bytes are the IPC message buffer KServerSession reads a
+-    // SendSyncRequest out of. Kept apart from tpidr_el0 (the guest's own
+-    // thread pointer) because the two have different owners and different
+-    // lifetimes; see the note on GuestContext in core/recompiler/arm64_to_c.h.
+-    u64 tpidrro_el0;
+-    // FP control and status. Modelled here so they survive the marshal to and
+-    // from the fallback JIT - without these fields the guest's rounding mode
+-    // was silently reset to the host default on every engine transition.
+-    u64 fpcr;
+-    u64 fpsr;
+-    // Must sit here rather than at the end: the emitted struct continues with
+-    // heap bookkeeping this view does not model, so a field appended after that
+-    // point would be at a different offset on each side.
+-    int chain_budget;
+-    // ABI 6 (FM1): the page table and a page-aligned limit below which the
+-    // generated memory helpers may read the table directly. fm_limit 0 keeps
+-    // them on the ABI 5 path. ABI 5 modules end their view at chain_budget and
+-    // never read these.
+-    u32 fm_reserved;
+-    const u8* fm_table;
+-    u64 fm_limit;
+-};
+-
+-// Matches RecompHostMem in the generated runtime. The recompiled code calls
+-// through this for every guest access, so that it reads and writes the
+-// emulator's address space rather than the flat buffer the standalone runtime
+-// would otherwise own - without it the recompiled code and the HLE kernel
+-// would be looking at two different memories.
+-struct RecompHostMem {
+-    void* user;
+-    u64 (*load)(void* user, u64 va, u32 size);
+-    void (*store)(void* user, u64 va, u32 size, u64 value);
+-    // Exclusive access, routed at the kernel's own monitor so recompiled code
+-    // and the fallback JIT contend correctly against each other.
+-    u64 (*excl_load)(void* user, u64 va, u32 size);
+-    u32 (*excl_store)(void* user, u64 va, u32 size, u64 value);
+-    void (*clear_excl)(void* user);
+-    // The physical counter, read from the emulator's timing source so the
+-    // recompiled code and the JIT agree about time.
+-    u64 (*read_cntpct)(void* user);
+-    // Exclusive pair forms; `size` is the width of one register, 4 or 8.
+-    void (*excl_load_pair)(void* user, u64 va, u32 size, u64* lo, u64* hi);
+-    // Page table, so generated code can resolve a mapped address inline instead
+-    // of calling out for every load and store. Mirrors GetPointerImpl's fast
+-    // path; a null backing pointer (unmapped, debug, or GPU-tracked memory)
+-    // falls through to `load`/`store` so rasterizer invalidation still happens.
+-    u32 (*excl_store_pair)(void* user, u64 va, u32 size, u64 lo, u64 hi);
+-    const void* page_entries;
+-    u64 page_entry_stride;
+-    u64 page_bits;
+-    u64 pointer_mask;
+-    u64 address_space_max;
+-    // Reserved for layout compatibility; ABI 5 never reads this slot.
+-    const u64* guard_generation;
+-};
+-
+-// This struct is duplicated by hand in the emitter (arm64_to_c.h, RuntimeH's
+-// RecompHostMem) because the generated project is plain C and shares no headers
+-// with the emulator. Nothing links the two, so a field added in the middle of
+-// one and at the end of the other compiles cleanly on both sides and hands the
+-// generated code a function pointer where it expects data.
+-//
+-// That is not hypothetical: inserting the page-table fields after
+-// excl_load_pair here, while the emitter appended them after excl_store_pair,
+-// made recompiled code dereference excl_store_pair's code pointer as a page
+-// table. suyu died during boot with no diagnostic. Hence these.
+-static_assert(offsetof(RecompHostMem, excl_load_pair) == 56);
+-static_assert(offsetof(RecompHostMem, excl_store_pair) == 64);
+-static_assert(offsetof(RecompHostMem, page_entries) == 72);
+-static_assert(offsetof(RecompHostMem, page_entry_stride) == 80);
+-static_assert(offsetof(RecompHostMem, page_bits) == 88);
+-static_assert(offsetof(RecompHostMem, pointer_mask) == 96);
+-static_assert(offsetof(RecompHostMem, address_space_max) == 104);
+-static_assert(offsetof(RecompHostMem, guard_generation) == 112);
+-static_assert(sizeof(RecompHostMem) == 120);
+-
+-// Nothing links these two builds together, so the shared layout is pinned on
+-// both sides: the generated runtime asserts the same four offsets against its
+-// own GuestContext. If a field is ever inserted rather than appended, one of
+-// the two fails to compile instead of the emulator silently reading the wrong
+-// registers.
+-static_assert(offsetof(GuestContextView, pc) == 256);
+-static_assert(offsetof(GuestContextView, pending_svc) == 304);
+-static_assert(offsetof(GuestContextView, vreg) == 312);
+-static_assert(offsetof(GuestContextView, tpidr_el0) == 824);
+-static_assert(offsetof(GuestContextView, chain_budget) == 864);
+-static_assert(offsetof(GuestContextView, fm_table) == 872);
+-static_assert(offsetof(GuestContextView, fm_limit) == 880);
++// Shared host-side ABI 6 contract, independently checked against emitted C.
++using KartRuntime::GuestContextView;
++using KartRuntime::RecompHostMem;
+ // The FM1 helpers fold the page table layout in as constants
+ // (RECOMP_FM_PAGE_BITS, RECOMP_FM_STRIDE_LOG2, RECOMP_FM_PTR_MASK). A change
+ // here must fail the build, not misread the table.
+@@ -345,11 +239,6 @@
+     const auto now = std::chrono::steady_clock::now();
+     return std::chrono::duration<double>(now - kRecompStart).count() >= kSampleAfterSec;
+ }
+-
+-static_assert(offsetof(GuestContextView, host_mem) == 832);
+-static_assert(offsetof(GuestContextView, tpidrro_el0) == 840);
+-static_assert(offsetof(GuestContextView, fpcr) == 848);
+-static_assert(offsetof(GuestContextView, fpsr) == 856);
+ 
+ // The generated code signals an SVC by parking with this set. Kept in sync
+ // with the emitted recomp_svc contract in core/recompiler/arm64_to_c.h.
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -8,6 +8,7 @@
+ #include "frontend_common/kart_static_recomp.h"
+ #include "frontend_common/kart_native_library.h"
+ #include "frontend_common/kart_module_manifest.h"
++#include "kart_runtime/guest_context_abi.h"
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -494,7 +495,7 @@
+                         if (!inline_hooks || pc >= (u64{0xFFFF'FFFE} << 32)) return nullptr; // return traps: the dispatcher
+                         static constexpr Core::RecompBlockFn hooked = [](void* raw) {
+                             if (recomp_call_hooks(raw)) return;
+-                            const u64 at = *reinterpret_cast<const u64*>(static_cast<const u8*>(raw) + 256); // GuestContextView::pc (static_assert in arm_recomp.cpp)
++                            const u64 at = static_cast<const KartRuntime::GuestContextView*>(raw)->pc;
+                             for (const auto& mod : s_recomp_modules) {
+                                 if (mod.idx && at >= mod.idx_lo && at <= mod.idx_hi && ((at - mod.idx_lo) & 3) == 0) {
+                                     if (const auto fn = mod.idx[(at - mod.idx_lo) >> 2]) fn(raw);

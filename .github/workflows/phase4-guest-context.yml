@@ -1,0 +1,30 @@
+name: Phase 4 GuestContext ABI
+on:
+  push:
+    branches: [low-spec-optimization-phase4-candidate, low-spec-optimization]
+    paths:
+      - '.github/workflows/phase4-guest-context.yml'
+      - 'tests/guest_context_fixture.py'
+      - 'tests/test_guest_context_abi.cpp'
+      - 'runtime/kart_runtime/guest_context_abi.h'
+      - 'patches/suyu/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest-abi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover patched source
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"
+      - name: Test actual emitted C layout and C-to-C++ calls
+        run: |
+          python3 tests/guest_context_fixture.py "$RUNNER_TEMP/fork/src/core/recompiler/arm64_to_c.h" "$RUNNER_TEMP/fixture.c"
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -c "$RUNNER_TEMP/fixture.c" -o "$RUNNER_TEMP/fixture-gcc.o"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -I runtime/kart_runtime tests/test_guest_context_abi.cpp "$RUNNER_TEMP/fixture-gcc.o" -o "$RUNNER_TEMP/test-gcc"
+          "$RUNNER_TEMP/test-gcc"
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -c "$RUNNER_TEMP/fixture.c" -o "$RUNNER_TEMP/fixture-clang.o"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I runtime/kart_runtime tests/test_guest_context_abi.cpp "$RUNNER_TEMP/fixture-clang.o" -o "$RUNNER_TEMP/test-clang"
+          "$RUNNER_TEMP/test-clang"
