@@ -10,3 +10,23 @@ Engine-independent building blocks for the native engine (kart-recomp `docs/NATI
 |---|---|
 | `core_scheduler.h` | Host threads sharing virtual CPU cores the way the console's threads do: one running thread per core, strict priority, FIFO among equals, a preemption request for the running thread. Replaces fibers and emulated-core threads. |
 | `direct_memory.h` | The game's address space as one host range read and written in place by the recompiled code, and the fault handler that gives bad pointers the old behaviour: unmapped memory reads as zeros, writes to it are dropped, pages without permission are opened. Linux x86-64. |
+
+| `aot_dispatch.h` | First-party fixed-capacity AOT dispatch table: validates the expected NSO identity set and nonoverlapping executable ranges, then resolves native blocks without allocating or taking locks. |
+
+### AOT dispatch integration boundary
+
+`AotDispatch` is an independent, header-only component, not the missing full
+`KartStaticRecomp` adapter. An adapter must obtain the expected module set from
+trusted content metadata; load and retain native libraries; validate ABI,
+features and code integrity; assign bases and supply verified absolute code
+ranges; then configure the table before publishing it to guest threads.
+All non-Found lookup results must stop execution or become explicit guest faults.
+The component never invokes an interpreter or JIT. It does not yet implement
+platform library loading, manifest parsing, actual host ABI negotiation, guest
+relocations or fault delivery. The existing engine missing-file guard is unchanged.
+
+The fixed capacity matches the documented 13 NSO slots. A sorted immutable
+range table selects at most one module callback for a lookup; no heap or locks
+are used by the table itself. This is a design property, not measured N100 FPS.
+The synthetic test uses four concurrent readers and native C++ function pointers;
+it is not a game-module or engine integration test.
