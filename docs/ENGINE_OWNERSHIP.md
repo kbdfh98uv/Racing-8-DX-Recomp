@@ -1,5 +1,15 @@
 # Engine ownership and dependency boundary
 
+## Validation caveat — 2026-12-05
+
+The ownership map below describes the intended boundaries and source ownership, and includes work exercised in earlier local engine builds. It must not be read as proof that the current branch can reproduce that engine from a clean checkout.
+
+The current reproducible fetch path is blocked: CI run [47488317038](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47488317038) applied patches 0001–0019, then stopped because the pinned source tree lacks `src/frontend_common/kart_static_recomp.cpp` and `.h`. CMake configuration, compilation, module guard and artifact staging were skipped. The script intentionally refuses to create placeholders.
+
+`SUYU_NO_JIT=ON` is present in the build configuration, and the project intends to use ahead-of-time native modules. That flag alone does not prove that the absent loader is implemented, that every guest instruction is statically resolved, or that no interpreter/dynamic dispatch path can be reached. Until the exact loader source is recovered or reimplemented and a clean build passes, describe strict-static operation as the target/previously exercised path, not as a currently reproducible clean-checkout result.
+
+The first-party `runtime/kart_runtime/` is real and independently tested as a component, but it does not remove the engine's remaining Suyu-derived source and selected-library dependencies. The final independent engine remains unfinished.
+
 This document describes the current architecture of the `low-spec-optimization` branch. It is deliberately precise about the difference between **code owned by this project**, **selected libraries reused from Suyu/Eden**, and **the old emulator architecture that is no longer used**.
 
 ## The engine is not a normal Suyu emulator
