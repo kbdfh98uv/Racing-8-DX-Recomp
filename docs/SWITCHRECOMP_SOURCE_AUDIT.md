@@ -57,9 +57,9 @@ The current snapshot contains several behaviors that conflict with our required 
 - `switchrecomp.py` generates and wires an interpreter into the module.
 - `a64.emit_static()` can return `None` for an unrecognized or unsupported instruction; the code generator has an undefined-instruction runtime path rather than universally proving that every instruction was resolved at build time.
 
-For Racing 8 DX Recomp, these cases must be turned into build-time diagnostics and hard failures unless the target is handled by a specifically audited native helper that implements a statically known operation. No runtime interpreter, JIT, or generic guest-instruction dispatch is allowed.
+For Racing 8 DX Recomp, unsupported guest instructions must be diagnosed during translation and stop the build. The project may still use runtime control-flow dispatch when the destination is computed at runtime, but only to select an already compiled x86-64 AOT block/function from a bounded module registry. This is native-code dispatch, not an instruction interpreter: it must never decode guest AArch64 instructions or compile new code during gameplay. A lookup miss or out-of-range target must produce an explicit error or architecturally defined guest fault; it must not fall back to interpretation or JIT.
 
-An indirect branch is not automatically impossible to support statically. The translator can use whole-program analysis, relocation/import metadata, jump-table recovery, and explicit target sets. But if the target set cannot be proven complete, the build must stop and report the unresolved site rather than dispatching dynamically at runtime.
+An indirect branch is not automatically impossible to support in a strict-static engine. Static analysis should recover known targets where possible; genuinely computed targets can use an AOT-only lookup table at runtime. The acceptance rule is that every executable target is already present in the compiled module set, and an unknown target fails closed. This preserves support for function pointers and jump tables without relaxing the no-interpreter/no-JIT requirement.
 
 ## Runtime and GPU boundary
 
@@ -95,7 +95,7 @@ Before copying or adapting any SwitchRECOMP source, obtain a file-by-file proven
 
 - Strict static mode has no generated `CALLDYN`, no `swr_interp_entry`, no interpreter module and no runtime decoding of guest instructions.
 - Every guest instruction in the selected MK8D builds is translated or causes a clear build failure.
-- All direct and indirect control-flow targets, imports, relocations and cross-module calls are resolved or rejected at build time.
+- Direct branches, imports and relocations are validated during the build. Computed/indirect branches may use a bounded runtime lookup only into already compiled AOT code; a missing or out-of-range target must fault explicitly, never interpret or compile guest instructions. Cross-module targets must resolve through the validated compiled-module registry.
 - Native semantic tests cover integer, floating point, AdvSIMD, memory ordering, atomics, exceptions and control flow.
 - Generated modules use a documented ABI that the first-party runtime can load without emulator types.
 - The same MK8D build passes real-game acceptance before performance comparisons are published.
