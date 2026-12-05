@@ -5,7 +5,7 @@ on:
   push:
     branches: [low-spec-optimization]
     paths:
-      - '.github/workflows/linux-low-spec-engine.yml'
+      # This is the expensive engine/exporter build. Run it when any source or integration input changes, not just when this workflow does.\n      - '.github/workflows/linux-low-spec-engine.yml'\n      - 'packaging/build-engine.sh'\n      - 'packaging/windows/fetch-fork.sh'\n      - 'packaging/linux/build-release-ubuntu2204.sh'\n      - 'patches/suyu/**'\n      - 'runtime/kart_runtime/**'\n      - 'tests/test_module_guard.sh'\n      - 'tests/test_module_guard.ps1'\n      - 'tests/test_fetch_fork_safety.sh'
 permissions:
   contents: read
 concurrency:
