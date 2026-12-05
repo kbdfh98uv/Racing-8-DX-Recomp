@@ -12,7 +12,8 @@ Usage: bash tools/ultimate-n100.sh MODE APPDIR PROFILE [setup options]
   check           inspect CLI dependencies with the existing release bridge
   preflight       read-only RAM/disk/CPU and Intel ANV snapshot
   setup           explicit x86-64-v3 + Gracemont, hot O3/cold O0
-  setup-baseline  same build, default scheduling tune
+  setup-sse2      explicit x86-64/SSE2 + Gracemont, hot O3/cold O0
+  setup-baseline  host-detected ISA with the compiler's default scheduling tune
   verify          mandatory static test boot on the same release
   play            candidate Intel ANV runtime profile
   play-baseline   clean baseline of the same runtime controls
@@ -31,24 +32,38 @@ case "$mode" in
     python3 "$here/low-spec-metrics.py" preflight --profile "$profile"
     exec python3 "$here/n100-anv-profile.py" probe
     ;;
-  setup|setup-baseline)
+  setup|setup-sse2|setup-baseline)
     [[ $# -gt 0 ]] || die "Provide private Setup inputs; see docs/ULTIMATE_N100.md"
-    # Verify the build host can execute the generated modules for mandatory test boot.
+    # Every variant still requires an x86-64 glibc host for the mandatory native-module test boot.
     loader=/lib64/ld-linux-x86-64.so.2
     [[ "$(uname -m)" == x86_64 && -x "$loader" ]] || die "x86-64 glibc host required"
-    "$loader" --help | grep 'x86-64-v3 (supported' >/dev/null || die "Build host x86-64-v3 support not confirmed"
     cc="$app/usr/lib/kartrecomp/toolchain/bin/clang"
     [[ -x "$cc" ]] || die "Original bundled compiler missing"
-    unset KARTRECOMP_EXTRA_CFLAGS KARTRECOMP_EXTRA_LDFLAGS KARTRECOMP_NO_FAST_CODE KARTRECOMP_NO_DIRECT_MEM KARTRECOMP_DIRECT_MEM KARTRECOMP_NO_REGIONS KARTRECOMP_NO_PGO KARTRECOMP_TARGET_TUNE
-    export KARTRECOMP_TARGET_ARCH=x86-64-v3 KARTRECOMP_HOT_OPT=-O3 KARTRECOMP_COLD_OPT=-O0
+
+    unset KARTRECOMP_EXTRA_CFLAGS KARTRECOMP_EXTRA_LDFLAGS KARTRECOMP_NO_FAST_CODE KARTRECOMP_NO_DIRECT_MEM KARTRECOMP_DIRECT_MEM KARTRECOMP_NO_REGIONS KARTRECOMP_NO_PGO KARTRECOMP_TARGET_ARCH KARTRECOMP_TARGET_TUNE
+    export KARTRECOMP_HOT_OPT=-O3 KARTRECOMP_COLD_OPT=-O0
+    probe_arch=x86-64
     flags=()
-    if [[ "$mode" == setup ]]; then
-      export KARTRECOMP_TARGET_TUNE=gracemont
-      flags=(-mtune=gracemont)
-    fi
+    case "$mode" in
+      setup)
+        # Candidate: verify the complete optional ISA level before forcing it.
+        "$loader" --help | grep 'x86-64-v3 (supported' >/dev/null || die "Build host x86-64-v3 support not confirmed"
+        export KARTRECOMP_TARGET_ARCH=x86-64-v3 KARTRECOMP_TARGET_TUNE=gracemont
+        probe_arch=x86-64-v3
+        flags=(-mtune=gracemont)
+        ;;
+      setup-sse2)
+        # Compatibility baseline: same Gracemont tuning, but only the x86-64/SSE2 ISA.
+        export KARTRECOMP_TARGET_ARCH=x86-64 KARTRECOMP_TARGET_TUNE=gracemont
+        flags=(-mtune=gracemont)
+        ;;
+      setup-baseline)
+        # Leave ISA auto-detection and scheduling tune at the matching release defaults.
+        ;;
+    esac
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
-    "$cc" -x c -c /dev/null -o "$tmp/check.o" -march=x86-64-v3 "${flags[@]}" -O3 -fno-fast-math -ffp-contract=off || die "Bundled compiler rejected target"
+    "$cc" -x c -c /dev/null -o "$tmp/check.o" -march="$probe_arch" "${flags[@]}" -O3 -fno-fast-math -ffp-contract=off || die "Bundled compiler rejected target"
     rm -rf "$tmp"; trap - EXIT
     # Keep original inputs, run the original strict verifier, and prepare GPU caches locally later.
     exec "${bridge[@]}" setup --skip-pipeline-precompile "$@"
