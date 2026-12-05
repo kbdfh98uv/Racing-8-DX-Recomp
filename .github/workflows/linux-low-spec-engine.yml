@@ -3,7 +3,7 @@ name: Linux low-spec engine
 on:
   workflow_dispatch:
   push:
-    branches: [low-spec-optimization]
+    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate]
     paths:
       # This is the expensive engine/exporter build. Run it when any source or integration input changes, not just when this workflow does.
       - '.github/workflows/linux-low-spec-engine.yml'

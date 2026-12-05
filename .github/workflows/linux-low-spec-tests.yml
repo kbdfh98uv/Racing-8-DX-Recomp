@@ -3,7 +3,7 @@ name: Linux low-spec tests
 on:
   workflow_dispatch:
   push:
-    branches: [low-spec-optimization]
+    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate]
     paths:
       - 'app/**'
       - 'runtime/**'
@@ -42,6 +42,8 @@ jobs:
         run: python3 tests/test_low_spec_renderer_patch.py
       - name: Synthetic code generation regression
         run: bash tests/test_n100_codegen.sh
+      - name: Native library lifetime regression
+        run: bash tests/test_native_library.sh
       - name: Strict native module manifest regression
         run: bash tests/test_module_manifest.sh
       - name: Static AOT registry generator regression
