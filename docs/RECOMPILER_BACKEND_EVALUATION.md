@@ -136,6 +136,8 @@ Los pasos de configuración CMake, compilación, guard de módulos y staging de 
 
 Próxima acción técnica: localizar el origen histórico y la interfaz esperada de esos dos archivos (historial del repositorio, patches y referencias de build), determinar si existe una implementación recuperable y auditable, y documentar su procedencia antes de restaurar o reescribirla. No cambiar el pin, no desactivar el guard y no generar una implementación ficticia para desbloquear CI.
 
+Detailed file-by-file findings from the supplied archive are recorded in [SWITCHRECOMP_SOURCE_AUDIT.md](SWITCHRECOMP_SOURCE_AUDIT.md).
+
 ## Preferencia de referencia: SwitchRECOMP antes que Yuzu/Suyu (2026-12-05)
 
 Criterio acordado para futuras decisiones de backend: si una comparación requiere elegir una referencia de recompilación de Nintendo Switch, estudiar primero **SwitchRECOMP**. No tomar Yuzu/Suyu como base del proyecto ni introducir sus componentes por conveniencia. Esta preferencia no equivale a aprobar una integración automática de SwitchRECOMP: cada subsistema debe superar los requisitos de arquitectura, rendimiento, procedencia y licencia de Racing 8 DX Recomp.
