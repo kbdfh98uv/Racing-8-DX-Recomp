@@ -33,7 +33,7 @@ static void OnePerCore() {
             for (int r = 0; r < kRounds; ++r) {
                 s.Acquire(t.get());
                 CHECK(on_core[t->Core()].fetch_add(1) == 0);
-                for (volatile int spin = 0; spin < 200; spin = spin + 1) {}
+                for (int spin = 0; spin < 200; ++spin) std::atomic_signal_fence(std::memory_order_seq_cst);
                 if (r % 7 == 0) {
                     on_core[t->Core()].fetch_sub(1);
                     s.Yield(t.get()); // may hand the core over and come back
