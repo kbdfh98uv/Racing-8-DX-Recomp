@@ -54,7 +54,7 @@ public:
     /// True when the game is built as fast code: one code check per module, chained branches and native calls
     /// (KARTRECOMP_NO_FAST_CODE=1 at Setup time builds the older, slower form).
     /// -march value: complete x86-64-v3/v2 level when the compiler can detect it, otherwise x86-64 (SSE2 baseline).
-    /// KARTRECOMP_TARGET_ARCH can select only x86-64, x86-64-v2 or x86-64-v3; never use -march=native.
+    /// KARTRECOMP_TARGET_ARCH may select only a supported level at or below the host-detected level; never use -march=native.
     static QString TargetArch();
     static bool ValidTargetArch();
     /// Optional scheduling tune; empty preserves the compiler default and does not change the ISA.
