@@ -45,8 +45,8 @@ setup_sse2="$("${run[@]}" setup-sse2 "$app" "$profile" --base "$tmp/base.nsp")"
 [[ "$setup_sse2" == 'mode=setup arch=x86-64 tune=gracemont batch=unset' ]]
 grep -Fx -- '-march=x86-64' "$FAKE_CLANG_ARGS" >/dev/null
 grep -Fx -- '-mtune=gracemont' "$FAKE_CLANG_ARGS" >/dev/null
-"${run[@]}" play "$app" "$profile" | grep 'mode=play batch=4'
-KARTRECOMP_NATIVE_TEX_BATCH=12 "${run[@]}" play-baseline "$app" "$profile" | grep 'mode=play batch=unset'
+"${run[@]}" play "$app" "$profile" | grep 'mode=play arch=auto tune=default batch=4'
+KARTRECOMP_NATIVE_TEX_BATCH=12 "${run[@]}" play-baseline "$app" "$profile" | grep 'mode=play arch=auto tune=default batch=unset'
 printf 'KARTRECOMP_NATIVE_TEX_BATCH=16\n' > "$profile/config/kartrecomp/launch.env"
 if "${run[@]}" play "$app" "$profile"; then echo 'override accepted' >&2; exit 1; fi
 rm "$profile/config/kartrecomp/launch.env"
