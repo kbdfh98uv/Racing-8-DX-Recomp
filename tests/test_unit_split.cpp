@@ -57,6 +57,29 @@ private slots:
         QVERIFY(hotText.contains("const struct _recomp_ent _seg_main_0[]"));
         QVERIFY(!p0.contains("_seg_main_0"));
     }
+    void balancesColdPiecesByGeneratedSourceSize() {
+        QTemporaryDir dir;
+        QByteArray fixture = FixtureUnit(4);
+        // Make the first two functions much larger than the remaining two. A count-based
+        // split would put one large function in each piece; byte balancing keeps the
+        // first large function alone and groups the remaining source together.
+        fixture.replace("RECOMP_GG_GUARD(_expected,0U);",
+                        "/*" + QByteArray(1000, 'x') + "*/\\n    RECOMP_GG_GUARD(_expected,0U);");
+        fixture.replace("RECOMP_GG_GUARD(_expected,1U);",
+                        "/*" + QByteArray(900, 'y') + "*/\\n    RECOMP_GG_GUARD(_expected,1U);");
+        const QString unit = Write(dir, "recompiled_main_0.c", fixture);
+        QString error;
+        const auto pieces = UnitSplit::Split(unit, dir.filePath("out"), {}, 2, &error);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        QCOMPARE(pieces.size(), 2);
+        const QByteArray p0 = Read(dir.filePath("out/" + pieces[0].name));
+        const QByteArray p1 = Read(dir.filePath("out/" + pieces[1].name));
+        QVERIFY(p0.contains("void " + BlockName(0) + "("));
+        QVERIFY(!p0.contains("void " + BlockName(1) + "("));
+        QVERIFY(p1.contains("void " + BlockName(1) + "("));
+        QVERIFY(p1.contains("void " + BlockName(2) + "("));
+        QVERIFY(p1.contains("void " + BlockName(3) + "("));
+    }
     void withoutHotListEverythingGoesToTheColdPieces() {
         QTemporaryDir dir;
         const QString unit = Write(dir, "recompiled_main_0.c", FixtureUnit());
