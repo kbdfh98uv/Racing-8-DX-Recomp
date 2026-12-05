@@ -85,3 +85,53 @@ The full engine is not yet a validated clean-checkout build on this branch. `doc
 The repository does have an end-to-end static-coverage acceptance check: `tests/acceptance-linux.sh` launches the locally built game and requires `recomp_coverage.txt` to contain `fully static`. The smaller `tests/test_module_guard.sh` checks engine/module presence, ABI and engine-version mismatches; it is not a substitute for the real-game coverage check.
 
 This matters for backend comparisons: there is no valid performance comparison until the same MK8D build can be exported, linked and booted through a reproducible engine build. Do not infer performance from synthetic codegen tests or from another project's game results.
+
+## Revisión adicional de SwitchRECOMP v190 (2026-12-05)
+
+Esta sección incorpora el changelog v190 compartido durante la revisión. Precisa el análisis del renderer: no es correcto describir toda la release como si solo tuviera OpenGL. v190 también incluye un renderer Vulkan experimental, con un alcance y una procedencia concretos.
+
+### Renderer Vulkan de v190
+
+Según el changelog v190:
+
+- El renderer Vulkan está marcado como experimental/de prueba y es solo para Windows.
+- Requiere Vulkan 1.3.
+- Usa el front-end de GPU y renderer de ScarletNX, con generación de shaders SPIR-V.
+- Los GPU engines, el macro interpreter y el decodificador ASTC se portaron desde Eden/yuzu.
+- Tiene limitaciones frente al renderer principal: varias herramientas de captura/tracing y funciones de presentación no están disponibles o tienen restricciones en esta ruta.
+
+Esto hace que Vulkan v190 merezca una evaluación técnica separada, pero no lo convierte en una implementación NVN-to-Vulkan independiente. La ruta descrita sigue procesando el modelo de GPU emulada y reutiliza componentes de la familia Eden/yuzu. Tampoco demuestra soporte Linux ni rendimiento en Intel N100.
+
+La descripción de la tabla anterior debe leerse con este matiz: SwitchRECOMP ofrece OpenGL como ruta general y una ruta Vulkan experimental Windows-only en v190; ninguna de las dos satisface por sí sola el objetivo de renderer nativo de este proyecto.
+
+### Ideas de ingeniería que sí merecen investigación
+
+El changelog también registra cambios que pueden inspirar trabajo original, siempre con mediciones y diseño propios:
+
+- Aislar la compilación de shaders en un proceso auxiliar para reducir el impacto de drivers problemáticos.
+- Watchdog para detectar bloqueos del trabajo GPU.
+- Trazas de GPU y buffers circulares de eventos para diagnóstico.
+- Ordenar/indizar bloques de memoria para acelerar búsquedas.
+- Tabla de consulta de 64K entradas para decodificación de shaders.
+- Validación de viewport y sanitización de parámetros.
+- Mejoras en flush asíncrono de render targets y soporte de mipmaps por compute.
+- Ajustes de stack y límites de workers para evitar sobrecarga o fallos en equipos con recursos limitados.
+
+No se deben copiar implementaciones ni asumir que estas técnicas se transfieren directamente. Por ejemplo, una tabla de decodificación de shaders de una GPU emulada no equivale a acelerar la traducción AArch64 del juego. Cada propuesta necesita una hipótesis, un benchmark y pruebas de equivalencia en la arquitectura de Racing 8 DX Recomp.
+
+### Criterio actualizado
+
+La decisión no cambia: no adoptar SwitchRECOMP como backend completo ni importar su runtime/renderizador. Mantenerlo como referencia técnica, comparar ideas individualmente y exigir compatibilidad con la traducción estática estricta, runtime propio y renderer NVN-to-Vulkan.
+
+## Registro de validación CI — 2026-12-05
+
+Workflow: [Linux low-spec engine, run 47488317038](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47488317038).
+
+Resultado observado: falló en el paso “Apply pinned patches”. La clonación del commit fijado y la aplicación de los parches 0001 a 0019 terminaron correctamente. El script se detuvo al comprobar que no existen estos dos archivos en el árbol preparado:
+
+- src/frontend_common/kart_static_recomp.cpp
+- src/frontend_common/kart_static_recomp.h
+
+Los pasos de configuración CMake, compilación, guard de módulos y staging de artefactos fueron omitidos. Por lo tanto, este run no valida compilación ni cobertura estática del motor. La parada es intencional: el fetch script exige la implementación authored real y prohíbe reemplazarla por stubs.
+
+Próxima acción técnica: localizar el origen histórico y la interfaz esperada de esos dos archivos (historial del repositorio, patches y referencias de build), determinar si existe una implementación recuperable y auditable, y documentar su procedencia antes de restaurar o reescribirla. No cambiar el pin, no desactivar el guard y no generar una implementación ficticia para desbloquear CI.
