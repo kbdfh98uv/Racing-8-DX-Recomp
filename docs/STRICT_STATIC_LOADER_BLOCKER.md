@@ -55,3 +55,17 @@ It also does not establish that the current full engine is independent of Suyu. 
 ## Next engineering decision
 
 The immediate next task is **source recovery or a first-party loader specification**, not performance tuning. Optimizing the renderer or compiler before the strict-static loader can be built and validated would produce measurements for an execution path that is not yet reproducible.
+
+
+## Recovery search update — 2026-12-05
+
+The current branch tree was checked for the missing filenames and matching frontend path; neither source file is present. Additional branch snapshots were checked:
+
+- `main`: neither required filename nor a `kart_static_recomp` / `frontend_common` match in its recursive tree.
+- `windows-port`: no matching path in its recursive tree.
+- `android-port`: no matching path in its recursive tree.
+- GitHub commit search for the exact term `kart_static_recomp` returned no matching commits.
+
+The repository advertises a `backup/low-spec-before-v025b` branch, but its listed head could not be resolved by the commit/tree API during this check; that branch is **not** counted as inspected. This search therefore narrows the likely recovery options but does not prove the files never existed in an unpushed workspace, inaccessible history, or an external artifact.
+
+The CI job log independently confirms all patches 0001–0019 applied before the explicit missing-source check failed. The subsequent CMake configure, engine/exporter compile, strict module guard and artifact steps were skipped. This is the reproducible blocker, not a compiler diagnostic.
