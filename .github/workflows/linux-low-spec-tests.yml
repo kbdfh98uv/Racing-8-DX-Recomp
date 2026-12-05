@@ -42,6 +42,8 @@ jobs:
         run: python3 tests/test_low_spec_renderer_patch.py
       - name: Synthetic code generation regression
         run: bash tests/test_n100_codegen.sh
+      - name: Static AOT registry generator regression
+        run: python3 tests/test_static_registry.py -v
       - name: Copy pool ASan and UBSan
         env:
           KARTRECOMP_POOL_SANITIZER: address,undefined
