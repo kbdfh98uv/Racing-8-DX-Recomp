@@ -1,0 +1,282 @@
+diff --git a/src/core/arm/recomp/arm_recomp.h b/src/core/arm/recomp/arm_recomp.h
+--- a/src/core/arm/recomp/arm_recomp.h
++++ b/src/core/arm/recomp/arm_recomp.h
+@@ -12,6 +12,7 @@
+ 
+ #include "core/arm/arm_interface.h"
+ #include "core/arm/recomp/recomp_guard_gen.h"
++#include "kart_runtime/guest_module_layout.h"
+ 
+ namespace Kernel {
+ class KProcess;
+@@ -125,6 +126,14 @@
+ /// subsdks, then sdk - so the index is what actually lines up.
+ using RecompBaseFn = void (*)(size_t index, const char* module, u64 base);
+ void SetRecompBaseSetter(RecompBaseFn setter);
++// Strict desktop bundles validate the complete authoritative NSO layout before
++// any native base setter can run. Legacy/static-linked sessions opt out.
++using RecompLayoutFn = bool (*)(std::span<const KartRuntime::GuestModuleLayout>, u64, u64, u64);
++void SetRecompLayoutValidator(RecompLayoutFn validator);
++bool HasRecompLayoutValidator();
++bool ValidateRecompMappings(Kernel::KProcess& process,
++                            std::span<const KartRuntime::GuestModuleLayout> mapped,
++                            u64 begin, u64 end, u64 page_size);
+ 
+ // Installed only for a stopped, explicitly prepared static-image session.
+ using RecompModules = std::map<u64, std::string>;
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -431,6 +431,11 @@
+ std::atomic<RecompBaseFn> g_recomp_base_setter{nullptr};
+ std::mutex g_process_init_lock;
+ std::atomic<RecompPrepareFn> g_recomp_prepare{nullptr};
++std::atomic<RecompLayoutFn> g_recomp_layout_validator{nullptr};
++// Protected by g_process_init_lock, including ModuleBaseFor's caller.
++RecompModules g_validated_modules;
++u64 g_validated_process{};
++bool g_validated_bases_assigned{};
+ 
+ /// Execution coverage for the AOT path (mk8-recomp #13).
+ ///
+@@ -748,6 +753,10 @@
+     // The previous bundle's images may be unloaded; drop them untouched.
+     RecompGuardGen::Forget();
+     g_fpx_ready.store(false, std::memory_order_release);
++    g_validated_modules.clear();
++    g_validated_process = 0;
++    g_validated_bases_assigned = false;
++    g_recomp_layout_validator.store(nullptr, std::memory_order_release);
+     g_recomp_lookup.store(lookup, std::memory_order_release);
+ }
+ 
+@@ -1022,6 +1031,38 @@
+     g_recomp_base_setter.store(setter, std::memory_order_release);
+ }
+ 
++void SetRecompLayoutValidator(RecompLayoutFn validator) {
++    std::scoped_lock lock{g_process_init_lock};
++    g_validated_modules.clear();
++    g_validated_process = 0;
++    g_validated_bases_assigned = false;
++    g_recomp_layout_validator.store(validator, std::memory_order_release);
++}
++
++bool HasRecompLayoutValidator() {
++    return g_recomp_layout_validator.load(std::memory_order_acquire) != nullptr;
++}
++
++bool ValidateRecompMappings(Kernel::KProcess& process,
++                            std::span<const KartRuntime::GuestModuleLayout> mapped,
++                            u64 begin, u64 end, u64 page_size) {
++    std::scoped_lock lock{g_process_init_lock};
++    const auto validate = g_recomp_layout_validator.load(std::memory_order_acquire);
++    if (!validate) return true;
++    g_validated_modules.clear();
++    g_validated_process = 0;
++    g_validated_bases_assigned = false;
++    if (!process.IsApplication() || !process.Is64Bit() || mapped.empty() ||
++        mapped.front().name != "rtld" || mapped.front().base != GetInteger(process.GetEntryPoint()) ||
++        !validate(mapped, begin, end, page_size)) {
++        LOG_CRITICAL(Core_ARM, "Native module mapping rejected before guest execution");
++        return false;
++    }
++    for (const auto& m : mapped) g_validated_modules.emplace(m.base, m.name);
++    g_validated_process = process.GetProcessId();
++    return true;
++}
++
+ RecompLiveStats GetRecompLiveStats() {
+     return RecompLiveStats{
+         TotalStaticBlocks(),
+@@ -1388,18 +1429,31 @@
+     u64 ModuleBaseFor(Kernel::KThread* thread, u64 pc) {
+         if (!modules_read) {
+             modules_read = true;
+-            if (auto* process = thread ? thread->GetOwnerProcess() : owner_process) {
+-                modules = FindModules(process);
++            auto* process = thread ? thread->GetOwnerProcess() : owner_process;
++            if (HasRecompLayoutValidator() &&
++                (!process || g_validated_modules.empty() || g_validated_process != process->GetProcessId())) {
++                LOG_CRITICAL(Core_ARM, "Refusing native base assignment without validated NSO mappings");
++                std::abort();
++            }
++            if (process) {
++                modules = HasRecompLayoutValidator() ? g_validated_modules : FindModules(process);
+                 g_counters.RecordModules(modules);
+                 // Now that the loader has placed everything, tell each image
+                 // where its own module went.
+-                if (const auto setter = g_recomp_base_setter.load(std::memory_order_acquire)) {
+-                    // modules is keyed by base, so iteration is load order.
+-                    size_t index = 0;
+-                    for (const auto& [module_base, name] : modules) {
+-                        setter(index++, name.c_str(), module_base);
++                const bool strict_layout = HasRecompLayoutValidator();
++                if (!strict_layout || !g_validated_bases_assigned) {
++                    if (const auto setter = g_recomp_base_setter.load(std::memory_order_acquire)) {
++                        // modules is keyed by base, so iteration is load order.
++                        size_t index = 0;
++                        for (const auto& [module_base, name] : modules) {
++                            setter(index++, name.c_str(), module_base);
++                        }
++                        VerifyWholeImages(system);
++                        if (strict_layout) g_validated_bases_assigned = true;
++                    } else if (strict_layout) {
++                        LOG_CRITICAL(Core_ARM, "No native base setter for validated NSOs");
++                        std::abort();
+                     }
+-                    VerifyWholeImages(system); // GW1: the bases are known now, and no block has run yet
+                 }
+             }
+         }
+diff --git a/src/core/loader/nso.h b/src/core/loader/nso.h
+--- a/src/core/loader/nso.h
++++ b/src/core/loader/nso.h
+@@ -10,6 +10,7 @@
+ #include "common/swap.h"
+ #include "core/file_sys/patch_manager.h"
+ #include "core/loader/loader.h"
++#include "kart_runtime/guest_module_layout.h"
+ 
+ namespace Core {
+ class System;
+@@ -94,7 +95,8 @@
+                                            bool should_pass_arguments, bool load_into_process,
+                                            std::optional<FileSys::PatchManager> pm = {},
+                                            std::vector<Core::NCE::Patcher>* patches = nullptr,
+-                                           s32 patch_index = -1);
++                                           s32 patch_index = -1,
++                                           KartRuntime::GuestModuleLayout* mapped = nullptr);
+ 
+     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
+ 
+diff --git a/src/core/loader/nso.cpp b/src/core/loader/nso.cpp
+--- a/src/core/loader/nso.cpp
++++ b/src/core/loader/nso.cpp
+@@ -76,7 +76,7 @@
+     return FileType::NSO;
+ }
+ 
+-std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::System& system, const FileSys::VfsFile& nso_file, VAddr load_base, bool should_pass_arguments, bool load_into_process, std::optional<FileSys::PatchManager> pm, std::vector<Core::NCE::Patcher>* patches, s32 patch_index) {
++std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::System& system, const FileSys::VfsFile& nso_file, VAddr load_base, bool should_pass_arguments, bool load_into_process, std::optional<FileSys::PatchManager> pm, std::vector<Core::NCE::Patcher>* patches, s32 patch_index, KartRuntime::GuestModuleLayout* mapped) {
+     if (nso_file.GetSize() < sizeof(NSOHeader))
+         return std::nullopt;
+     NSOHeader nso_header{};
+@@ -281,6 +281,17 @@
+         system, std::span<const u8>(codeset.memory.data() + module_start, codeset.memory.size() - module_start),
+         load_base + module_start, name);
+ 
++    // Only the strict desktop loader requests this metadata. NCE pre-text
++    // mappings use a different base convention and are not accepted here.
++    if (mapped) {
++        const u64 text_offset = nso_header.segments[0].location;
++        const u64 text_size = nso_header.segments[0].size;
++        if (module_start != 0 || image_size == 0 || image_size > UINT64_MAX - load_base ||
++            text_offset >= image_size || text_size > image_size - text_offset) {
++            return std::nullopt;
++        }
++        *mapped = {{}, load_base, image_size, text_offset, text_size, text_offset};
++    }
+     // Load codeset for current process
+     process.LoadModule(system.Kernel(), std::move(codeset), load_base);
+     // Where this module's code starts, keyed by its build ID, so a recompiled
+diff --git a/src/core/loader/deconstructed_rom_directory.cpp b/src/core/loader/deconstructed_rom_directory.cpp
+--- a/src/core/loader/deconstructed_rom_directory.cpp
++++ b/src/core/loader/deconstructed_rom_directory.cpp
+@@ -9,6 +9,7 @@
+ #include "common/random.h"
+ #include "common/settings.h"
+ #include "core/core.h"
++#include "core/arm/recomp/arm_recomp.h"
+ #include "core/file_sys/content_archive.h"
+ #include "core/file_sys/control_metadata.h"
+ #include "core/file_sys/patch_manager.h"
+@@ -246,6 +247,11 @@
+     modules.clear();
+     const VAddr base_address{GetInteger(process.GetEntryPoint())};
+     VAddr next_load_addr{base_address};
++    const bool validate_native = Core::HasRecompLayoutValidator();
++    std::vector<KartRuntime::GuestModuleLayout> mapped;
++    if (validate_native && (code_size == 0 || code_size > UINT64_MAX - base_address)) {
++        return {ResultStatus::ErrorLoadingNSO, {}};
++    }
+     const FileSys::PatchManager pm{metadata.GetTitleID(), system.GetFileSystemController(),
+                                    system.GetContentProvider()};
+     for (size_t i = 0; i < static_modules.size(); i++) {
+@@ -256,17 +262,26 @@
+         }
+ 
+         const VAddr load_addr{next_load_addr};
++        KartRuntime::GuestModuleLayout layout{};
+         const bool should_pass_arguments = std::strcmp(module, "rtld") == 0;
+         const auto tentative_next_load_addr = AppLoader_NSO::LoadModule(
+             process, system, *module_file, load_addr, should_pass_arguments, true, pm,
+-            patch_ctx.GetPatchers(), patch_ctx.GetIndex(i));
++            patch_ctx.GetPatchers(), patch_ctx.GetIndex(i), validate_native ? &layout : nullptr);
+         if (!tentative_next_load_addr) {
+             return {ResultStatus::ErrorLoadingNSO, {}};
+         }
+ 
+         next_load_addr = *tentative_next_load_addr;
+         modules.insert_or_assign(load_addr, module);
++        if (validate_native) {
++            layout.name = module;
++            mapped.push_back(layout);
++        }
+         LOG_DEBUG(Loader, "loaded module {} @ {:#X}", module, load_addr);
++    }
++    if (validate_native && !Core::ValidateRecompMappings(process, mapped, base_address,
++                                                         base_address + code_size, 0x1000)) {
++        return {ResultStatus::ErrorLoadingNSO, {}};
+     }
+ 
+     // AppLoader_NCA/NSP/NRO all register a RomFSFactory for their process here;
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -112,6 +112,7 @@
+     const u64* verify_base{};
+     float* (*tune)(){};
+     std::string filename{};
++    u64 (*entry)(){};
+ };
+ 
+ #ifdef _WIN32
+@@ -157,7 +158,8 @@
+         auto image_abi = h.Symbol<unsigned (*)()>("recomp_image_abi");
+         const unsigned abi = image_abi ? image_abi() : 0;
+         if (!accept_abi(abi)) return false;
+-        if (!lookup || !set_base || !run_slice || !h.Symbol<u64 (*)()>("recomp_image_entry")) {
++        candidate.entry = h.Symbol<u64 (*)()>("recomp_image_entry");
++        if (!lookup || !set_base || !run_slice || !candidate.entry) {
+             LOG_CRITICAL(Frontend, "{} lacks required lookup, base, entry or slice export; re-export", file.string());
+             return false;
+         }
+@@ -450,6 +452,27 @@
+         Core::SetRecompFpxReady(recomp_fpx != 0);
+         LOG_INFO(Frontend, "Recompiled FPX1 native FP: {} (handshake {:#x})",
+                  recomp_fpx ? "negotiated" : "not used", recomp_fpx);
++#ifdef KARTRECOMP_ENGINE
++        Core::SetRecompLayoutValidator([](std::span<const KartRuntime::GuestModuleLayout> mapped,
++                                          u64 begin, u64 end, u64 page_size) {
++            if (mapped.size() != s_recomp_modules.size()) return false;
++            std::vector<std::string_view> expected;
++            std::vector<KartRuntime::GuestModuleLayout> layouts(mapped.begin(), mapped.end());
++            for (size_t i = 0; i < layouts.size(); ++i) {
++                const auto& native = s_recomp_modules[i];
++                if (!native.entry || !native.set_base) return false;
++                expected.emplace_back(native.name);
++                layouts[i].entry_offset = native.entry();
++            }
++            const auto result = KartRuntime::ValidateGuestModuleLayouts(expected, layouts, begin, end, page_size);
++            if (!result) {
++                LOG_CRITICAL(Frontend, "Native guest mapping mismatch: error {}, module {}",
++                             static_cast<unsigned>(result.error), result.module);
++                return false;
++            }
++            return true;
++        });
++#endif
+         // Route base to the module at the same index in load order.
+         // rtld=index0, main=index1, subsdk0=index2, ..., sdk=last.
+         Core::SetRecompBaseSetter([](size_t index, const char*, u64 base) {
