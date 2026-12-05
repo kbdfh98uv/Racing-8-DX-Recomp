@@ -1,0 +1,46 @@
+# Racing 8 DX Recomp — Independent Runtime Roadmap
+
+## Non-negotiable direction
+
+The goal is a native static recompilation project for modest x86-64 PCs. The finished runtime must be independently designed and implemented.
+
+Do not copy, vendor, link against, or require Suyu, Yuzu, Ryujinx, or another console emulator's runtime, kernel, GPU emulation, services, memory manager, or frontend. Do not disguise an emulator fork behind a new executable name. Existing emulator-derived engine code is temporary legacy infrastructure, not the foundation of the final project.
+
+## Current-state disclosure
+
+The current engine build pipeline still fetches and patches a Suyu-derived fork (`packaging/build-engine.sh`, `packaging/windows/fetch-fork.sh`, and `patches/suyu/`). The current executable is therefore **not an independent runtime**.
+
+Application-side tooling, launcher, profiling scripts, static module generation workflow, and tests can be audited and retained where provenance and licenses permit. Emulator-derived engine code must not silently become part of the independent implementation.
+
+## Target architecture
+
+1. **Static recompilation toolchain:** documented guest AArch64/ABI model; build-time translation to host x86-64; branch/relocation/import resolution; deterministic native objects; machine-readable coverage report; no runtime JIT or silent fallback.
+2. **Independent runtime core:** guest address-space model; guest thread/context and scheduler; synchronization, atomics, TLS and exceptions; explicit module loader and relocations; narrow host interface.
+3. **Platform services:** implement only service contracts actually required by the title, driven by a traceable inventory and isolated behind narrow interfaces.
+4. **Native graphics:** title-focused NVN-to-Vulkan translation, not a Maxwell GPU emulator; explicit resources, command submission, synchronization and shader translation; correctness tests before optimization.
+5. **Low-end performance:** Intel N100/Gracemont baseline; SSE2 baseline with optional runtime-dispatched AVX2; avoid oversubscription and excess memory; reproducible frame pacing, 1% lows, CPU/GPU time, RAM and swap measurements.
+
+## Engineering gates
+
+- **A — Provenance:** inventory every engine dependency and license; no emulator runtime code in the independent target.
+- **B — Translator:** instruction and relocation tests, deterministic output, complete static coverage for a synthetic module.
+- **C — Runtime:** execute a generated host-code module with guest memory, threads and imports without an emulator runtime.
+- **D — Services:** implement and test the minimum contracts needed to reach the title.
+- **E — Graphics:** render a controlled scene through the native backend and validate output.
+- **F — Game bring-up:** boot locally supplied game data with strict static dispatch and actionable diagnostics.
+- **G — Performance:** publish repeatable N100 benchmarks against a known-correct baseline.
+
+Missing static coverage or unsupported behavior must fail loudly. Never skip a gate by enabling an emulator fallback.
+
+## Immediate work order
+
+1. Audit provenance and map the Suyu-derived engine boundary.
+2. Preserve independent app/tooling improvements, but label the current engine as legacy.
+3. Specify guest ISA subset, module format, ABI, memory model and runtime interfaces.
+4. Build a standalone translator prototype using synthetic test inputs.
+5. Build a standalone runtime prototype that executes generated host code.
+6. Replace the legacy engine integration only after the independent prototype passes its tests.
+
+## Definition of done
+
+A clean checkout builds translator and runtime without fetching any emulator repository. It executes statically translated modules using its own runtime and native graphics backend, with no JIT or emulator fallback. Every dependency has audited origin and license.
