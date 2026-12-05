@@ -40,7 +40,7 @@ The current `BuildRunner::TargetArch()` change uses the complete `x86-64-v3` / `
 
 `tests/test_n100_codegen.sh` compiles a small deterministic integer/floating-point fixture with Clang and GCC at `-O0`, `-O2` and `-O3`. It now always tests the x86-64/SSE2 baseline and adds x86-64-v2 and x86-64-v3 independently only when the host can execute each level. It checks a deterministic checksum and records binary size.
 
-This test proves only that these synthetic variants compile and produce the same result on the test host. It does **not** measure the game, validate the AArch64 translator, prove whole-image coverage or predict frame rate. The 2026-12-05 local smoke run of the mirrored updated test logic passed 48 variants on a non-N100 x86-64 host; this is not an N100 result and should not be entered in the performance table below.
+This test proves only that these synthetic variants compile and produce the same result on the test host. It does **not** measure the game, validate the AArch64 translator, prove whole-image coverage or predict frame rate. The 2026-12-05 local run of the checked-in test logic passed 72 variants (Clang and GCC; x86-64, x86-64-v2 and x86-64-v3) on a non-N100 x86-64 host. This is a synthetic correctness check only, not an N100 result, not an engine build and not a game-performance measurement; it must not be entered in the performance table below.
 
 ### B. Translator/runtime correctness
 
