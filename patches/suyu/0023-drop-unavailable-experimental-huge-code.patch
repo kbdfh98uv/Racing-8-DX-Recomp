@@ -1,0 +1,23 @@
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -8,7 +8,6 @@
+ #include "frontend_common/kart_static_recomp.h"
+ #include "frontend_common/kart_native_library.h"
+ #include "frontend_common/kart_module_manifest.h"
+-#include "frontend_common/huge_code.h"
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -222,11 +221,6 @@
+             fpx_modules = has_fpx ? 1 : 0;
+             fpx = fpx_answer;
+         }
+-#ifdef __linux__
+-        if (const char* v = std::getenv("KARTRECOMP_HUGE_CODE"); v && std::atoi(v) >= (name == "image" ? 1 : 3)) {
+-            KartHugeCode::Remap(file.string(), std::atoi(v));
+-        }
+-#endif
+         auto guard = h.Symbol<unsigned (*)(unsigned)>("recomp_image_guard_v2");
+         candidate.lookup = lookup;
+         candidate.set_base = set_base;
