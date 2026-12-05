@@ -39,7 +39,7 @@ chmod +x "$tmp/bin/vulkaninfo"
 export PATH="$tmp/bin:$PATH" EXPECT_APP="$app" EXPECT_KIT="$kit" EXPECT_PROFILE="$profile" FAKE_CLANG_ARGS="$tmp/clang-args"
 run=(bash "$kit/tools/ultimate-n100.sh")
 "${run[@]}" --help | grep 'NOT a rebuilt engine'
-[[ "$("${run[@]}" check "$app" "$profile")" == 'mode=check batch=unset' ]]
+[[ "$("${run[@]}" check "$app" "$profile")" == 'mode=check arch=auto tune=default batch=unset' ]]
 [[ "$("${run[@]}" verify "$app" "$profile")" == 'mode=verify arch=auto tune=default batch=unset' ]]
 setup_sse2="$("${run[@]}" setup-sse2 "$app" "$profile" --base "$tmp/base.nsp")"
 [[ "$setup_sse2" == 'mode=setup arch=x86-64 tune=gracemont batch=unset' ]]
