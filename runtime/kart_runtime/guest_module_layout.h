@@ -15,6 +15,8 @@ struct GuestModuleLayout {
     std::uint64_t text_offset;
     std::uint64_t text_size;
     std::uint64_t entry_offset;
+    std::uint64_t data_offset{}, data_size{};
+    std::uint64_t dynsym_offset{}, dynsym_size{}, dynstr_offset{}, dynstr_size{};
 };
 enum class GuestLayoutError {
     None, InvalidAddressSpace, ModuleCount, Identity, DuplicateIdentity,

@@ -1,0 +1,494 @@
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -22,6 +22,7 @@
+ #include "common/fs/path_util.h"
+ #include "core/arm/recomp/arm_recomp.h"
+ #include "kart_runtime/direct_memory.h"
++#include "kart_runtime/strict_relocation.h"
+ #if defined(__linux__)
+ #include <dlfcn.h>
+ #endif
+@@ -436,6 +437,8 @@
+ RecompModules g_validated_modules;
+ u64 g_validated_process{};
+ bool g_validated_bases_assigned{};
++bool g_strict_relocations_committed{};
++std::map<u64, KartRuntime::GuestModuleLayout> g_validated_layouts;
+ 
+ /// Execution coverage for the AOT path (mk8-recomp #13).
+ ///
+@@ -756,6 +759,8 @@
+     g_validated_modules.clear();
+     g_validated_process = 0;
+     g_validated_bases_assigned = false;
++    g_strict_relocations_committed = false;
++    g_validated_layouts.clear();
+     g_recomp_layout_validator.store(nullptr, std::memory_order_release);
+     g_recomp_lookup.store(lookup, std::memory_order_release);
+ }
+@@ -1036,6 +1041,8 @@
+     g_validated_modules.clear();
+     g_validated_process = 0;
+     g_validated_bases_assigned = false;
++    g_strict_relocations_committed = false;
++    g_validated_layouts.clear();
+     g_recomp_layout_validator.store(validator, std::memory_order_release);
+ }
+ 
+@@ -1052,13 +1059,18 @@
+     g_validated_modules.clear();
+     g_validated_process = 0;
+     g_validated_bases_assigned = false;
++    g_strict_relocations_committed = false;
++    g_validated_layouts.clear();
+     if (!process.IsApplication() || !process.Is64Bit() || mapped.empty() ||
+         mapped.front().name != "rtld" || mapped.front().base != GetInteger(process.GetEntryPoint()) ||
+         !validate(mapped, begin, end, page_size)) {
+         LOG_CRITICAL(Core_ARM, "Native module mapping rejected before guest execution");
+         return false;
+     }
+-    for (const auto& m : mapped) g_validated_modules.emplace(m.base, m.name);
++    for (const auto& m : mapped) {
++        g_validated_modules.emplace(m.base, m.name);
++        g_validated_layouts.emplace(m.base, m);
++    }
+     g_validated_process = process.GetProcessId();
+     return true;
+ }
+@@ -1485,6 +1497,7 @@
+         u64 rela_va = 0, rela_sz = 0, rela_ent = 24, rela_sz_va = 0;
+         u64 jmprel_va = 0, jmprel_sz = 0, jmprel_ent = 24, jmprel_sz_va = 0;
+         u64 symtab_va = 0, strtab_va = 0;
++        const KartRuntime::GuestModuleLayout* layout{};
+         // Address of a harmless "return 0" stub inside this module's own text,
+         // used as the target for every import that could not be resolved.
+         u64 trap_va = 0;
+@@ -1530,7 +1543,17 @@
+         // (typically mod+0x2000 for rtld), but the actual location is pointed
+         // to by a 4-byte offset at mod+4 (per NSO ABI). Scan the first few KB.
+         u64 mod0_va = 0;
+-        for (u64 off = 0; off < 0x4000; off += 4) {
++        if (HasRecompLayoutValidator()) {
++            out.layout = &g_validated_layouts.at(mod_base);
++            if (out.layout->text_size < 8 || !mem.IsValidVirtualAddressRange(mod_base + out.layout->text_offset, 8)) return false;
++            const u64 off = mem.Read32(mod_base + out.layout->text_offset + 4);
++            if ((off & 3) || off > out.layout->size - out.layout->text_offset) return false;
++            const u64 mod0_offset = out.layout->text_offset + off;
++            if (!KartRuntime::RangeContains(0, out.layout->size, mod0_offset, 28)) return false;
++            mod0_va = mod_base + mod0_offset;
++            if (!mem.IsValidVirtualAddressRange(mod0_va, 28) || mem.Read32(mod0_va) != 0x30444F4Du) return false;
++        }
++        for (u64 off = 0; !out.layout && off < 0x4000; off += 4) {
+             if (mem.Read32(mod_base + off) == 0x30444F4Du) {
+                 mod0_va = mod_base + off;
+                 break;
+@@ -1541,6 +1564,8 @@
+         // MOD0 layout: magic(4), dyn_offset(4), bss_start(4), bss_end(4)
+         // dyn_offset is relative to the MOD0 header itself.
+         const u32 dyn_rel_off = mem.Read32(mod0_va + 4);
++        if (out.layout && (dyn_rel_off < 28 || (mod0_va + dyn_rel_off) % 8 ||
++            !KartRuntime::RangeContains(mod_base, out.layout->size, mod0_va, static_cast<u64>(dyn_rel_off) + 16))) return false;
+         const u64 dyn_va = mod0_va + dyn_rel_off;
+ 
+         constexpr u32 DT_NULL = 0, DT_PLTRELSZ = 2, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7,
+@@ -1548,10 +1573,29 @@
+                        DT_REL_TAG = 17;
+         out.mod_base = mod_base;
+         u64 pltrel_kind = DT_RELA; // default per AArch64 ABI (RELA, not REL)
++        u64 strsz = 0, syment = 24;
++        u64 seen = 0;
++        bool unsupported_relocations = false;
+         for (u64 p = dyn_va; ; p += 16) {
++            if (out.layout && (!KartRuntime::RangeContains(mod_base, out.layout->size, p, 16) ||
++                               !mem.IsValidVirtualAddressRange(p, 16))) return false;
+             const u64 tag = mem.Read64(p);
+             const u64 val = mem.Read64(p + 8);
+             if (tag == DT_NULL) break;
++            if (out.layout) {
++                if (tag == DT_RELA || tag == DT_JMPREL || tag == DT_SYMTAB || tag == DT_STRTAB) {
++                    if (val >= out.layout->size) return false;
++                }
++                if (tag == DT_RELA || tag == DT_RELASZ || tag == DT_RELAENT || tag == DT_JMPREL ||
++                    tag == DT_PLTRELSZ || tag == DT_PLTREL || tag == DT_SYMTAB || tag == DT_STRTAB || tag == 10 || tag == 11) {
++                    const u64 bit = u64{1} << tag;
++                    if (seen & bit) return false;
++                    seen |= bit;
++                }
++                if (tag == 10) strsz = val; // DT_STRSZ
++                if (tag == 11) syment = val; // DT_SYMENT
++                if ((tag == 17 || tag == 18 || tag == 35 || tag == 36) && val) unsupported_relocations = true;
++            }
+             if (tag == DT_RELA)     out.rela_va    = mod_base + val;
+             if (tag == DT_RELASZ)   { out.rela_sz = val; out.rela_sz_va = p + 8; }
+             if (tag == DT_RELAENT)  out.rela_ent   = val;
+@@ -1560,7 +1604,10 @@
+             if (tag == DT_PLTREL)   pltrel_kind    = val;
+             if (tag == DT_SYMTAB)   out.symtab_va  = mod_base + val;
+             if (tag == DT_STRTAB)   out.strtab_va  = mod_base + val;
+-            if (p - dyn_va > 0x1000) break; // safety
++            if (p - dyn_va > 0x1000) {
++                if (out.layout) return false;
++                break;
++            }
+         }
+         // DT_PLTREL says whether JMPREL uses 16-byte REL entries (no addend)
+         // instead of 24-byte RELA - vanishingly rare on AArch64, but assuming
+@@ -1568,6 +1615,16 @@
+         // module did use it. Checked after the loop since DT_PLTREL can
+         // appear either before or after the entries it describes.
+         out.jmprel_ent = (pltrel_kind == DT_REL_TAG) ? 16 : 24;
++        if (out.layout) {
++            const auto& l = *out.layout;
++            if (l.dynsym_size % 24 || syment != 24 ||
++                (l.dynsym_size && (out.symtab_va != mod_base + l.dynsym_offset ||
++                                    out.strtab_va != mod_base + l.dynstr_offset || strsz != l.dynstr_size)) ||
++                (!l.dynsym_size && out.symtab_va)) return false;
++            if (l.name == "rtld" && (unsupported_relocations ||
++                (out.rela_sz && (!out.rela_va || out.rela_ent != 24)) ||
++                (out.jmprel_sz && (!out.jmprel_va || pltrel_kind != DT_RELA)))) return false;
++        }
+         return true;
+     }
+ 
+@@ -1579,12 +1636,20 @@
+         u64 value = 0;
+         bool defined = false;
+         bool weak = false;
++        bool absolute = false;
++        bool external = false;
++        bool ifunc = false;
+     };
+     SymInfo ReadSymbol(const DynInfo& d, u32 index) {
+         auto& mem = system.ApplicationMemory();
+         SymInfo s;
++        if (d.layout && (!d.symtab_va || index >= d.layout->dynsym_size / 24)) {
++            LOG_CRITICAL(Core_ARM, "Native relocation symbol index out of bounds: {}", index);
++            std::abort();
++        }
+         if (!d.symtab_va) return s;
+         const u64 sym_va = d.symtab_va + static_cast<u64>(index) * 24;
++        if (d.layout && !mem.IsValidVirtualAddressRange(sym_va, 24)) std::abort();
+         const u32 name_off = mem.Read32(sym_va);
+         // st_shndx is a 2-byte field at offset 6 (st_name(4) st_info(1)
+         // st_other(1) st_shndx(2) st_value(8) st_size(8)) - reading 4 bytes
+@@ -1597,14 +1662,28 @@
+         // st_info is the byte at +4; the binding is its high nibble.
+         // STB_WEAK == 2. An undefined weak symbol must resolve to 0, which is
+         // how the guest's own rtld leaves it - see the fallthrough below.
+-        s.weak = (static_cast<u8>(mem.Read8(sym_va + 4)) >> 4) == 2;
++        const u8 info = mem.Read8(sym_va + 4);
++        s.weak = (info >> 4) == 2;
++        if (d.layout) {
++            s.absolute = shndx == 0xfff1;
++            s.ifunc = (info & 15) == 10;
++            const u8 visibility = mem.Read8(sym_va + 5) & 3;
++            s.external = ((info >> 4) == 1 || s.weak) && (visibility == 0 || visibility == 3);
++            if ((s.defined && !s.absolute && (shndx >= 0xff00 || s.value > d.layout->size)) ||
++                name_off >= d.layout->dynstr_size) std::abort();
++        }
+         if (d.strtab_va) {
+             std::string name;
+-            for (u64 i = 0; i < 512; ++i) {
+-                const u8 c = static_cast<u8>(mem.Read8(d.strtab_va + name_off + i));
+-                if (!c) break;
++            const u64 limit = d.layout ? d.layout->dynstr_size - name_off : 512;
++            bool terminated = false;
++            for (u64 i = 0; i < limit; ++i) {
++                const u64 address = d.strtab_va + name_off + i;
++                if (d.layout && !mem.IsValidVirtualAddress(address)) std::abort();
++                const u8 c = static_cast<u8>(mem.Read8(address));
++                if (!c) { terminated = true; break; }
+                 name.push_back(static_cast<char>(c));
+             }
++            if (d.layout && !terminated) std::abort();
+             s.name = std::move(name);
+         }
+         return s;
+@@ -1630,31 +1709,59 @@
+             const u64 span = d.strtab_va - d.symtab_va;
+             max_index = static_cast<u32>(std::min<u64>(span / 24, 65536));
+         }
++        if (d.layout) max_index = static_cast<u32>(d.layout->dynsym_size / 24);
+         for (u32 i = 1; i < max_index; ++i) { // index 0 is always the null symbol
+             const auto sym = ReadSymbol(d, i);
+-            if (sym.defined && !sym.name.empty()) {
+-                out.emplace(sym.name, d.mod_base + sym.value);
++            if (sym.defined && !sym.name.empty() && (!d.layout || sym.external)) {
++                // Preserve the first definition in load order, but never execute a host IFUNC resolver.
++                out.emplace(sym.name, d.layout && sym.ifunc ? kUnresolvedImportTrap :
++                                     (sym.absolute ? sym.value : d.mod_base + sym.value));
+             }
+         }
+     }
+ 
+     void ApplyRelocTable(const DynInfo& d, u64 table_va, u64 table_sz, u64 entry_sz,
+                           const std::unordered_map<std::string, u64>& exports, u32& applied,
+-                          u32& unresolved) {
++                          u32& unresolved, KartRuntime::RelocationTransaction* pending = nullptr) {
+         auto& mem = system.ApplicationMemory();
++        const auto strict_layout = pending ? &g_validated_layouts.at(d.mod_base) : nullptr;
++        if (strict_layout && (entry_sz != 24 || table_sz % 24 ||
++                              !KartRuntime::RangeContains(d.mod_base, strict_layout->size, table_va, table_sz))) {
++            LOG_CRITICAL(Core_ARM, "Invalid native RELA table at {:#x}", table_va);
++            std::abort();
++        }
++        const auto write = [&](u64 offset, u64 value) {
++            if (strict_layout) {
++                if (offset > strict_layout->size ||
++                    !pending->Stage(d.mod_base + strict_layout->data_offset, strict_layout->data_size,
++                                    d.mod_base + offset, value)) {
++                    LOG_CRITICAL(Core_ARM, "Invalid native relocation destination at {:#x}+{:#x}", d.mod_base, offset);
++                    std::abort();
++                }
++            } else {
++                mem.Write64(d.mod_base + offset, value);
++            }
++        };
+         constexpr u32 R_AARCH64_ABS64 = 0x101, R_AARCH64_RELATIVE = 0x403,
+                        R_AARCH64_GLOB_DAT = 0x401, R_AARCH64_JUMP_SLOT = 0x402,
+                        R_AARCH64_IRELATIVE = 0x408;
+         for (u64 p = table_va; p < table_va + table_sz; p += entry_sz) {
++            if (strict_layout && !mem.IsValidVirtualAddressRange(p, 24)) std::abort();
+             const u64 r_offset = mem.Read64(p);
+             const u64 r_info   = mem.Read64(p + 8);
+             const u64 r_addend = mem.Read64(p + 16);
+             const u32 r_type = static_cast<u32>(r_info & 0xFFFFFFFF);
+             const u32 r_sym  = static_cast<u32>(r_info >> 32);
++            if (strict_layout && (r_type == 0 || r_type == 0x100)) continue;
+             if (r_type == R_AARCH64_RELATIVE) {
+-                mem.Write64(d.mod_base + r_offset, d.mod_base + r_addend);
++                if (strict_layout && r_sym != 0) std::abort();
++                write(r_offset, d.mod_base + r_addend);
+                 ++applied;
+             } else if (r_type == R_AARCH64_IRELATIVE) {
++                if (strict_layout) {
++                    LOG_CRITICAL(Core_ARM, "Unsupported native IRELATIVE relocation");
++                    std::abort();
++                }
+                 // IRELATIVE (ifunc): r_addend is a RESOLVER function's address,
+                 // not the final target - the correct behaviour is to call it
+                 // (no args, AAPCS64) and store whatever it returns. Actually
+@@ -1671,10 +1778,16 @@
+                           "recomp: IRELATIVE relocation at module base={:#x} offset={:#x} not "
+                           "invoked (resolver call unsupported); trapped instead",
+                           d.mod_base, r_offset);
+-                mem.Write64(d.mod_base + r_offset, d.trap_va ? d.trap_va : kUnresolvedImportTrap);
++                write(r_offset, d.trap_va ? d.trap_va : kUnresolvedImportTrap);
+             } else if (r_type == R_AARCH64_GLOB_DAT || r_type == R_AARCH64_JUMP_SLOT ||
+                        r_type == R_AARCH64_ABS64) {
++                if (strict_layout && r_sym == 0) {
++                    write(r_offset, r_addend);
++                    ++applied;
++                    continue;
++                }
+                 const auto sym = ReadSymbol(d, r_sym);
++                if (strict_layout && sym.ifunc) std::abort();
+                 // ABS64 is S + A, unlike GLOB_DAT/JUMP_SLOT which are plain S.
+                 // It is by far the most common relocation in a C++ module's
+                 // .data.rel.ro - every vtable slot, every typeinfo pointer, every
+@@ -1684,7 +1797,7 @@
+                 // that small offset instead of base+offset, which is unmapped:
+                 // that is the whole "cannot execute instruction at unmapped
+                 // address 0xe7ff0" family of boot crashes.
+-                const u64 addend = (r_type == R_AARCH64_ABS64) ? r_addend : 0;
++                const u64 addend = (strict_layout || r_type == R_AARCH64_ABS64) ? r_addend : 0;
+                 // Linker-synthesized section-boundary symbols (__got_start,
+                 // __rela_dyn_end, __tbss_align_abs, __EX_start, etc.) describe
+                 // the CURRENT module's own layout - they're self-referential,
+@@ -1715,19 +1828,23 @@
+                     is_synthetic = false;
+                 }
+                 if (is_synthetic && synthetic) {
+-                    mem.Write64(d.mod_base + r_offset, synthetic + addend);
++                    write(r_offset, synthetic + addend);
+                     ++applied;
+-                } else if (sym.defined || sym.value != 0) {
+-                    mem.Write64(d.mod_base + r_offset, d.mod_base + sym.value + addend);
++                } else if (sym.defined || (!strict_layout && sym.value != 0)) {
++                    write(r_offset, (sym.absolute ? sym.value : d.mod_base + sym.value) + addend);
+                     ++applied;
+                 } else if (auto it = exports.find(sym.name); it != exports.end()) {
+-                    mem.Write64(d.mod_base + r_offset, it->second + addend);
++                    if (strict_layout && it->second == kUnresolvedImportTrap) {
++                        LOG_CRITICAL(Core_ARM, "Unsupported native external IFUNC '{}'", sym.name);
++                        std::abort();
++                    }
++                    write(r_offset, it->second + addend);
+                     ++applied;
+                 } else if (r_type == R_AARCH64_ABS64 && r_sym == 0) {
+                     // STN_UNDEF ABS64: S is 0 by definition, so the result is
+                     // the addend alone - a plain absolute constant, not a
+                     // failed import. Never trap these.
+-                    mem.Write64(d.mod_base + r_offset, addend);
++                    write(r_offset, addend);
+                     ++applied;
+                 } else {
+                     ++unresolved;
+@@ -1744,9 +1861,13 @@
+                     // sites on its allocator path, so every allocation took the
+                     // hook branch and got nothing back.
+                     // Strong symbols keep the trap sentinel.
++                    if (strict_layout && !sym.weak) {
++                        LOG_CRITICAL(Core_ARM, "Unresolved native strong import '{}'", sym.name);
++                        std::abort();
++                    }
+                     const u64 stub =
+-                        sym.weak ? 0 : (d.trap_va ? d.trap_va : kUnresolvedImportTrap);
+-                    mem.Write64(d.mod_base + r_offset, stub);
++                        sym.weak ? (strict_layout ? addend : 0) : (d.trap_va ? d.trap_va : kUnresolvedImportTrap);
++                    write(r_offset, stub);
+                     // The trap counter cannot report this case - it is only
+                     // written when a thread actually reaches kUnresolvedImportTrap,
+                     // and FindReturnStub always succeeds, so the guest calls a
+@@ -1758,6 +1879,9 @@
+                         diagnostics.TrackSlot(d.mod_base + r_offset, stub, sym.name);
+                     }
+                 }
++            } else if (strict_layout) {
++                LOG_CRITICAL(Core_ARM, "Unsupported native relocation type {:#x}", r_type);
++                std::abort();
+             }
+         }
+     }
+@@ -1774,21 +1898,31 @@
+     // symbol resolution just needs every module's exports indexed first.
+     void ApplyAllRelocations(const std::map<u64, std::string>& all_modules) {
+         auto& mem = system.ApplicationMemory();
++        const bool strict_layout = HasRecompLayoutValidator();
++        if (strict_layout && g_strict_relocations_committed) return;
++        KartRuntime::RelocationTransaction pending;
+         std::vector<DynInfo> dyns;
+         std::unordered_map<std::string, u64> exports;
+         for (const auto& [module_base, name] : all_modules) {
+             DynInfo d;
+             if (ParseDynamic(module_base, d)) {
+-                d.trap_va = FindReturnStub(module_base);
++                if (!strict_layout) d.trap_va = FindReturnStub(module_base);
+                 d.name = name;
+                 IndexExports(d, exports);
+                 dyns.push_back(d);
+-            }
++            } else if (strict_layout) {
++                LOG_CRITICAL(Core_ARM, "Invalid native dynamic metadata for {}", name);
++                std::abort();
++            }
++        }
++        if (strict_layout && (dyns.empty() || dyns.front().name != "rtld")) {
++            LOG_CRITICAL(Core_ARM, "Missing native rtld dynamic metadata");
++            std::abort();
+         }
+         for (const auto& d : dyns) {
+             u32 applied = 0, unresolved = 0;
+             const bool is_rtld = d.name.find("rtld") != std::string::npos;
+-            if (kRelaPolicy == "rtld-only" && !is_rtld) {
++            if ((strict_layout || kRelaPolicy == "rtld-only") && !is_rtld) {
+                 // Left for rtld. Touching neither the entries nor the sizes is
+                 // the whole point: rtld has to see this module exactly as it
+                 // would under dynarmic, including whatever it records about
+@@ -1798,11 +1932,22 @@
+                 continue;
+             }
+             if (d.rela_va && d.rela_sz) {
+-                ApplyRelocTable(d, d.rela_va, d.rela_sz, d.rela_ent, exports, applied, unresolved);
++                ApplyRelocTable(d, d.rela_va, d.rela_sz, d.rela_ent, exports, applied, unresolved,
++                                strict_layout ? &pending : nullptr);
+             }
+             if (d.jmprel_va && d.jmprel_sz) {
+                 ApplyRelocTable(d, d.jmprel_va, d.jmprel_sz, d.jmprel_ent, exports, applied,
+-                                 unresolved);
++                                 unresolved, strict_layout ? &pending : nullptr);
++            }
++            if (strict_layout) {
++                const auto& layout = g_validated_layouts.at(d.mod_base);
++                for (const auto address : {d.rela_sz_va, d.jmprel_sz_va}) {
++                    if (address && !pending.Stage(d.mod_base + layout.data_offset, layout.data_size, address, 0)) {
++                        LOG_CRITICAL(Core_ARM, "Invalid native dynamic finalization address");
++                        std::abort();
++                    }
++                }
++                continue;
+             }
+             // Zero DT_RELASZ/DT_PLTRELSZ so rtld's own self-relocator sees
+             // nothing left to do and skips both tables - it runs its own
+@@ -1828,6 +1973,24 @@
+                      "recomp: pre-applied {} relocations ({} unresolved external symbols) for "
+                      "module base={:#x}",
+                      applied, unresolved, d.mod_base);
++        }
++        if (strict_layout) {
++            const auto read = [&](u64 address, u64& value) {
++                if (!mem.IsValidVirtualAddressRange(address, 8)) return false;
++                value = mem.Read64(address);
++                return true;
++            };
++            const auto write = [&](u64 address, u64 value) {
++                if (!mem.IsValidVirtualAddressRange(address, 8)) return false;
++                mem.Write64(address, value);
++                return mem.Read64(address) == value;
++            };
++            if (pending.Commit(read, write) != KartRuntime::RelocationCommit::Committed) {
++                LOG_CRITICAL(Core_ARM, "Native rtld relocation transaction failed");
++                std::abort();
++            }
++            g_strict_relocations_committed = true;
++            return;
+         }
+         // Only the first Impl through here observes the real sizes; see
+         // g_rela_restore.
+@@ -2180,7 +2343,8 @@
+         }
+     }
+ 
+-    if (kRelaPolicy == "restore-on-main" && !g_rela_restored.load(std::memory_order_acquire) &&
++    if (!HasRecompLayoutValidator() && kRelaPolicy == "restore-on-main" &&
++        !g_rela_restored.load(std::memory_order_acquire) &&
+         impl->PcInMainModule(impl->ctx.pc)) {
+         // Ordering this relies on: rtld is the process entrypoint, and the NSO
+         // boot sequence has it self-relocate and then relocate every other
+@@ -2201,6 +2365,10 @@
+     // a thread already in the JIT that calls an unresolved import would
+     // otherwise be handed the sentinel address to execute, which is unmapped.
+     if (impl->ctx.pc == kUnresolvedImportTrap) {
++        if (HasRecompLayoutValidator()) {
++            LOG_CRITICAL(Core_ARM, "Native guest called unresolved import sentinel");
++            std::abort();
++        }
+         impl->ctx.x[0] = 0;
+         impl->ctx.pc = impl->ctx.x[30];
+         impl->in_fallback = false;
+@@ -2277,6 +2445,10 @@
+         }
+ 
+         if (impl->ctx.pc == kUnresolvedImportTrap) {
++            if (HasRecompLayoutValidator()) {
++                LOG_CRITICAL(Core_ARM, "Native guest called unresolved import sentinel");
++                std::abort();
++            }
+             // Landed here via a BLR through a GOT/JUMP_SLOT slot patched by
+             // ApplyRelocTable because no definition was found anywhere - most
+             // such imports exist for code paths this particular boot never
+--- a/src/core/loader/nso.cpp
++++ b/src/core/loader/nso.cpp
+@@ -290,7 +290,21 @@
+             text_offset >= image_size || text_size > image_size - text_offset) {
+             return std::nullopt;
+         }
+-        *mapped = {{}, load_base, image_size, text_offset, text_size, text_offset};
++        const u64 data_offset = codeset.DataSegment().addr;
++        const u64 data_size = codeset.DataSegment().size;
++        if (data_offset > image_size || data_size > image_size - data_offset) return std::nullopt;
++        const u64 ro_offset = nso_header.segments[1].location;
++        const u64 ro_size = nso_header.segments[1].size;
++        const u64 sym_offset = nso_header.dynsyn_extent.data_offset;
++        const u64 sym_size = nso_header.dynsyn_extent.size;
++        const u64 str_offset = nso_header.dynstr_extent.data_offset;
++        const u64 str_size = nso_header.dynstr_extent.size;
++        if (ro_offset > image_size || ro_size > image_size - ro_offset ||
++            text_offset + text_size > ro_offset || ro_offset + ro_size > data_offset ||
++            sym_offset > ro_size || sym_size > ro_size - sym_offset ||
++            str_offset > ro_size || str_size > ro_size - str_offset) return std::nullopt;
++        *mapped = {{}, load_base, image_size, text_offset, text_size, text_offset, data_offset, data_size,
++                   ro_offset + sym_offset, sym_size, ro_offset + str_offset, str_size};
+     }
+     // Load codeset for current process
+     process.LoadModule(system.Kernel(), std::move(codeset), load_base);
