@@ -65,6 +65,31 @@ private slots:
         QVERIFY(candidate[1].args.contains("-fno-fast-math"));
         QVERIFY(candidate[1].args.contains("-ffp-contract=off"));
     }
+    void targetArchOverrideIsRestrictedAndAppliedToGeneratedCode() {
+        const QByteArray previous = qgetenv("KARTRECOMP_TARGET_ARCH");
+        const auto jobs = [] { return BuildRunner::PlanCompileJobs("src", "obj", {"cold.c", "hot.c"}, {"hot.c"}); };
+
+        qputenv("KARTRECOMP_TARGET_ARCH", "x86-64");
+        const auto baseline = jobs();
+        QCOMPARE(BuildRunner::TargetArch(), QString("x86-64"));
+        QVERIFY(BuildRunner::ValidTargetArch());
+        QVERIFY(baseline[1].args.contains("-march=x86-64"));
+
+        qputenv("KARTRECOMP_TARGET_ARCH", "x86-64-v3");
+        const auto optional = jobs();
+        QCOMPARE(BuildRunner::TargetArch(), QString("x86-64-v3"));
+        QVERIFY(BuildRunner::ValidTargetArch());
+        QVERIFY(optional[1].args.contains("-march=x86-64-v3"));
+
+        qputenv("KARTRECOMP_TARGET_ARCH", "native");
+        const auto invalid = BuildRunner::Build({}, nullptr);
+        QVERIFY(!BuildRunner::ValidTargetArch());
+        QVERIFY(!invalid.ok);
+        QVERIFY(invalid.message.contains("KARTRECOMP_TARGET_ARCH"));
+
+        if (previous.isNull()) qunsetenv("KARTRECOMP_TARGET_ARCH");
+        else qputenv("KARTRECOMP_TARGET_ARCH", previous);
+    }
     void targetTuneIsExplicitAndKeepsIsaAndFloatingPointFlags() {
         const QByteArray previous = qgetenv("KARTRECOMP_TARGET_TUNE");
         const auto jobs = [] { return BuildRunner::PlanCompileJobs("src", "obj", {"cold.c", "hot.c"}, {"hot.c"}); };
