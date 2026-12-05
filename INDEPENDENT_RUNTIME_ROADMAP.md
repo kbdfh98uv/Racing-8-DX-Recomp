@@ -53,6 +53,6 @@ A clean checkout builds translator and runtime without fetching any emulator rep
 
 The host-code build selection now uses complete x86-64 psABI ISA-level detection (`x86-64-v3`, then `x86-64-v2`, otherwise the SSE2 `x86-64` baseline). It no longer treats AVX2+BMI2+FMA alone as proof of v3, and an explicit target override may lower the detected level but cannot exceed it. Unknown compiler platforms fall back to baseline rather than assuming v3. `native` is not an accepted target.
 
-The synthetic codegen test now always exercises the x86-64/SSE2 baseline and conditionally adds v3 variants only when executable on the test host. The N100 kit adds an explicit `setup-sse2` profile, holding Gracemont tuning constant so the SSE2 and v3 builds can be compared as an ISA A/B test. See [N100_BENCHMARK_PLAN.md](docs/N100_BENCHMARK_PLAN.md) for the acceptance gates, reproducible run protocol and metrics.
+The synthetic codegen test now always exercises the x86-64/SSE2 baseline and conditionally adds x86-64-v2/v3 variants only when executable on the test host. The N100 kit adds an explicit `setup-sse2` profile, holding Gracemont tuning constant so the SSE2 and v3 builds can be compared as an ISA A/B test. See [N100_BENCHMARK_PLAN.md](docs/N100_BENCHMARK_PLAN.md) for the acceptance gates, reproducible run protocol and metrics.
 
 This is an ISA-safety/test improvement, not evidence that the engine pipeline builds or that MK8D runs on the N100. The static loader files remain the active clean-checkout blocker.
