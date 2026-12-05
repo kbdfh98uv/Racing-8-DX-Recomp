@@ -99,3 +99,29 @@ The Intel N100 has four Gracemont E-cores and limited memory. Loader optimizatio
 - Measure startup time, RSS/PSS, lookup cost and native frame time independently. A synthetic lookup microbenchmark is not a game-performance result.
 
 No N100 performance improvement is claimed by this audit.
+
+## 7. Additional host bridges emitted by patch 0002
+
+Patch 0002 extends the generated module ABI beyond the generic pinned Suyu loader. The first-party loader must account for these exports when their corresponding build features are enabled:
+
+| Export | Scope | Purpose |
+|---|---|---|
+| `recomp_image_extern_v1(BlockFn (*)(uint64_t), uint64_t lo, uint64_t hi)` | Every module | Installs the host's AOT cross-module resolver and the module's own absolute code range. Generated branches use the range to keep same-module calls on the local path and dispatch external targets to the host. |
+| `recomp_main_hooks_v1(int (*)(GuestContext*, uint64_t))` | Main module only | Installs the host hook callback and returns the main module's hook map (one byte per instruction word, allocated as `0x400000` bytes). |
+| `recomp_image_direct_v1(uint8_t* arena, uint64_t size)` | Modules advertising DM1 | Registers the guest address-space arena for direct-memory AOT access; the generated function rejects a null arena or a size below `1 << 39`. |
+| `recomp_image_verify_code_v1(const uint8_t* code)` | Modules advertising GW1 | Verifies the translated instruction words against the export-time code hash. Run after the module base and guest memory are valid, before guest execution. |
+| `recomp_image_tune_v1()` | Main module when tuning sites exist | Returns the module's tuning-factor array. |
+
+The generated `recomp_image_guard_gen_v1` handshake returns the module's `code_lo`, `code_end` and guard base along with its guard-word pointer. The loader must use validated module ranges when installing `recomp_image_extern_v1`; it must not guess a range from the entry point or set every module to the whole address space. If a required range cannot be obtained, the strict loader must reject the module bundle or use a separately specified, correctness-preserving resolver design.
+
+### Required ordering implications
+
+1. Load every expected native module and resolve all mandatory exports.
+2. Validate ABI, feature bits and all host/module layout handshakes for the entire bundle before exposing modules to guest execution.
+3. Call each module's `recomp_image_set_base` before any guest thread starts; this builds its AOT block index.
+4. Obtain each module's validated code range and install the cross-module resolver with `recomp_image_extern_v1`.
+5. Register the main-module hook map with the host hook subsystem; do not assume non-main modules export it.
+6. Once the guest address-space arena exists, perform DM1 registration for modules that advertise it.
+7. Perform GW1 code verification before guest code runs. Install optional tuning data only when the main module exports it.
+
+These interfaces are project-specific additions visible in patch 0002. They are not implied by the newer Suyu ZIP's `suyu_recomp_static_modules_v2` registry or by the pinned upstream ABI alone.
