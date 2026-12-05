@@ -29,14 +29,14 @@ void recomp_image_set_base(unsigned long b) { (void)b; }
 EOT
 clang -shared -fPIC -o "$tmp/badabi/recompiled_image.so" "$tmp/stub.c" || { echo "FAIL: cannot build the stub module"; exit 1; }
 expect 4 "invalid module manifest" "missing manifest" -- "$bin" --module-dir "$tmp/badabi"
-printf '{"engineVersion":"%s","update":"4.0.1"}\n' "$version" > "$tmp/badabi/module.pending.json"
+printf '{"engineVersion":"%s","update":"4.0.1","modules":["image"]}\n' "$version" > "$tmp/badabi/module.pending.json"
 expect 4 "invalid module manifest" "unverified normal boot" -- "$bin" --module-dir "$tmp/badabi"
 expect 4 "ABI 99" "verification uses pending manifest" -- env KARTRECOMP_VERIFY_BOOT=1 "$bin" --module-dir "$tmp/badabi"
-printf '{"engineVersion":"%s","update":"4.0.1","update":"4.0.1"}\n' "$version" > "$tmp/badabi/module.json"
+printf '{"engineVersion":"%s","update":"4.0.1","update":"4.0.1","modules":["image"]}\n' "$version" > "$tmp/badabi/module.json"
 expect 4 "invalid module manifest" "duplicate key" -- "$bin" --module-dir "$tmp/badabi"
-printf '{"engineVersion":"%s","update":"4.0.1"}\n' "$version" > "$tmp/badabi/module.json"
+printf '{"engineVersion":"%s","update":"4.0.1","modules":["image"]}\n' "$version" > "$tmp/badabi/module.json"
 expect 4 "ABI 99" "module with an unsupported ABI" -- "$bin" --module-dir "$tmp/badabi"
 mkdir -p "$tmp/otherengine"; cp "$tmp/badabi/recompiled_image.so" "$tmp/otherengine/"
-echo '{ "engineVersion": "some-other-engine", "update": "4.0.1" }' > "$tmp/otherengine/module.json"
+echo '{ "engineVersion": "some-other-engine", "update": "4.0.1", "modules": ["image"] }' > "$tmp/otherengine/module.json"
 expect 4 "some-other-engine" "modules built for another engine version" -- "$bin" --module-dir "$tmp/otherengine"
 echo PASS

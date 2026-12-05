@@ -44,6 +44,7 @@ struct BuildPlan {
 struct BuildResult {
     bool ok = false;
     QString message;
+    QStringList modules = {}; // exact ordered set of successfully linked native modules
 };
 
 class BuildRunner {

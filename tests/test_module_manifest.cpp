@@ -5,8 +5,8 @@ using namespace KartStaticRecomp;
 int main(int argc, char** argv) {
     assert(argc == 2);
     const std::string_view good[] = {
-        R"({"engineVersion":"aabbcc-abi6","update":"4.0.1"})",
-        " \n{ \"update\" : \"3.0.4\", \"engineVersion\" : \"dev\" }\r\n"
+        R"({"engineVersion":"aabbcc-abi6","update":"4.0.1","modules":["image"]})",
+        " \n{ \"update\" : \"3.0.4\", \"engineVersion\" : \"dev\", \"modules\" : [\"image\"] }\r\n"
     };
     const std::string_view bad[] = {
         "", "{}", "[]", R"({"engineVersion":"dev"})", R"({"update":"4.0.1"})",

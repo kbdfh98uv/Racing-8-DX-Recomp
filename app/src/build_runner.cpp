@@ -604,5 +604,7 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
     if (cancel && cancel->load()) return {false, QStringLiteral("Cancelled.")};
     if (!linkFailure.isEmpty()) return {false, linkFailure};
     if (linked != modules.size()) return {false, QCoreApplication::translate("Messages", "linking was interrupted")};
-    return {true, {}};
+    QStringList linkedModules;
+    for (const auto& module : modules) linkedModules << module.name;
+    return {true, {}, linkedModules};
 }

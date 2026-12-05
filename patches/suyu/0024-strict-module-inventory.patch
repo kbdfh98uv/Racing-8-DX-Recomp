@@ -1,0 +1,207 @@
+diff --git a/src/frontend_common/kart_module_manifest.h b/src/frontend_common/kart_module_manifest.h
+--- a/src/frontend_common/kart_module_manifest.h
++++ b/src/frontend_common/kart_module_manifest.h
+@@ -1,69 +1,120 @@
+-// SPDX-License-Identifier: GPL-2.0-or-later
+-#pragma once
+-#include <filesystem>
+-#include <fstream>
+-#include <string>
+-#include <string_view>
+-#include <utility>
+-
+-namespace KartStaticRecomp {
+-// Closed schema: the builder emits two ASCII identifier strings. Reject all
+-// other members, duplicates, non-string values and trailing input. Escapes
+-// are intentionally not part of this version's identifier representation.
+-struct ModuleManifest {
+-    std::string engine_version;
+-    std::string update;
+-};
+-inline bool ParseModuleManifest(std::string_view text, ModuleManifest& out) {
+-    ModuleManifest parsed;
+-    size_t pos = 0;
+-    const auto ws = [&] {
+-        while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t' ||
+-               text[pos] == '\r' || text[pos] == '\n')) ++pos;
+-    };
+-    const auto take = [&](char c) {
+-        ws();
+-        if (pos == text.size() || text[pos] != c) return false;
+-        ++pos;
+-        return true;
+-    };
+-    const auto token = [&](std::string& value) {
+-        if (!take('"')) return false;
+-        const auto start = pos;
+-        while (pos < text.size() && text[pos] != '"') {
+-            const char c = text[pos++];
+-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+-                  (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) return false;
+-        }
+-        if (pos == text.size() || pos == start || pos - start > 128) return false;
+-        value.assign(text.substr(start, pos - start));
+-        ++pos;
+-        return true;
+-    };
+-    if (!take('{')) return false;
+-    for (int i = 0; i < 2; ++i) {
+-        std::string key, value;
+-        if (!token(key) || !take(':') || !token(value)) return false;
+-        if (key == "engineVersion" && parsed.engine_version.empty()) parsed.engine_version = value;
+-        else if (key == "update" && parsed.update.empty()) parsed.update = value;
+-        else return false;
+-        if (i == 0 && !take(',')) return false;
+-    }
+-    if (!take('}')) return false;
+-    ws();
+-    if (pos != text.size() || parsed.engine_version.empty() ||
+-        (parsed.update != "3.0.4" && parsed.update != "4.0.1")) return false;
+-    out = std::move(parsed);
+-    return true;
+-}
+-inline bool ReadModuleManifest(const std::filesystem::path& path, ModuleManifest& out) {
+-    constexpr size_t limit = 4096;
+-    std::error_code ec;
+-    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) || ec) return false;
+-    std::ifstream stream(path, std::ios::binary);
+-    char buffer[limit + 1];
+-    stream.read(buffer, sizeof(buffer));
+-    if (!stream.eof() || stream.bad() || stream.gcount() > static_cast<std::streamsize>(limit)) return false;
+-    return ParseModuleManifest(std::string_view(buffer, static_cast<size_t>(stream.gcount())), out);
+-}
+-} // namespace KartStaticRecomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++namespace KartStaticRecomp {
++// Closed schema: identifiers and an ordered inventory produced by the builder.
++// Reject unknown members, duplicates and trailing input. No escaped identifiers.
++struct ModuleManifest {
++    std::string engine_version;
++    std::string update;
++    std::vector<std::string> modules;
++};
++inline constexpr std::array<std::string_view, 13> ModuleOrder{
++    "rtld", "image", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4",
++    "subsdk5", "subsdk6", "subsdk7", "subsdk8", "subsdk9", "sdk"};
++inline bool ValidModuleOrder(const std::vector<std::string>& modules) {
++    size_t next = 0;
++    bool main = false;
++    for (const auto& name : modules) {
++        while (next < ModuleOrder.size() && ModuleOrder[next] != name) ++next;
++        if (next == ModuleOrder.size()) return false;
++        main |= name == "image";
++        ++next;
++    }
++    return main;
++}
++inline bool ValidateModuleFiles(const std::filesystem::path& root,
++                                const ModuleManifest& manifest, std::string_view extension) {
++    if (!ValidModuleOrder(manifest.modules) || (extension != ".so" && extension != ".dll")) return false;
++    std::vector<std::string> expected;
++    for (const auto& name : manifest.modules) expected.push_back("recompiled_" + name + std::string(extension));
++    std::error_code ec;
++    std::filesystem::directory_iterator it(root, ec), end;
++    if (ec) return false;
++    size_t found = 0;
++    for (; it != end; it.increment(ec)) {
++        if (ec) return false;
++        const auto filename = it->path().filename().string();
++        auto folded = filename;
++        for (auto& c : folded) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
++        if (!folded.starts_with("recompiled_") || !folded.ends_with(extension)) continue;
++        if (std::find(expected.begin(), expected.end(), filename) == expected.end() ||
++            !std::filesystem::is_regular_file(it->symlink_status(ec)) || ec) return false;
++        ++found;
++    }
++    return !ec && found == expected.size();
++}
++inline bool ParseModuleManifest(std::string_view text, ModuleManifest& out) {
++    ModuleManifest parsed;
++    size_t pos = 0;
++    const auto ws = [&] {
++        while (pos < text.size() && (text[pos] == ' ' || text[pos] == '\t' ||
++               text[pos] == '\r' || text[pos] == '\n')) ++pos;
++    };
++    const auto take = [&](char c) {
++        ws();
++        if (pos == text.size() || text[pos] != c) return false;
++        ++pos;
++        return true;
++    };
++    const auto token = [&](std::string& value) {
++        if (!take('"')) return false;
++        const auto start = pos;
++        while (pos < text.size() && text[pos] != '"') {
++            const char c = text[pos++];
++            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
++                  (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')) return false;
++        }
++        if (pos == text.size() || pos == start || pos - start > 128) return false;
++        value.assign(text.substr(start, pos - start));
++        ++pos;
++        return true;
++    };
++    if (!take('{')) return false;
++    bool have_modules = false;
++    for (int i = 0; i < 3; ++i) {
++        std::string key, value;
++        if (!token(key) || !take(':')) return false;
++        if (key == "modules" && !have_modules) {
++            have_modules = true;
++            if (!take('[')) return false;
++            for (;;) {
++                if (!token(value) || parsed.modules.size() == ModuleOrder.size()) return false;
++                parsed.modules.push_back(value);
++                if (take(']')) break;
++                if (!take(',')) return false;
++            }
++        } else if (key == "engineVersion" && parsed.engine_version.empty()) {
++            if (!token(parsed.engine_version)) return false;
++        } else if (key == "update" && parsed.update.empty()) {
++            if (!token(parsed.update)) return false;
++        } else return false;
++        if (i < 2 && !take(',')) return false;
++    }
++    if (!take('}')) return false;
++    ws();
++    if (pos != text.size() || parsed.engine_version.empty() || !have_modules ||
++        !ValidModuleOrder(parsed.modules) ||
++        (parsed.update != "3.0.4" && parsed.update != "4.0.1")) return false;
++    out = std::move(parsed);
++    return true;
++}
++inline bool ReadModuleManifest(const std::filesystem::path& path, ModuleManifest& out) {
++    constexpr size_t limit = 4096;
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path, ec)) || ec) return false;
++    std::ifstream stream(path, std::ios::binary);
++    char buffer[limit + 1];
++    stream.read(buffer, sizeof(buffer));
++    if (!stream.eof() || stream.bad() || stream.gcount() > static_cast<std::streamsize>(limit)) return false;
++    return ParseModuleManifest(std::string_view(buffer, static_cast<size_t>(stream.gcount())), out);
++}
++} // namespace KartStaticRecomp
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -563,6 +563,10 @@
+                      manifest.engine_version.c_str(), KARTRECOMP_ENGINE_VERSION);
+         return 4;
+     }
++    if (!ValidateModuleFiles(root, manifest, kLibExt)) {
++        std::fprintf(stderr, "Native module inventory mismatch: rebuild the game.\n");
++        return 4;
++    }
+     std::vector<RecompModule> modules;
+     unsigned abi = 0, fpx = 0;
+     int fpx_modules = -1;

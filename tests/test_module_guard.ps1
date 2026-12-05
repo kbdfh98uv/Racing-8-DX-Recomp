@@ -29,19 +29,19 @@ __declspec(dllexport) void recomp_image_set_base(unsigned long long b) { (void)b
 & clang --target=x86_64-pc-windows-msvc -shared -o "$tmp\badabi\recompiled_image.dll" "$tmp\stub.c"
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: cannot build the stub module"; exit 1 }
 Expect 4 "invalid module manifest" "missing manifest" @("--module-dir", "$tmp\badabi")
-$manifest = '{"engineVersion":"' + $version + '","update":"4.0.1"}'
+$manifest = '{"engineVersion":"' + $version + '","update":"4.0.1","modules":["image"]}'
 [System.IO.File]::WriteAllText("$tmp\badabi\module.pending.json", $manifest)
 Expect 4 "invalid module manifest" "unverified normal boot" @("--module-dir", "$tmp\badabi")
 $env:KARTRECOMP_VERIFY_BOOT = "1"
 try { Expect 4 "ABI 99" "verification uses pending manifest" @("--module-dir", "$tmp\badabi") }
 finally { Remove-Item Env:KARTRECOMP_VERIFY_BOOT -ErrorAction SilentlyContinue }
-[System.IO.File]::WriteAllText("$tmp\badabi\module.json", '{"engineVersion":"' + $version + '","update":"4.0.1","update":"4.0.1"}')
+[System.IO.File]::WriteAllText("$tmp\badabi\module.json", '{"engineVersion":"' + $version + '","update":"4.0.1","update":"4.0.1","modules":["image"]}')
 Expect 4 "invalid module manifest" "duplicate key" @("--module-dir", "$tmp\badabi")
 [System.IO.File]::WriteAllText("$tmp\badabi\module.json", $manifest)
 Expect 4 "ABI 99" "module with an unsupported ABI" @("--module-dir", "$tmp\badabi")
 New-Item -ItemType Directory -Path "$tmp\otherengine" | Out-Null
 Copy-Item "$tmp\badabi\recompiled_image.dll" "$tmp\otherengine\"
-'{ "engineVersion": "some-other-engine", "update": "4.0.1" }' | Set-Content "$tmp\otherengine\module.json"
+'{ "engineVersion": "some-other-engine", "update": "4.0.1", "modules": ["image"] }' | Set-Content "$tmp\otherengine\module.json"
 Expect 4 "some-other-engine" "modules built for another engine version" @("--module-dir", "$tmp\otherengine")
 Remove-Item -Recurse -Force $tmp
 Write-Host "PASS"

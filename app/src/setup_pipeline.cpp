@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QFile>
 #include <QProcess>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
@@ -218,7 +219,8 @@ PipelineResult RunSetupPipeline(const SetupInputs& in, const DataLayout& layout,
         ~PendingCleanup() { QFile::remove(path); }
     } pendingCleanup{pendingPath};
     const QByteArray manifestBytes = QJsonDocument(QJsonObject{
-        {"engineVersion", paths.engineVersion}, {"update", updateName}
+        {"engineVersion", paths.engineVersion}, {"update", updateName},
+        {"modules", QJsonArray::fromStringList(built.modules)}
     }).toJson(QJsonDocument::Compact);
     {
         QSaveFile pending(pendingPath);

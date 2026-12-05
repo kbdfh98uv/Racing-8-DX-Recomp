@@ -12,7 +12,7 @@ export KART_PREFLIGHT_EVENTS="$tmp/events"
 build() {
     local dir="$1" module="$2"; shift 2
     mkdir -p "$dir"
-    printf '{"engineVersion":"%s","update":"4.0.1"}\n' "$version" > "$dir/module.json"
+    printf '{"engineVersion":"%s","update":"4.0.1","modules":["image"]}\n' "$version" > "$dir/module.json"
     clang -std=c11 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden "$@" \
         "$root/tests/native_preflight_fixture.c" -o "$dir/recompiled_$module.so"
 }
@@ -49,12 +49,20 @@ build "$tmp/missing-gw1" image -DFEATURES=17
 check 4 "$tmp/missing-gw1" LU
 build "$tmp/rollback" rtld
 build "$tmp/rollback" image -DABI=5
+printf '{"engineVersion":"%s","update":"4.0.1","modules":["rtld","image"]}\n' "$version" > "$tmp/rollback/module.json"
 check 4 "$tmp/rollback" LLUU
 build "$tmp/two-valid" rtld
 build "$tmp/two-valid" image
+printf '{"engineVersion":"%s","update":"4.0.1","modules":["rtld","image"]}\n' "$version" > "$tmp/two-valid/module.json"
 check 0 "$tmp/two-valid" LLUU
 # No loading at all before manifest is accepted.
 build "$tmp/bad-manifest" image
-printf '{"engineVersion":"wrong","update":"4.0.1"}\n' > "$tmp/bad-manifest/module.json"
+printf '{"engineVersion":"wrong","update":"4.0.1","modules":["image"]}\n' > "$tmp/bad-manifest/module.json"
 check 4 "$tmp/bad-manifest" ''
-echo 'PASS: 13 real-engine preflight scenarios (no game execution)'
+build "$tmp/missing-library" image
+printf '{"engineVersion":"%s","update":"4.0.1","modules":["image","sdk"]}\n' "$version" > "$tmp/missing-library/module.json"
+check 4 "$tmp/missing-library" ''
+build "$tmp/extra-library" sdk
+build "$tmp/extra-library" image
+check 4 "$tmp/extra-library" ''
+echo 'PASS: 15 real-engine preflight scenarios (no game execution)'
