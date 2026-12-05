@@ -6,6 +6,8 @@ The goal is a native static recompilation project for modest x86-64 PCs. The fin
 
 Do not copy, vendor, link against, or require Suyu, Yuzu, Ryujinx, or another console emulator's runtime, kernel, GPU emulation, services, memory manager, or frontend. Do not disguise an emulator fork behind a new executable name. Existing emulator-derived engine code is temporary legacy infrastructure, not the foundation of the final project.
 
+For external recompilation research, prioritize SwitchRECOMP over Yuzu/Suyu as the first reference. This is a research preference, not permission to import its runtime wholesale: its current code has dynamic/interpreter fallback paths and an emulated Maxwell GPU runtime, so it must be adapted and audited before it could satisfy this project's strict-static and native-NVN goals. Do not use Yuzu/Eden code as a source implementation.
+
 ## Current-state disclosure
 
 The current engine build pipeline still fetches and patches a Suyu-derived fork (`packaging/build-engine.sh`, `packaging/windows/fetch-fork.sh`, and `patches/suyu/`). The current executable is therefore **not an independent runtime**.
@@ -36,7 +38,7 @@ Missing static coverage or unsupported behavior must fail loudly. Never skip a g
 
 1. Audit provenance and map the Suyu-derived engine boundary.
 2. Preserve independent app/tooling improvements, but label the current engine as legacy.
-3. Compare candidate backends before adopting them. The SwitchRECOMP assessment and decision are in [RECOMPILER_BACKEND_EVALUATION.md](docs/RECOMPILER_BACKEND_EVALUATION.md); it is not a drop-in replacement for the strict-static, native-GPU target.
+3. Compare candidate backends before adopting them. SwitchRECOMP is the preferred external recompilation reference; its source inspection, license constraints and strict-static gaps are recorded in [RECOMPILER_BACKEND_EVALUATION.md](docs/RECOMPILER_BACKEND_EVALUATION.md). Do not use Yuzu/Suyu as the new backend. SwitchRECOMP is not a drop-in replacement for the strict-static, native-GPU target.
 4. Specify guest ISA subset, module format, ABI, memory model and runtime interfaces.
 5. Build a standalone translator prototype with a machine-readable coverage report, synthetic fixtures and no runtime interpreter fallback.
 6. Build a standalone runtime prototype that executes generated host code through `kart_runtime`.
