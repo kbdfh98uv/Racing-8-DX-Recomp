@@ -135,3 +135,46 @@ Resultado observado: falló en el paso “Apply pinned patches”. La clonación
 Los pasos de configuración CMake, compilación, guard de módulos y staging de artefactos fueron omitidos. Por lo tanto, este run no valida compilación ni cobertura estática del motor. La parada es intencional: el fetch script exige la implementación authored real y prohíbe reemplazarla por stubs.
 
 Próxima acción técnica: localizar el origen histórico y la interfaz esperada de esos dos archivos (historial del repositorio, patches y referencias de build), determinar si existe una implementación recuperable y auditable, y documentar su procedencia antes de restaurar o reescribirla. No cambiar el pin, no desactivar el guard y no generar una implementación ficticia para desbloquear CI.
+
+## Preferencia de referencia: SwitchRECOMP antes que Yuzu/Suyu (2026-12-05)
+
+Criterio acordado para futuras decisiones de backend: si una comparación requiere elegir una referencia de recompilación de Nintendo Switch, estudiar primero **SwitchRECOMP**. No tomar Yuzu/Suyu como base del proyecto ni introducir sus componentes por conveniencia. Esta preferencia no equivale a aprobar una integración automática de SwitchRECOMP: cada subsistema debe superar los requisitos de arquitectura, rendimiento, procedencia y licencia de Racing 8 DX Recomp.
+
+### Inspección de la copia SwitchRECOMP-main.zip aportada
+
+Se inspeccionó la copia local entregada en esta conversación, incluyendo `DEVELOPER_GUIDE.md`, `NOTICE.txt`, `CHANGELOG_v190.txt`, `switchrecomp.py`, `a64.py`, `codegen.py`, `runtime/cpu.h`, `runtime/gpu.h` y `runtime/entry.c`.
+
+Hallazgos confirmados en esos archivos:
+
+- El proyecto describe su flujo como AArch64 → C → módulo nativo: el traductor Python analiza los módulos y emite C; GCC compila el resultado antes de ejecutar el juego.
+- `codegen.py` realiza descubrimiento de funciones a partir de rangos `.eh_frame`, símbolos, relocaciones, destinos BL y pistas; recupera bloques de control de flujo y emite funciones C.
+- `switchrecomp.py` divide la salida en unidades de compilación y compila el módulo de juego por separado del runtime.
+- `a64.py` comparte plantillas de instrucciones entre emisión estática y una ruta dinámica de fallback. El comentario del propio archivo indica que las instrucciones AdvSIMD menos comunes llaman a `swr_simd()`.
+- `runtime/cpu.h` expone estado de CPU invitada, memoria, tabla de despacho y `CALLDYN`, que deriva a `swr_interp_entry` cuando no encuentra una función traducida.
+- La guía del desarrollador describe un runtime HLE de Horizon y una GPU Maxwell emulada, con OpenGL general y renderer Vulkan opcional de Windows.
+
+**Conclusión técnica:** SwitchRECOMP es una referencia más directamente alineada con la traducción AOT que un emulador tradicional, pero su configuración actual no cumple automáticamente nuestro objetivo estricto. Para Racing 8 DX Recomp habría que cerrar todas las rutas de fallback dinámico/intérprete, garantizar que cada instrucción y destino esté resuelto antes de generar el ejecutable, sustituir el modelo de GPU emulada por una ruta NVN-to-Vulkan propia y conservar un runtime limitado a las interfaces realmente usadas por MK8D.
+
+### Licencias y procedencia
+
+La copia inspeccionada declara AGPL-3.0 para SwitchRECOMP y un NOTICE con términos adicionales: mantener avisos y atribuciones, mostrar la pantalla de inicio/logo de SwitchRECOMP al iniciar el recompilador y cada juego derivado, y conservar el crédito visible. La guía también indica que los componentes de terceros mantienen licencias propias. El renderer `runtime/snxvk` se identifica como GPL-3.0; el changelog atribuye sus GPU engines, macro interpreter y decodificador ASTC a ports desde Eden/yuzu.
+
+Por tanto:
+
+- No copiar código de Yuzu/Eden ni importar esos módulos de GPU.
+- No asumir que la licencia AGPL del núcleo cubre los componentes de terceros.
+- Antes de incorporar cualquier archivo de SwitchRECOMP, revisar su licencia, NOTICE, historial/procedencia y obligaciones de distribución; registrar el análisis en el repositorio.
+- Se puede estudiar el diseño, la cobertura de instrucciones, la estrategia de análisis y las técnicas de diagnóstico sin copiar código.
+
+### Decisión de uso para Racing 8 DX Recomp
+
+SwitchRECOMP queda como primera referencia externa para estudiar la traducción AArch64 AOT. No se adopta su runtime completo ni su GPU Maxwell emulada. Tampoco se sustituye el backend actual hasta que exista una comparación reproducible con el mismo build de MK8D y se demuestre:
+
+1. Traducción estática completa, sin `CALLDYN`, intérprete, JIT ni helper que ejecute instrucciones invitadas durante el juego.
+2. Resolución de ramas indirectas, imports, relocaciones, punteros a función y tablas de salto en build time; cualquier caso no resuelto debe fallar la compilación.
+3. Equivalencia semántica de instrucciones mediante tests diferenciales y cobertura de los ejecutables MK8D objetivo.
+4. ABI y loader propios compatibles con módulos múltiples.
+5. Runtime propio y renderer NVN-to-Vulkan, sin emulación Maxwell ni dependencia de código de Yuzu/Eden.
+6. Benchmarks reproducibles de compilación, memoria pico, tamaño de salida, tiempo de CPU por frame, 1% lows, GPU y RAM en el Intel N100.
+
+Esta decisión actualiza la prioridad de investigación, no el estado de implementación: no se ha integrado ni validado todavía un backend SwitchRECOMP en este repositorio.
