@@ -1,0 +1,57 @@
+# Strict-static loader blocker — source audit
+
+**Date:** 2026-12-05  
+**Branch:** `low-spec-optimization`  
+**Pinned integration source:** `dougchansan/suyu-v0.0.4` at `5949cab3ba93233ddd1c319bfc6f010f6cfa910a`  
+**CI evidence:** [Linux low-spec engine run 47488317038](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47488317038)
+
+## Executive finding
+
+The current engine pipeline is blocked before CMake configuration. After cloning the pinned source, initializing submodules, applying patches 0001–0019, and overlaying the first-party runtime, `packaging/windows/fetch-fork.sh` checks for two required files and finds neither:
+
+- `src/frontend_common/kart_static_recomp.cpp`
+- `src/frontend_common/kart_static_recomp.h`
+
+The fetch script exits with status 1 by design. The CI run confirms this exact result. No engine compile or module-coverage test ran in that workflow.
+
+This is a real missing-implementation problem, not a dependency-download or compiler failure.
+
+## Patch-set evidence
+
+Inspection of the repository's patch sources found:
+
+- `0001-static-explicit-content-and-dlc.patch` changes CMake to include `kartrecomp_static_recomp.cmake` and adds `../frontend_common/kart_static_recomp.cpp` to the `mk8d-engine` target. It also adds an include of `frontend_common/kart_static_recomp.h` to the frontend source.
+- That patch does **not** add either required `kart_static_recomp` source/header file, nor does it add a frontend_common implementation file.
+- `0002-host-hooks-and-nvn-trace.patch` adds hook-side interfaces whose comments explicitly identify `frontend_common/kart_static_recomp.cpp` as the implementation that owns the hook map / main-module hook registration. It does not add that implementation either.
+- The remaining low-spec patches 0003–0019 apply successfully in CI and are not the cause of this stop.
+
+This means the patch set contains call sites, build references and integration expectations for an authored strict-static loader, but the loader implementation is absent from the reproducible source set.
+
+## What this does and does not prove
+
+It proves that the current clean-checkout fetch pipeline cannot produce the engine from its declared pin and patches.
+
+It does not prove that the intended loader design is impossible, nor that a matching implementation never existed in an untracked local workspace, a deleted branch, or another repository. No such source has yet been recovered or verified. The implementation must not be reconstructed by guessing from call sites alone.
+
+It also does not establish that the current full engine is independent of Suyu. The build still fetches a Suyu-derived source tree and uses its integration types and selected libraries. The first-party `runtime/kart_runtime/` is a meaningful extraction, but it is not the whole execution stack.
+
+## Recovery plan
+
+1. Search reachable project history, branches, tags, release archives and documented build artifacts for the exact authored source. Record the source URL and commit SHA before considering recovery.
+2. If found, compare the source against the call sites in patches 0001 and 0002; inspect the loader ABI, module registration, hook-map ownership, address-space setup, relocation behavior, imports, error handling and shutdown path.
+3. Audit provenance and license compatibility. Do not copy an opaque binary or source from an unknown origin.
+4. If no recoverable source exists, write a first-party loader specification before implementation. The specification must define module manifest format, module ordering, native entry points, image ABI, guest base-address assignment, relocation rules, cross-module calls, hook registration, memory permissions, thread entry and failure behavior.
+5. Implement the loader in a standalone component with synthetic modules and tests. It must reject unknown ABI/features and unresolved symbols instead of falling back to JIT or guest instruction interpretation.
+6. Integrate only after unit tests and module-guard tests pass. Then run the full real-game acceptance suite and publish its result.
+
+## Non-negotiable constraints
+
+- Do not remove the missing-file guard.
+- Do not create empty or placeholder files to satisfy CMake.
+- Do not label the current pipeline as buildable or independent until a clean checkout builds without relying on an emulator runtime.
+- Do not introduce Suyu's JIT, Dynarmic, interpreter dispatch or emulated GPU as a fallback.
+- Keep work on `low-spec-optimization`; do not push this investigation to `main`.
+
+## Next engineering decision
+
+The immediate next task is **source recovery or a first-party loader specification**, not performance tuning. Optimizing the renderer or compiler before the strict-static loader can be built and validated would produce measurements for an execution path that is not yet reproducible.
