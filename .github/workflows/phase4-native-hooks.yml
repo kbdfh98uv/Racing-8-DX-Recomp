@@ -1,0 +1,29 @@
+name: Phase 4 native hooks
+on:
+  push:
+    branches: [low-spec-optimization-phase4-hooks, low-spec-optimization]
+    paths:
+      - '.github/workflows/phase4-native-hooks.yml'
+      - 'tests/test_native_hooks.cpp'
+      - 'patches/suyu/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-hooks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover exact patched engine
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"
+      - name: Build original hook implementation with synthetic System and trace observer
+        run: |
+          ulimit -c 0
+          mkdir -p "$RUNNER_TEMP/hooks/common"
+          printf '#pragma once\n#include <cstdint>\nusing u64=std::uint64_t; using u32=std::uint32_t; using u8=std::uint8_t;\n' > "$RUNNER_TEMP/hooks/common/common_types.h"
+          hook="$RUNNER_TEMP/fork/src/core/arm/recomp/host_hooks.cpp"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -I"$RUNNER_TEMP/hooks" -I"$RUNNER_TEMP/fork/src" tests/test_native_hooks.cpp "$hook" -o "$RUNNER_TEMP/hooks-gcc"
+          "$RUNNER_TEMP/hooks-gcc"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -I"$RUNNER_TEMP/hooks" -I"$RUNNER_TEMP/fork/src" tests/test_native_hooks.cpp "$hook" -o "$RUNNER_TEMP/hooks-clang"
+          "$RUNNER_TEMP/hooks-clang"

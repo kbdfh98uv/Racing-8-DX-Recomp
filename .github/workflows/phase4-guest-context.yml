@@ -1,7 +1,7 @@
 name: Phase 4 GuestContext ABI
 on:
   push:
-    branches: [low-spec-optimization-phase4-candidate, low-spec-optimization]
+    branches: [low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization]
     paths:
       - '.github/workflows/phase4-guest-context.yml'
       - 'tests/guest_context_fixture.py'

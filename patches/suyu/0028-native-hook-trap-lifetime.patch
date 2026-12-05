@@ -1,0 +1,37 @@
+--- a/src/core/arm/recomp/host_hooks.cpp
++++ b/src/core/arm/recomp/host_hooks.cpp
+@@ -4,6 +4,7 @@
+ #include "core/arm/recomp/kart_hook_trace.h"
+ 
+ #include <atomic>
++#include <cstdlib>
+ #include <memory>
+ #include <mutex>
+ #include <shared_mutex>
+@@ -141,6 +142,7 @@
+     }
+     g_hooks.clear();
+     g_returns.clear();
++    g_traps.clear();
+     Refresh();
+ }
+ 
+@@ -157,12 +159,14 @@
+     for (u64 tries = 0; tries < kTrapSlots; ++tries) {
+         trap = kTrapBase + (g_next_trap++ % kTrapSlots) * 4;
+         if (!g_traps.contains(trap)) {
+-            break;
++            g_traps.emplace(trap, ReturnTrap{ctx.x[30], std::move(fn)});
++            ctx.x[30] = trap;
++            Refresh();
++            return;
+         }
+     }
+-    g_traps[trap] = {ctx.x[30], std::move(fn)};
+-    ctx.x[30] = trap;
+-    Refresh();
++    // Never overwrite a live return continuation or silently skip a hook.
++    std::abort();
+ }
+ 
+ bool Active() {
