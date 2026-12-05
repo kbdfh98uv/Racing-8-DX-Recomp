@@ -93,9 +93,8 @@ QStringList CommonArgs(bool hot, const QString& includeDir) {
 // The generated code is compiled for a complete x86-64 psABI ISA level, not a hand-picked subset of feature flags.
 // x86-64 is the guaranteed SSE2 baseline. The compiler's level builtin includes the complete feature/OS-state requirements
 // for v2/v3; checking only AVX2/BMI2/FMA is not sufficient to claim x86-64-v3.
-QString BuildRunner::TargetArch() {
-    const QString forced = qEnvironmentVariable("KARTRECOMP_TARGET_ARCH");
-    if (!forced.isEmpty()) return forced;
+namespace {
+QString DetectedTargetArch() {
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
     __builtin_cpu_init();
     if (__builtin_cpu_supports("x86-64-v3")) return QStringLiteral("x86-64-v3");
@@ -104,11 +103,29 @@ QString BuildRunner::TargetArch() {
     // Unknown compiler/architecture: prefer compatibility over assuming optional instructions exist.
     return QStringLiteral("x86-64");
 }
+} // namespace
+
+QString BuildRunner::TargetArch() {
+    const QString detected = DetectedTargetArch();
+    const QString forced = qEnvironmentVariable("KARTRECOMP_TARGET_ARCH");
+    if (forced.isEmpty()) return detected;
+
+    // An override may lower the ISA for compatibility/A-B testing, but must never exceed this host's detected level.
+    if (forced == QLatin1String("x86-64")) return forced;
+    if (forced == QLatin1String("x86-64-v2") &&
+        (detected == QLatin1String("x86-64-v2") || detected == QLatin1String("x86-64-v3"))) return forced;
+    if (forced == QLatin1String("x86-64-v3") && detected == QLatin1String("x86-64-v3")) return forced;
+    return detected;
+}
 
 bool BuildRunner::ValidTargetArch() {
-    const QString arch = TargetArch();
-    return arch == QLatin1String("x86-64") || arch == QLatin1String("x86-64-v2") ||
-           arch == QLatin1String("x86-64-v3");
+    const QString forced = qEnvironmentVariable("KARTRECOMP_TARGET_ARCH");
+    if (forced.isEmpty() || forced == QLatin1String("x86-64")) return true;
+    const QString detected = DetectedTargetArch();
+    if (forced == QLatin1String("x86-64-v2"))
+        return detected == QLatin1String("x86-64-v2") || detected == QLatin1String("x86-64-v3");
+    if (forced == QLatin1String("x86-64-v3")) return detected == QLatin1String("x86-64-v3");
+    return false;
 }
 
 QString BuildRunner::TargetTune() {
