@@ -76,3 +76,12 @@ A first-party backend must not replace the existing exporter until all of these 
 7. **Low-spec performance:** measure translation time, compiler peak memory, output size, CPU frame time, 1% lows, GPU time, RAM and swap on the N100. No claimed speedup without matched runs.
 
 Until those gates pass, the existing exporter is a **legacy reference path**, not proof that the final independent toolchain is finished. The first-party runtime in `runtime/kart_runtime/` remains the destination architecture; this evaluation does not change that ownership boundary.
+
+
+## Current branch buildability
+
+The full engine is not yet a validated clean-checkout build on this branch. `docs/ENGINE_OWNERSHIP.md` records that the pinned integration tree is missing the authored strict-static loader source expected by `packaging/windows/fetch-fork.sh`; the fetch script deliberately stops instead of generating a stub. The low-spec package metadata also labels the engine as `blocked_missing_authored_static_loader`.
+
+The repository does have an end-to-end static-coverage acceptance check: `tests/acceptance-linux.sh` launches the locally built game and requires `recomp_coverage.txt` to contain `fully static`. The smaller `tests/test_module_guard.sh` checks engine/module presence, ABI and engine-version mismatches; it is not a substitute for the real-game coverage check.
+
+This matters for backend comparisons: there is no valid performance comparison until the same MK8D build can be exported, linked and booted through a reproducible engine build. Do not infer performance from synthetic codegen tests or from another project's game results.
