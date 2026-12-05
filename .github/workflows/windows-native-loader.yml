@@ -32,7 +32,8 @@ jobs:
           git -C "$tmp" apply --include=src/frontend_common/kart_module_manifest.h "$root/patches/suyu/0024-strict-module-inventory.patch"
           $headers = "$tmp/src/frontend_common"
           clang --target=x86_64-pc-windows-msvc -std=c11 -Wall -Wextra -Werror -shared "$root/tests/native_preflight_fixture.c" -o "$tmp/fixture.dll"
-          clang++ --target=x86_64-pc-windows-msvc -std=c++20 -Wall -Wextra -Werror -O2 -I"$headers" "$root/tests/windows/test_native_loader.cpp" -o "$tmp/test-loader.exe"
+          # Use the matching MSVC compiler; runner LLVM 20 is too old for VS 18.12 STL.
+          cl.exe /nologo /std:c++20 /EHsc /W4 /WX /O2 /I"$headers" /Fo"$tmp/test-loader.obj" /Fe"$tmp/test-loader.exe" "$root/tests/windows/test_native_loader.cpp"
           & "$tmp/test-loader.exe" "$tmp/fixture.dll" "$tmp/cases"
-          clang++ --target=x86_64-pc-windows-msvc -std=c++20 -Wall -Wextra -Werror -O2 -I"$headers" "$root/tests/test_module_manifest.cpp" -o "$tmp/test-manifest.exe"
+          cl.exe /nologo /std:c++20 /EHsc /W4 /WX /O2 /I"$headers" /Fo"$tmp/test-manifest.obj" /Fe"$tmp/test-manifest.exe" "$root/tests/test_module_manifest.cpp"
           & "$tmp/test-manifest.exe" "$tmp/manifest"
