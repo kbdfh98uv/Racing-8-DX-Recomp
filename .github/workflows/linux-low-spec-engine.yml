@@ -13,6 +13,8 @@ on:
       - 'patches/suyu/**'
       - 'runtime/kart_runtime/**'
       - 'tests/test_module_guard.sh'
+      - 'tests/native_preflight_fixture.c'
+      - 'tests/test_native_preflight.sh'
       - 'tests/test_module_guard.ps1'
       - 'tests/test_fetch_fork_safety.sh'
 permissions:
@@ -48,6 +50,9 @@ jobs:
       - name: Strict module guard
         shell: bash
         run: KARTRECOMP_ENGINE_BIN="$PWD/eng/bin/mk8d-engine" bash tests/test_module_guard.sh
+      - name: ABI6 native preflight and rollback
+        shell: bash
+        run: KARTRECOMP_ENGINE_BIN="$PWD/eng/bin/mk8d-engine" bash tests/test_native_preflight.sh
       - name: Stage engine-only validation artifact
         shell: bash
         run: |
