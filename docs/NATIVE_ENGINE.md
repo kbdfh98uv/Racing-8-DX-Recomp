@@ -1,5 +1,13 @@
 # Native engine: from the emulated console OS to our own runtime
 
+## Reproducibility status — 2026-12-05
+
+This document preserves measured experiments and implementation notes from earlier local engine builds (including the `local/exp` and TAS runs described below). Those observations are historical evidence about the tested build/environment; they are not a successful clean-checkout build of the current `low-spec-optimization` branch, and they are not measurements on the Intel N100 unless a particular section explicitly says so.
+
+The current branch's Linux engine workflow does not reach CMake or compilation. After all 19 integration patches are applied, `packaging/windows/fetch-fork.sh` rejects the pinned source because the authored strict-static loader files `src/frontend_common/kart_static_recomp.cpp` and `.h` are absent. The exact failure is recorded in [STRICT_STATIC_LOADER_BLOCKER.md](STRICT_STATIC_LOADER_BLOCKER.md) and [CI run 47488317038](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47488317038).
+
+Accordingly, phrases below such as “already recompiled and static” refer to the previously tested engine state, not proof that the current source/patch set can reproduce it. Do not use the historic 60-fps/TAS results as N100 benchmarks, and do not infer complete static coverage from the `SUYU_NO_JIT=ON` CMake option. Current strict-static correctness remains gated on recovering/implementing the missing loader, compiling from a clean checkout, and passing the real-game coverage acceptance test.
+
 Goal (user, 2026-11-12): no emulation left. The game's code is already recompiled and static (no JIT); what is still emulated is the
 console OS underneath it (kernel, IPC, system services) and the guest memory model. The plan replaces the Nintendo SDK's *API*
 (the `sdk` module's exported `nn::` functions, plus the C library and math functions it also provides) subsystem by subsystem with
