@@ -94,10 +94,36 @@ QList<Piece> Split(const QString& unitPath, const QString& outDir, const QSet<QB
     // place in the hot list.
     const auto is_hot = [&](const QByteArray& name) { return hot.contains(name.endsWith("_f") ? name.chopped(2) : name); };
     for (const Func& f : funcs) (is_hot(f.name) ? hot_funcs : cold).append(&f);
-    const qsizetype per = std::max<qsizetype>(1, (cold.size() + parts - 1) / parts);
+    // Balance cold compile units by generated source bytes, not block count. A few unusually
+    // large blocks can otherwise make one compiler job dominate peak RAM and wall time.
+    const int nonempty_cold_parts = std::min<int>(parts, static_cast<int>(cold.size()));
+    qsizetype remaining_cold_bytes = 0;
+    for (const Func* f : cold) remaining_cold_bytes += f->bytes;
+    qsizetype next_cold = 0;
+    QList<QList<const Func*>> cold_groups;
+    for (int k = 0; k < parts; ++k) {
+        QList<const Func*> piece;
+        if (k < nonempty_cold_parts) {
+            const int remaining_groups = nonempty_cold_parts - k;
+            const qsizetype max_end = cold.size() - (remaining_groups - 1);
+            const qsizetype target_bytes = (remaining_cold_bytes + remaining_groups - 1) / remaining_groups;
+            qsizetype piece_bytes = 0;
+            const auto distance = [](qsizetype a, qsizetype b) { return a > b ? a - b : b - a; };
+            while (next_cold < max_end) {
+                const qsizetype with_next = piece_bytes + cold[next_cold]->bytes;
+                if (!piece.isEmpty() && distance(piece_bytes, target_bytes) <= distance(with_next, target_bytes)) break;
+                piece.append(cold[next_cold++]);
+                piece_bytes = with_next;
+            }
+            remaining_cold_bytes -= piece_bytes;
+        }
+        cold_groups.append(piece);
+    }
+
     struct Group { QString name; bool hot; QList<const Func*> funcs; };
     QList<Group> groups;
-    for (int k = 0; k < parts; ++k) groups.append({QStringLiteral("%1_p%2.c").arg(stem).arg(k), false, cold.mid(k * per, per)});
+    for (int k = 0; k < parts; ++k)
+        groups.append({QStringLiteral("%1_p%2.c").arg(stem).arg(k), false, cold_groups[k]});
     if (!hot.isEmpty()) {
         // The optimiser's time grows much faster than a piece's size (measured with clang 20 at -O3: 0.5 s per MB for a 1 MB
         // piece, 1.2 s per MB at 5 MB, 3.6 s per MB at 20 MB), so the hot blocks are cut into pieces of about kHotPieceBytes, in
