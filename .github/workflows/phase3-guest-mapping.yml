@@ -1,0 +1,39 @@
+name: Phase 3 guest mapping reference
+on:
+  push:
+    branches: [low-spec-optimization-phase3-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: First-party runtime regressions
+        run: |
+          mkdir -p "$RUNNER_TEMP/phase3-runtime"
+          bash runtime/kart_runtime/tests/build_and_run.sh "$RUNNER_TEMP/phase3-runtime"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined runtime/kart_runtime/tests/test_guest_module_layout.cpp -o "$RUNNER_TEMP/guest-layout-asan"
+          "$RUNNER_TEMP/guest-layout-asan"
+      - name: Prepare exact pinned engine sources
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"
+      - name: Stage source-only loader reference
+        run: |
+          cd "$RUNNER_TEMP/fork"
+          mkdir -p "$RUNNER_TEMP/phase3-source"
+          git rev-parse HEAD > "$RUNNER_TEMP/phase3-source/PINNED_COMMIT"
+          for p in src/core/arm/recomp src/core/loader src/core/hle/kernel/k_process.cpp src/core/hle/kernel/k_process.h src/core/hle/kernel/k_page_table.cpp src/core/hle/kernel/k_page_table.h src/core/hle/kernel/k_page_table_base.cpp src/core/hle/kernel/k_page_table_base.h src/core/recompiler src/frontend_common/kart_static_recomp.cpp src/frontend_common/kart_static_recomp.h LICENSE; do
+            if [ -e "$p" ]; then cp -a --parents "$p" "$RUNNER_TEMP/phase3-source/"; fi
+          done
+          test -s "$RUNNER_TEMP/phase3-source/src/core/arm/recomp/arm_recomp.cpp"
+          test -s "$RUNNER_TEMP/phase3-source/src/core/loader/nso.cpp"
+          cd "$RUNNER_TEMP/phase3-source"
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase3-pinned-loader-source
+          path: ${{ runner.temp }}/phase3-source/
+          if-no-files-found: error
+          retention-days: 7
