@@ -16,7 +16,7 @@ Application-side tooling, launcher, profiling scripts, static module generation 
 
 ## Target architecture
 
-1. **Static recompilation toolchain:** documented guest AArch64/ABI model; build-time translation to host x86-64; branch/relocation/import resolution; deterministic native objects; machine-readable coverage report; no runtime JIT or silent fallback.
+1. **Static recompilation toolchain:** documented guest AArch64/ABI model; build-time translation to host x86-64; direct-branch/relocation/import validation; deterministic native objects; machine-readable instruction-coverage report. Runtime dispatch is allowed only to select already compiled AOT native blocks/functions (for computed branches and function pointers); it must never decode guest instructions, interpret them, or generate code during gameplay. A lookup miss fails explicitly—no interpreter/JIT fallback.
 2. **Independent runtime core:** guest address-space model; guest thread/context and scheduler; synchronization, atomics, TLS and exceptions; explicit module loader and relocations; narrow host interface.
 3. **Platform services:** implement only service contracts actually required by the title, driven by a traceable inventory and isolated behind narrow interfaces.
 4. **Native graphics:** title-focused NVN-to-Vulkan translation, not a Maxwell GPU emulator; explicit resources, command submission, synchronization and shader translation; correctness tests before optimization.
