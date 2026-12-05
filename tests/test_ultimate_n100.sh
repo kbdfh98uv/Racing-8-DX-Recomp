@@ -11,7 +11,7 @@ cat > "$kit/tools/low-spec-use-release.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == "$EXPECT_APP" && "$2" == "$EXPECT_KIT" && "$3" == "$EXPECT_PROFILE" ]]
-printf 'mode=%s batch=%s\n' "$4" "${KARTRECOMP_NATIVE_TEX_BATCH:-unset}"
+printf 'mode=%s arch=%s tune=%s batch=%s\n' "$4" "${KARTRECOMP_TARGET_ARCH:-auto}" "${KARTRECOMP_TARGET_TUNE:-default}" "${KARTRECOMP_NATIVE_TEX_BATCH:-unset}"
 SH
 cat > "$tmp/bin/vulkaninfo" <<'SH'
 #!/bin/sh
@@ -23,12 +23,28 @@ GPU0:
     driverID = DRIVER_ID_INTEL_OPEN_SOURCE_MESA
 EOF
 SH
+mkdir -p "$app/usr/lib/kartrecomp/toolchain/bin"
+cat > "$app/usr/lib/kartrecomp/toolchain/bin/clang" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$@" > "$FAKE_CLANG_ARGS"
+out=
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == -o && $# -gt 1 ]]; then out="$2"; shift 2; else shift; fi
+done
+[[ -n "$out" ]] && : > "$out"
+SH
+chmod +x "$app/usr/lib/kartrecomp/toolchain/bin/clang"
 chmod +x "$tmp/bin/vulkaninfo"
-export PATH="$tmp/bin:$PATH" EXPECT_APP="$app" EXPECT_KIT="$kit" EXPECT_PROFILE="$profile"
+export PATH="$tmp/bin:$PATH" EXPECT_APP="$app" EXPECT_KIT="$kit" EXPECT_PROFILE="$profile" FAKE_CLANG_ARGS="$tmp/clang-args"
 run=(bash "$kit/tools/ultimate-n100.sh")
 "${run[@]}" --help | grep 'NOT a rebuilt engine'
 [[ "$("${run[@]}" check "$app" "$profile")" == 'mode=check batch=unset' ]]
-[[ "$("${run[@]}" verify "$app" "$profile")" == 'mode=verify batch=unset' ]]
+[[ "$("${run[@]}" verify "$app" "$profile")" == 'mode=verify arch=auto tune=default batch=unset' ]]
+setup_sse2="$("${run[@]}" setup-sse2 "$app" "$profile" --base "$tmp/base.nsp")"
+[[ "$setup_sse2" == 'mode=setup arch=x86-64 tune=gracemont batch=unset' ]]
+grep -Fx -- '-march=x86-64' "$FAKE_CLANG_ARGS" >/dev/null
+grep -Fx -- '-mtune=gracemont' "$FAKE_CLANG_ARGS" >/dev/null
 "${run[@]}" play "$app" "$profile" | grep 'mode=play batch=4'
 KARTRECOMP_NATIVE_TEX_BATCH=12 "${run[@]}" play-baseline "$app" "$profile" | grep 'mode=play batch=unset'
 printf 'KARTRECOMP_NATIVE_TEX_BATCH=16\n' > "$profile/config/kartrecomp/launch.env"
@@ -37,4 +53,4 @@ rm "$profile/config/kartrecomp/launch.env"
 if "${run[@]}" play "$app" "$profile" extra; then echo 'extra arguments accepted' >&2; exit 1; fi
 if "${run[@]}" setup "$app" "$profile"; then echo 'missing setup arguments accepted' >&2; exit 1; fi
 if "${run[@]}" nope "$app" "$profile"; then echo 'unknown mode accepted' >&2; exit 1; fi
-echo 'Ultimate N100 wrapper smoke PASS (mock engine bridge and Vulkan probe)'
+echo 'Ultimate N100 wrapper smoke PASS (mock bridge, SSE2 profile and Vulkan probe)'
