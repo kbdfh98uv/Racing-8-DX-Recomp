@@ -192,3 +192,7 @@ The exact engine source pin was resolved in the canonical repository `suyu-emu/s
 Patch 0001 references the CMake file and the two C++ files, but adds none of them. The CI fetch script currently checks for the C++ pair and exits before CMake configuration; it does not reach the missing CMake include. Therefore, supplying only the C++ pair would not be enough: the CMake include must also be recovered, supplied or removed as part of a corrected first-party build definition.
 
 The old Windows loader in the pinned `src/suyu_cmd/suyu.cpp` is present and gives the DLL ABI reference described above. It does not supply the missing `KartStaticRecomp` adapter or a Linux `KARTRECOMP_MODULE_DIR` implementation. The repository's own `docs/PIPELINE.md` and `tools/spike/build-modules.sh` document the Linux shared-library experiment, but they are not implementation source for that adapter.
+
+## Pinned loader ABI audit
+
+The exact pinned Suyu revision has a Windows-only shared-library compatibility loader and a separate compiled-in static registry. Their interfaces and strict-mode gaps are documented in [PINNED_LOADER_ABI_AUDIT.md](PINNED_LOADER_ABI_AUDIT.md). The Windows DLL path is useful ABI evidence, but it is not the missing Linux `.so` loader or the first-party `KartStaticRecomp` implementation. Do not copy the newer Suyu static-registry ABI into this integration.
