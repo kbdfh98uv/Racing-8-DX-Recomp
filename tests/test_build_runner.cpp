@@ -65,8 +65,10 @@ private slots:
         QVERIFY(candidate[1].args.contains("-fno-fast-math"));
         QVERIFY(candidate[1].args.contains("-ffp-contract=off"));
     }
-    void targetArchOverrideIsRestrictedAndAppliedToGeneratedCode() {
+    void targetArchOverrideIsRestrictedToDetectedHostLevel() {
         const QByteArray previous = qgetenv("KARTRECOMP_TARGET_ARCH");
+        qunsetenv("KARTRECOMP_TARGET_ARCH");
+        const QString detected = BuildRunner::TargetArch();
         const auto jobs = [] { return BuildRunner::PlanCompileJobs("src", "obj", {"cold.c", "hot.c"}, {"hot.c"}); };
 
         qputenv("KARTRECOMP_TARGET_ARCH", "x86-64");
@@ -75,11 +77,25 @@ private slots:
         QVERIFY(BuildRunner::ValidTargetArch());
         QVERIFY(baseline[1].args.contains("-march=x86-64"));
 
-        qputenv("KARTRECOMP_TARGET_ARCH", "x86-64-v3");
-        const auto optional = jobs();
-        QCOMPARE(BuildRunner::TargetArch(), QString("x86-64-v3"));
-        QVERIFY(BuildRunner::ValidTargetArch());
-        QVERIFY(optional[1].args.contains("-march=x86-64-v3"));
+        if (detected == QLatin1String("x86-64-v2") || detected == QLatin1String("x86-64-v3")) {
+            qputenv("KARTRECOMP_TARGET_ARCH", "x86-64-v2");
+            const auto v2 = jobs();
+            QCOMPARE(BuildRunner::TargetArch(), QString("x86-64-v2"));
+            QVERIFY(BuildRunner::ValidTargetArch());
+            QVERIFY(v2[1].args.contains("-march=x86-64-v2"));
+        }
+
+        if (detected == QLatin1String("x86-64-v3")) {
+            qputenv("KARTRECOMP_TARGET_ARCH", "x86-64-v3");
+            const auto v3 = jobs();
+            QCOMPARE(BuildRunner::TargetArch(), QString("x86-64-v3"));
+            QVERIFY(BuildRunner::ValidTargetArch());
+            QVERIFY(v3[1].args.contains("-march=x86-64-v3"));
+        } else {
+            qputenv("KARTRECOMP_TARGET_ARCH", "x86-64-v3");
+            QCOMPARE(BuildRunner::TargetArch(), detected);
+            QVERIFY(!BuildRunner::ValidTargetArch());
+        }
 
         qputenv("KARTRECOMP_TARGET_ARCH", "native");
         const auto invalid = BuildRunner::Build({}, nullptr);
