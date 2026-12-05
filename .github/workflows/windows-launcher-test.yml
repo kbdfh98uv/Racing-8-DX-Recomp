@@ -2,6 +2,13 @@
 name: Windows launcher tests
 on:
   workflow_dispatch:
+  push:
+    branches: [low-spec-optimization]
+    paths:
+      - 'app/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/windows-launcher-test.yml'
 permissions:
   contents: read
 jobs:
