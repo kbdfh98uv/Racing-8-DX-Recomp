@@ -10,13 +10,18 @@ if [[ "$(uname -m)" != x86_64 ]]; then
   exit 0
 fi
 # x86-64 is the mandatory baseline (SSE2 is part of the x86-64 ABI).
-# Test x86-64-v3 only when the host can execute it; it is an optional AVX2/BMI2/FMA tier.
+# Add higher psABI levels only when the host and OS can execute them.
 marches=(x86-64)
+optional_levels=()
 loader=/lib64/ld-linux-x86-64.so.2
-v3_supported=0
-if [[ -x "$loader" ]] && "$loader" --help 2>&1 | grep -F 'x86-64-v3 (supported' >/dev/null; then
-  marches+=(x86-64-v3)
-  v3_supported=1
+if [[ -x "$loader" ]]; then
+  loader_caps="$("$loader" --help 2>&1)"
+  for level in x86-64-v2 x86-64-v3; do
+    if grep -F "$level (supported" <<<"$loader_caps" >/dev/null; then
+      marches+=("$level")
+      optional_levels+=("$level")
+    fi
+  done
 fi
 variants=0
 for cc in clang gcc; do
@@ -37,9 +42,9 @@ for cc in clang gcc; do
     done
   done
 done
-if [[ "$v3_supported" -eq 1 ]]; then
-  suffix=', x86-64-v3 optional'
+if [[ ${#optional_levels[@]} -gt 0 ]]; then
+  suffix=", optional levels tested: ${optional_levels[*]}"
 else
-  suffix='; x86-64-v3 unavailable'
+  suffix=", no optional ISA level detected"
 fi
 printf 'PASS: %s synthetic variants (x86-64/SSE2 baseline%s)\n' "$variants" "$suffix"
