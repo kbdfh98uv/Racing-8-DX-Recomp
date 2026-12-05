@@ -44,13 +44,13 @@ class StaticRegistryTests(unittest.TestCase):
 
             result = self.run_generator(root)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("modules: ['rtld', 'main', 'subsdk0', 'sdk', 'subsdk1', 'vendor_extra']", result.stdout)
+            self.assertIn("modules: ['rtld', 'main', 'subsdk0', 'subsdk1', 'sdk', 'vendor_extra']", result.stdout)
 
             registry = (root / "recomp_registration.c").read_text(encoding="utf-8")
             self.assertLess(registry.index('"rtld"'), registry.index('"main"'))
             self.assertLess(registry.index('"main"'), registry.index('"subsdk0"'))
-            self.assertLess(registry.index('"subsdk0"'), registry.index('"sdk"'))
-            self.assertLess(registry.index('"sdk"'), registry.index('"subsdk1"'))
+            self.assertLess(registry.index('"subsdk0"'), registry.index('"subsdk1"'))
+            self.assertLess(registry.index('"subsdk1"'), registry.index('"sdk"'))
             self.assertIn("suyu_recomp_static_modules_v4", registry)
             self.assertIn("suyu_recomp_static_guard_v2", registry)
             self.assertIn("suyu_recomp_static_fastmem_v1", registry)
