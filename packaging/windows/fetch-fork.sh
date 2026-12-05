@@ -56,7 +56,7 @@ diff -qr -- "$runtime" "$source/src/kart_runtime" >/dev/null
 # The engine's strict-static loader is required by CMake and suyu.cpp.
 # A clean checkout must contain the real implementation, not a generated stub.
 missing=()
-for f in src/frontend_common/kart_static_recomp.cpp src/frontend_common/kart_static_recomp.h; do
+for f in src/frontend_common/kart_static_recomp.cpp src/frontend_common/kart_static_recomp.h src/kartrecomp_static_recomp.cmake; do
   [[ -s "$source/$f" ]] || missing+=("$f")
 done
 if (("${#missing[@]}")); then
