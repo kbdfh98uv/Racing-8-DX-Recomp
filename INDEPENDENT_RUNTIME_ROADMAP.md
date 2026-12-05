@@ -56,3 +56,10 @@ The host-code build selection now uses complete x86-64 psABI ISA-level detection
 The synthetic codegen test now always exercises the x86-64/SSE2 baseline and conditionally adds x86-64-v2/v3 variants only when executable on the test host. The N100 kit adds an explicit `setup-sse2` profile, holding Gracemont tuning constant so the SSE2 and v3 builds can be compared as an ISA A/B test. See [N100_BENCHMARK_PLAN.md](docs/N100_BENCHMARK_PLAN.md) for the acceptance gates, reproducible run protocol and metrics.
 
 This is an ISA-safety/test improvement, not evidence that the engine pipeline builds or that MK8D runs on the N100. The static loader files remain the active clean-checkout blocker.
+
+
+## Exporter ownership gate — 2026-12-05
+
+The current codebase has a first-party launcher/setup pipeline, native generated-C compiler, post-export optimization tools and standalone `runtime/kart_runtime`. It does **not** yet own the actual AArch64 translator: `app/src/setup_pipeline.cpp` invokes the external `paths.exporter` executable, and tools such as `recomp-chain.py` / `recomp-regcache.py` post-process generated C after the export. The exporter source remains external/Suyu-derived.
+
+The next independent-backend milestone is therefore not adding more C post-processors. It is a first-party NSO/ELF input and metadata reader, AArch64 decoder/semantic lowering, branch/relocation recovery, deterministic native module emitter and machine-readable per-PC coverage report. See [EXPORTER_OWNERSHIP_BOUNDARY.md](docs/EXPORTER_OWNERSHIP_BOUNDARY.md) for the evidence and staged plan. Until this replaces `paths.exporter`, the project must be described as using a Suyu-derived exporter with first-party surrounding components—not as an independent recompilation toolchain.
