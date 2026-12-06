@@ -102,16 +102,47 @@ def decode(w, pc):
     # Integer signed-offset unscaled / pre-index / post-index forms.
     if w&0x3f200000==0x38000000:
         opc=(w>>22)&3; mode=(w>>10)&3; size=1<<((w>>30)&3)
-        if opc in (0,1) and mode!=2 and not (mode and rn!=31 and rn==rd):
-            return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':signed((w>>12)&511,9),'mode':mode})
+        if (opc<2 or size<4 or (size==4 and opc==2)) and mode!=2 and not (mode and rn!=31 and rn==rd):
+            return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':signed((w>>12)&511,9),'mode':mode,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
+    # System registers in the existing guest-context ABI.
+    sysregs={0xd53bd040:'tpidr_el0',0xd53bd060:'tpidrro_el0',
+             0xd53b4400:'fpcr',0xd53b4420:'fpsr',0xd53b4200:'nzcv'}
+    sys=w&0xffffffe0
+    if sys in sysregs:return Instruction('MRS',{'rt':rd,'register':sysregs[sys]})
+    if sys|0x00200000 in sysregs and sys&0xffe00000==0xd5000000 and sys!=0xd51bd060:
+        return Instruction('MSR',{'rt':rd,'register':sysregs[sys|0x00200000]})
+    # EXTR and add/subtract with extended operand.
+    if w&0x1fa00000==0x0b200000:
+        option=(w>>13)&7; amount=(w>>10)&7
+        if amount<=4:
+            op='SUB' if w&(1<<30) else 'ADD'; flags=bool(w&(1<<29))
+            return Instruction(op+'_EXT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'option':option,'amount':amount,'width':width,'set_flags':flags})
+    if w&0x1fe0fc00==0x1a000000:
+        return Instruction('SBC' if w&(1<<30) else 'ADC',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':width,'set_flags':bool(w&(1<<29))})
+    if w&0x7fa00000==0x13800000 and ((w>>22)&1)==sf:
+        amount=(w>>10)&63
+        if amount<width:return Instruction('EXTR',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'amount':amount,'width':width})
+    unary={0x5ac00000:'RBIT',0x5ac00400:'REV16',0x5ac00800:'REV32',0x5ac00c00:'REV64',0x5ac01000:'CLZ',0x5ac01400:'CLS'}
+    key=w&0x7ffffc00
+    if key in unary and (sf or key!=0x5ac00c00):
+        return Instruction(unary[key],{'rd':rd,'rn':rn,'width':width})
+    # Integer literal loads, excluding SIMD and prefetch.
+    if w&0x3f000000==0x18000000:
+        opc=(w>>30)&3
+        if opc!=3:return Instruction('LDR_LITERAL',{'rt':rd,'address':target(signed((w>>5)&0x7ffff,19)*4),'bytes':8 if opc==1 else 4,'width':32 if opc==0 else 64,'signed':opc==2})
+    if w&0x3f200c00==0x38200800:
+        opc=(w>>22)&3;size=1<<((w>>30)&3);option=(w>>13)&7
+        if option in (2,3,6,7) and (opc<2 or size<4 or (size==4 and opc==2)):
+            return Instruction('STR' if opc==0 else 'LDR',{'rt':rd,'rn':rn,'bytes':size,'offset':0,'rm':(w>>16)&31,'option':option,
+                  'amount':((w>>30)&3) if w&(1<<12) else 0,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
     if w&0x1f000000==0x10000000:
         imm=signed(((w>>5)&0x7ffff)*4+((w>>29)&3),21)
         page=bool(w>>31)
         return Instruction('ADRP' if page else 'ADR',{'rd':rd,'address':(((pc&~4095)+(imm<<12)) if page else pc+imm)&MASK})
     if w&0x3f000000==0x39000000:
         opc=(w>>22)&3; size=1<<((w>>30)&3)
-        if opc in (0,1):
-            return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size})
+        if opc<2 or size<4 or (size==4 and opc==2):
+            return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
     if w==0xd503201f:return Instruction('NOP')
     if w&0xffe0001f==0xd4000001:return Instruction('SVC',{'imm':(w>>5)&0xffff},'trap')
     return Instruction('UNSUPPORTED',{'word':w},'unsupported')

@@ -75,6 +75,34 @@ static inline uint64_t aot_div(uint64_t a,uint64_t b,unsigned width,int is_signe
     const uint64_t q=(na?(-a&mask):a)/(nb?(-b&mask):b);
     return ((na!=nb)?-q:q)&mask;
 }
+static inline uint64_t aot_extend(uint64_t x,unsigned bits,int sign) {
+    if(bits==64)return x;
+    const uint64_t mask=(UINT64_C(1)<<bits)-1,top=UINT64_C(1)<<(bits-1);
+    x&=mask;return sign&& (x&top)?x|~mask:x;
+}
+static inline uint64_t aot_extreg(uint64_t x,unsigned option,unsigned shift) {
+    return aot_extend(x,8u<<(option&3),option>=4)<<shift;
+}
+static inline uint64_t aot_carry(GuestContext*c,uint64_t a,uint64_t b,unsigned width,int sub,int flags) {
+    const uint64_t mask=width==32?UINT32_MAX:UINT64_MAX,sign=UINT64_C(1)<<(width-1);
+    a&=mask;b&=mask;if(sub)b^=mask;
+    const uint64_t cin=c->c!=0,first=(a+b)&mask,result=(first+cin)&mask;
+    if(flags){c->n=(result&sign)!=0;c->z=result==0;c->c=first<a||result<first;
+              c->v=((~(a^b)&(a^result)&sign)!=0);}
+    return result;
+}
+static inline uint64_t aot_unary(uint64_t x,unsigned width,unsigned kind) {
+    uint64_t mask=width==32?UINT32_MAX:UINT64_MAX; x&=mask;
+    if(kind==0){uint64_t y=0;for(unsigned i=0;i<width;++i)y|=((x>>i)&1)<<(width-1-i);return y;}
+    if(kind>=1&&kind<=3){
+        unsigned group=1u<<kind;uint64_t y=0;
+        for(unsigned i=0;i<width/8;++i)y|=((x>>(8*i))&255)<<(8*((i/group)*group+group-1-i%group));
+        return y&mask;
+    }
+    if(kind==5&&x&(UINT64_C(1)<<(width-1)))x=(~x)&mask;
+    unsigned n=0;for(unsigned i=width;i>0&&!(x&(UINT64_C(1)<<(i-1)));--i)++n;
+    return kind==5?n-1:n;
+}
 static inline int aot_cond(const GuestContext*c,unsigned cond) {
     int yes;
     switch(cond>>1){

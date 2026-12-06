@@ -65,19 +65,46 @@ def lower(ins):
     elif op=='SHIFT_VAR':
         w=o['width']
         out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
+    elif op in ('MRS','MSR'):
+        name=o['register']
+        if op=='MRS':
+            value='((uint64_t)c->n<<31)|((uint64_t)c->z<<30)|((uint64_t)c->c<<29)|((uint64_t)c->v<<28)' if name=='nzcv' else 'c->'+name
+            out.append(wr(o['rt'],'('+value+')'))
+        elif name=='nzcv':
+            out.append(f'uint64_t bits={reg(o["rt"])};c->n=(bits>>31)&1;c->z=(bits>>30)&1;c->c=(bits>>29)&1;c->v=(bits>>28)&1;')
+        else:
+            out.append(f'c->{name}={reg(o["rt"])};')
+    elif op in ('ADD_EXT','SUB_EXT'):
+        w=o['width']; flags=o['set_flags']
+        value=f'aot_extreg({reg(o["rm"])},{o["option"]},{o["amount"]})'
+        out.append(wr(o['rd'],f'aot_arithmetic(c,{reg(o["rn"],w,True)},{value},{w},{int(op=="SUB_EXT")},{int(flags)})',w,not flags))
+    elif op in ('ADC','SBC'):
+        w=o['width']
+        out.append(wr(o['rd'],f'aot_carry(c,{reg(o["rn"],w)},{reg(o["rm"],w)},{w},{int(op=="SBC")},{int(o["set_flags"])})',w))
+    elif op=='EXTR':
+        w=o['width']; n=o['amount']; lo=reg(o['rm'],w)
+        value=f'(({lo}>>{n})|({reg(o["rn"],w)}<<{w-n}))' if n else lo
+        out.append(wr(o['rd'],value,w))
+    elif op in ('RBIT','REV16','REV32','REV64','CLZ','CLS'):
+        w=o['width']; kind=('RBIT','REV16','REV32','REV64','CLZ','CLS').index(op)
+        out.append(wr(o['rd'],f'aot_unary({reg(o["rn"],w)},{w},{kind})',w))
+    elif op=='LDR_LITERAL':
+        size=o['bytes']; out.append(f'uint64_t value=aot_load(c,{pc_expr(o["address"])},{size});if(c->halted)return;')
+        out.append(wr(o['rt'],f'aot_extend(value,{size*8},{int(o["signed"])})',o['width']))
     elif op in ('ADR','ADRP'):
         out.append(wr(o['rd'],pc_expr(o['address'])))
     elif op in ('LDR','STR','LDP','STP'):
         size=o['bytes']; mode=o.get('mode',2)
         # Capture address before changing any register. Only commit writeback
         # after successful accesses; pair loads commit both registers together.
-        out.append(f'uint64_t updated={reg(o["rn"],64,True)}+{u(o["offset"])};')
+        offset=f'aot_extreg({reg(o["rm"])},{o["option"]},{o["amount"]})' if 'rm' in o else u(o['offset'])
+        out.append(f'uint64_t updated={reg(o["rn"],64,True)}+{offset};')
         out.append(f'uint64_t address={reg(o["rn"],64,True) if mode==1 else "updated"};')
-        width=64 if size==8 else 32
+        width=o.get('width',64 if size==8 else 32)
         if op in ('LDR','LDP'):
             out.append(f'uint64_t value=aot_load(c,address,{size}); if(c->halted)return;')
             if op=='LDP':out.append(f'uint64_t value2=aot_load(c,address+{size},{size}); if(c->halted)return;')
-            out.append(wr(o['rt'],f'(value&{u((1<<(size*8))-1)})',width))
+            out.append(wr(o['rt'],f'aot_extend(value,{size*8},{int(o.get("signed",False))})',width))
             if op=='LDP':out.append(wr(o['rt2'],'value2',width))
         else:
             out.append(f'aot_store(c,address,{size},{reg(o["rt"],width)}); if(c->halted)return;')

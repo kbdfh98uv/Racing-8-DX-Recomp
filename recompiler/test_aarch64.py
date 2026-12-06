@@ -15,7 +15,7 @@ class DecoderTests(unittest.TestCase):
             with self.subTest(word=hex(word)):self.assertEqual(decode(word,0x1000).op,op)
         self.assertEqual(decode(0x17ffffff,0x1000).target,0xffc)
         self.assertEqual(decode(0xd2800540,0).operands['imm'],42)
-        self.assertEqual(decode(0xf9400040,0).operands,dict(rt=0,rn=2,bytes=8,offset=0))
+        self.assertEqual(decode(0xf9400040,0).operands,dict(rt=0,rn=2,bytes=8,offset=0,signed=False,width=64))
     def test_register_families(self):
         for word,op in ((0x8b020c20,'ADD_REG'),(0xcb020c20,'SUB_REG'),(0xab020020,'ADDS_REG'),
                         (0x8a020020,'AND_REG'),(0xaa020020,'ORR_REG'),(0xca020020,'EOR_REG'),
@@ -23,6 +23,17 @@ class DecoderTests(unittest.TestCase):
             self.assertEqual(decode(word,0).op,op)
         self.assertEqual(decode(0x0b028020,0).op,'UNSUPPORTED') # 32-bit shift >=32
         self.assertEqual(decode(0x8bc20020,0).op,'UNSUPPORTED') # reserved ADD shift
+    def test_system_and_addressing(self):
+        cases={0xd53bd040:'MRS',0xd51bd041:'MSR',0xd53bd062:'MRS',0xd53b4403:'MRS',
+               0xd51b4404:'MSR',0xd53b4425:'MRS',0xd51b4426:'MSR',0xd53b4207:'MRS',
+               0xd51b4208:'MSR',0xb9800820:'LDR',0x39800420:'LDR',0x39c00420:'LDR',
+               0x79800420:'LDR',0xf8627820:'LDR',0xb862d820:'LDR',0xb8a25820:'LDR',
+               0x58fffe03:'LDR_LITERAL',0x98fffde3:'LDR_LITERAL',0x8b22cfe0:'ADD_EXT',
+               0x9a020020:'ADC',0x7a020020:'SBC',0xdac01020:'CLZ',0xdac00020:'RBIT',
+               0xdac00c20:'REV64',0x5ac00420:'REV16',0xdac00820:'REV32',0x93c24420:'EXTR'}
+        for word,op in cases.items():
+            with self.subTest(word=hex(word)):self.assertEqual(decode(word,0x1000).op,op)
+        self.assertEqual(decode(0xd51bd060,0).op,'UNSUPPORTED')
     def test_cfg_skips_metadata(self):
         image=parse(nso())
         graph=discover(image)
