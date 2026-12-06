@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build a first-party experimental native ExeFS bundle, without Suyu.
+This is deliberately not a production ABI6 manifest.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from inspect_image import parse, ImageError, require, LIMIT
+from emit_c import generate
+
+NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f,'sha256').hexdigest()
+
+def build(exefs, output, cc='cc', roots=None):
+    exefs=Path(exefs).resolve(strict=True); output=Path(output).absolute()
+    require(exefs.is_dir(),'expected ExeFS directory')
+    require(not output.exists() and not output.is_symlink(),'output already exists')
+    require(not output.is_relative_to(exefs),'output must be outside input directory')
+    require((exefs/'main').is_file(),'missing main NSO')
+    roots=roots or {}
+    require(all(k in NAMES for k in roots),'unknown module root name')
+    sources=[]
+    for name in NAMES:
+        src=exefs/name
+        if src.exists() or src.is_symlink():
+            require(src.is_file() and not src.is_symlink(),f'invalid module {name}')
+            require(src.stat().st_size<=LIMIT,f'module too large: {name}')
+            sources.append((name,src))
+    require(set(roots).issubset({n for n,_ in sources}),'root supplied for absent module')
+    # This tool targets the portable x86-64 baseline with GCC or Clang.
+    compiler=shutil.which(cc)
+    require(compiler is not None,'C compiler not found')
+    triple=subprocess.check_output([compiler,'-dumpmachine'],text=True,timeout=15).strip()
+    require(triple.startswith('x86_64') and ('linux' in triple or 'mingw' in triple),
+            f'unsupported compiler target: {triple}')
+    suffix='.dll' if 'mingw' in triple else '.so'
+    flags=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared']
+    if suffix=='.so':flags+=['-fPIC','-fvisibility=hidden']
+    output.mkdir(parents=True,exist_ok=False)
+    try:
+        entries=[]
+        for name,src in sources:
+            raw=src.read_bytes()
+            im=parse(raw)
+            require(im.kind=='NSO0',f'expected NSO0 for {name}')
+            code,graph=generate(im,roots.get(name,()))
+            dest=output/name;dest.mkdir()
+            c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
+            header=dest/'aot_context.h'
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'),header)
+            native=output/('recompiled_'+('image' if name=='main' else name)+suffix)
+            subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
+            metadata=im.report()
+            metadata.update(dict(translated=len(graph['instructions']),blocks=len(graph['blocks']),
+                                 unresolved=graph['unresolved'],complete=False))
+            report=dest/'image.json'
+            report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
+            entries.append(dict(name=name,filename=native.name,entry=im.entry,
+                input_sha256=hashlib.sha256(raw).hexdigest(),source_sha256=digest(c),
+                context_sha256=digest(header),native_sha256=digest(native),metadata_sha256=digest(report),
+                translated=len(graph['instructions']),blocks=len(graph['blocks'])))
+            del raw,im,code,graph,metadata
+        manifest=dict(format='kart-experimental-aot-1',guest_context_abi=6,
+                      engine_compatible=False,coverage_complete=False,
+                      compiler_target=triple,compiler_flags=flags,modules=entries)
+        (output/'bundle.experimental.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n',encoding='utf-8')
+        return manifest
+    except BaseException:
+        # Only clean the directory this invocation created.
+        shutil.rmtree(output)
+        raise
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--exefs',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
+    p.add_argument('--cc',default=os.environ.get('CC','cc'))
+    p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
+    a=p.parse_args()
+    try:
+        roots={}
+        for item in a.root:
+            name,sep,addr=item.partition('=')
+            require(sep and name in NAMES,'invalid --root; expected module=address')
+            roots.setdefault(name,[]).append(int(addr,0))
+        manifest=build(a.exefs,a.out,a.cc,roots)
+        print(json.dumps(manifest,sort_keys=True,indent=2))
+    except (OSError,ValueError,subprocess.SubprocessError) as exc:
+        p.exit(2,f'build bundle: {exc}\n')
+
+if __name__=='__main__':main()

@@ -33,3 +33,11 @@ The decoder and emitter also support shifted-register ADD/SUB and their flag-set
 ## Native basic blocks and integer function support
 
 The emitter now groups straight-line instructions in a native C body per recovered block. Each known PC keeps a native entry wrapper for indirect entry or budget resumption; the existing instruction budget is charged inside the body, not once per fused block. Added logical immediates, bitfields, conditional selects, integer divide, variable shifts, unscaled/pre/post-index loads/stores and stack register pairs. These are initial integer semantics only; the full guest memory ABI, exact fault semantics, floating point/NEON, atomics and game coverage remain open.
+
+## Multi-module native bundle
+
+```sh
+python3 recompiler/build_bundle.py --exefs /private/exefs --out /tmp/native-bundle --cc gcc
+```
+
+The builder compiles rtld, main, subsdk0..9 and sdk in canonical order, one module at a time to bound compiler concurrency. Each module has its generated C, context header, native shared library, metadata and unresolved-edge report. The experimental manifest records source/input/native hashes. Failed builds remove only the newly created output. It does not emit the production module.json or claim full ABI6 compatibility. On Linux and MinGW-targeted GCC/Clang it uses the x86-64 baseline; Windows runtime testing remains deferred. It does not apply module relocations itself.
