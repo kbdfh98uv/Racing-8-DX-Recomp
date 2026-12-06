@@ -25,7 +25,7 @@ QString MakeEngine(const QTemporaryDir& d) {
             "  imports) sleep 0.3; frames 60; report 2000000000 0 '' 0 1; sleep 30;;\n"
             "  miss) sleep 0.3; frames 60; report 2000000000 0 '' 1; sleep 30;;\n"
             "  duplicate) sleep 0.3; frames 60; report 2000000000 0 '  static blocks executed : 2000000000\\n'; sleep 30;;\n"
-            "  truncated) sleep 0.3; frames 60; report 2000000000 0 ''; sed -i '$d' \"$cov\"; sleep 30;;\n"
+            "  truncated) sleep 0.3; frames 60; printf '=== RECOMP EXECUTION COVERAGE ===\\n  static blocks executed : 2000000000\\n  static -> JIT : 0 (0 lookup miss, 0 unimplemented opcode)\\n' > \"$cov\"; sleep 30;;\n"
             "  early) echo 'cannot open the update' >&2; exit 3;;\n"
             "  slow) sleep 0.3; report 5 0 ''; sleep 30;;\n"
             "  silent) sleep 30;;\n"

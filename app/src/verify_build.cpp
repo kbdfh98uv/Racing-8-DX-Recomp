@@ -13,7 +13,7 @@
 
 namespace {
 // Blocks run by the guest when the title is in its main loop (a real boot runs billions within a minute); far above the loader's own work.
-constexpr qint64 kMainLoopBlocks = 1'000'000'000;
+constexpr quint64 kMainLoopBlocks = 1'000'000'000;
 
 struct Coverage {
     bool present = false;
@@ -135,7 +135,7 @@ VerifyResult VerifyBuild(const QString& engine, const DataLayout& layout, int ti
     QElapsedTimer clock;
     clock.start();
     qint64 main_loop_at = -1;   // when the main loop was first seen (ms on `clock`)
-    qint64 main_loop_blocks = 0; // blocks run at that point
+    quint64 main_loop_blocks = 0; // blocks run at that point
     while (clock.elapsed() < timeoutSec * 1000LL) {
         if (cancel && cancel->load()) { stop(); return {false, QStringLiteral("Cancelled.")}; }
         if (p.waitForFinished(250)) {
@@ -167,7 +167,7 @@ VerifyResult VerifyBuild(const QString& engine, const DataLayout& layout, int ti
             main_loop_at = clock.elapsed();
             main_loop_blocks = c.blocks;
         }
-        if (main_loop_at >= 0 && clock.elapsed() - main_loop_at >= kRunningMs && c.blocks > main_loop_blocks + kMainLoopBlocks) {
+        if (main_loop_at >= 0 && clock.elapsed() - main_loop_at >= kRunningMs && c.blocks >= main_loop_blocks && c.blocks - main_loop_blocks > kMainLoopBlocks) {
             stop();
             return {true, {}};
         }
