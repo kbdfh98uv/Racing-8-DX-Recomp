@@ -135,6 +135,8 @@ public:
         }
         Check(seen_dir.size()==dirs.size()&&seen_file.size()==files.size(),"RomFS orphaned records");
     }
+    uint64_t RawSize() const{return size_;}
+    void ReadRaw(uint64_t offset,std::span<uint8_t> dst){ReadAt(offset,dst);}
     size_t FileCount() const{return files_.size();}
     bool Exists(std::string_view path) const{return files_.contains(path);}
     uint64_t FileSize(std::string_view path) const{

@@ -3,6 +3,8 @@
 #include "aot_dispatch.h"
 #include "guest_context_abi.h"
 #include "experimental_scheduler.h"
+#include "native_storage_ipc.h"
+#include <memory>
 #include <chrono>
 #include <thread>
 #include <algorithm>
@@ -130,7 +132,7 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
 API int kart_experimental_process(const NativeModule* modules,size_t count,
     unsigned expected,const Region* regions,size_t region_count,
     GuestContextView* initial,uint8_t* bytes,uint64_t base,uint64_t size,
-    uint64_t return_pc,int quantum,uint64_t timeout_ms,uint64_t tls_base,uint64_t heap_base,uint64_t heap_capacity) {
+    uint64_t return_pc,int quantum,uint64_t timeout_ms,uint64_t tls_base,uint64_t heap_base,uint64_t heap_capacity,const char* romfs_path) {
     using S=KartRuntime::ExperimentalScheduler;
     using Clock=std::chrono::steady_clock;
     AotDispatch dispatch;
@@ -152,6 +154,14 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
         std::memset(bytes+(address-base),0,S::TlsSize);
         return address;
     };
+    std::unique_ptr<KartRuntime::NativeRomFs> romfs;
+    std::unique_ptr<KartRuntime::NativeStorageIpc> ipc;
+    if(romfs_path){
+        try{
+            romfs=std::make_unique<KartRuntime::NativeRomFs>(romfs_path);
+            ipc=std::make_unique<KartRuntime::NativeStorageIpc>(*romfs);
+        }catch(const std::exception&){return 5;}
+    }
     S scheduler;
     if(!scheduler.Initialize(*initial,init_tls(0)))return 5;
     int remaining=initial->chain_budget;
@@ -163,6 +173,21 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
     const auto valid_stack=[&](uint64_t sp){return sp>=16&&!(sp&15)&&memory.allowed(sp-8,8,2);};
     const auto handle_service=[&](unsigned i){
         auto& state=scheduler.threads[i].context;
+        if(ipc){
+            using I=KartRuntime::NativeStorageIpc;
+            const auto access=[&](uint64_t address,uint64_t length,unsigned perm)->uint8_t*{
+                return memory.contains(address,length,perm)?bytes+(address-base):nullptr;
+            };
+            if(state.pending_svc==0x1f||state.pending_svc==0x21){
+                const auto result=state.pending_svc==0x1f?ipc->Connect(state,access):ipc->Send(state,access);
+                if(result==I::Result::Unsupported)return S::Service::Unsupported;
+                if(result==I::Result::Rejected)return S::Service::Rejected;
+                state.pending_svc=UINT64_MAX;return S::Service::Resume;
+            }
+            if(state.pending_svc==0x16&&ipc->Owns(state.x[0])){
+                ipc->Close(state.x[0]);state.x[0]=0;state.pending_svc=UINT64_MAX;return S::Service::Resume;
+            }
+        }
         if(state.pending_svc==1){ // SetHeapSize: X1 size; X0 result, X1 address.
             const uint64_t requested=state.x[1];
             if(!heap_capacity||requested>heap_capacity||(requested&(heap_granule-1)))return S::Service::Rejected;
