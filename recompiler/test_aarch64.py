@@ -34,6 +34,15 @@ class DecoderTests(unittest.TestCase):
         for word,op in cases.items():
             with self.subTest(word=hex(word)):self.assertEqual(decode(word,0x1000).op,op)
         self.assertEqual(decode(0xd51bd060,0).op,'UNSUPPORTED')
+    def test_simd_encodings(self):
+        cases={0x9e660020:'FMOV_BITS',0x9e670020:'FMOV_BITS',0x1e260020:'FMOV_BITS',
+               0x1e270020:'FMOV_BITS',0x1e604020:'FMOV_BITS',0x1e204020:'FMOV_BITS',
+               0x3dc00420:'VLDR',0x3d800420:'VSTR',0xfd400420:'VLDR',0xbd000420:'VSTR',
+               0x4e221c20:'VLOGIC',0x0ea21c20:'VLOGIC',0x6e221c20:'VLOGIC',0x4e621c20:'VLOGIC',
+               0x4ea28420:'VINT',0x6e628420:'VINT',0x4ea29c20:'VINT',0x4e040c20:'VDUP',
+               0x4e080c20:'VDUP',0x0e143c20:'VUMOV',0x4e183c20:'VUMOV',0x4e141c20:'VINS'}
+        for word,op in cases.items():
+            with self.subTest(word=hex(word)):self.assertEqual(decode(word,0).op,op)
     def test_cfg_skips_metadata(self):
         image=parse(nso())
         graph=discover(image)

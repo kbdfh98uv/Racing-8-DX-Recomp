@@ -103,6 +103,30 @@ static inline uint64_t aot_unary(uint64_t x,unsigned width,unsigned kind) {
     unsigned n=0;for(unsigned i=width;i>0&&!(x&(UINT64_C(1)<<(i-1)));--i)++n;
     return kind==5?n-1:n;
 }
+/* Integer-only SIMD operations use explicit byte lanes. The supported
+ * host targets are little-endian x86-64; no FP state is approximated. */
+static inline uint64_t aot_lane(const uint64_t v[2],unsigned bytes,unsigned index) {
+    uint64_t x=0;memcpy(&x,(const uint8_t*)v+bytes*index,bytes);return x;
+}
+static inline void aot_set_lane(uint64_t v[2],unsigned bytes,unsigned index,uint64_t value) {
+    memcpy((uint8_t*)v+bytes*index,&value,bytes);
+}
+static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
+        aot_set_lane(result,bytes,i,op==0?a+b:op==1?a-b:a*b);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned op) {
+    uint64_t result[2]={0,0};
+    for(unsigned i=0;i<total/8;++i){
+        uint64_t a=c->vreg[rn][i],b=c->vreg[rm][i];
+        result[i]=op==0?a&b:op==1?a|b:op==2?a^b:a&~b;
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 static inline int aot_cond(const GuestContext*c,unsigned cond) {
     int yes;
     switch(cond>>1){

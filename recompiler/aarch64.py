@@ -143,6 +143,41 @@ def decode(w, pc):
         opc=(w>>22)&3; size=1<<((w>>30)&3)
         if opc<2 or size<4 or (size==4 and opc==2):
             return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
+    # FMOV bit transfers and scalar register copies, not FP arithmetic.
+    key=w&0xfffffc00
+    if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):
+        direction='to_gpr' if key in (0x9e660000,0x1e260000) else 'from_gpr' if key in (0x9e670000,0x1e270000) else 'scalar'
+        return Instruction('FMOV_BITS',{'rd':rd,'rn':rn,'width':64 if key in (0x9e660000,0x9e670000,0x1e604000) else 32,'direction':direction})
+    # SIMD logical and lane-wise integer operations. Q=0 clears high half.
+    key=w&0xbfe0fc00
+    logical={0x0e201c00:'AND',0x0ea01c00:'ORR',0x2e201c00:'EOR',0x0e601c00:'BIC'}
+    if key in logical:
+        return Instruction('VLOGIC',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':16 if w&(1<<30) else 8,'kind':logical[key]})
+    key=w&0xbf20fc00
+    integer={0x0e208400:'ADD',0x2e208400:'SUB',0x0e209c00:'MUL'}
+    if key in integer:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if not (size==8 and (total==8 or integer[key]=='MUL')):
+            return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # DUP from general register, UMOV and INS general register forms.
+    key=w&0xbfe0fc00
+    if key in (0x0e000c00,0x0e003c00,0x0e001c00):
+        imm=(w>>16)&31;q=bool(w&(1<<30))
+        if imm:
+            size=imm&-imm;lane=imm//(2*size)
+            if size in (1,2,4,8) and lane<16//size:
+                if key==0x0e000c00 and lane==0 and (q or size<8):
+                    return Instruction('VDUP',{'rd':rd,'rn':rn,'bytes':16 if q else 8,'lane':size})
+                if key==0x0e003c00 and ((q and size==8) or (not q and size<=4)):
+                    return Instruction('VUMOV',{'rd':rd,'rn':rn,'lane':size,'index':lane})
+                if key==0x0e001c00 and q:
+                    return Instruction('VINS',{'rd':rd,'rn':rn,'lane':size,'index':lane})
+    # SIMD unsigned immediate load/store: B,H,S,D,Q.
+    if w&0x3f000000==0x3d000000:
+        opc=(w>>22)&3; size=1<<((w>>30)&3)
+        if opc<2 or size==1:
+            if opc>=2:size=16
+            return Instruction('VLDR' if opc&1 else 'VSTR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'mode':2})
     if w==0xd503201f:return Instruction('NOP')
     if w&0xffe0001f==0xd4000001:return Instruction('SVC',{'imm':(w>>5)&0xffff},'trap')
     return Instruction('UNSUPPORTED',{'word':w},'unsupported')

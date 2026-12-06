@@ -65,6 +65,38 @@ def lower(ins):
     elif op=='SHIFT_VAR':
         w=o['width']
         out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
+    elif op=='FMOV_BITS':
+        w=o['width'];rd=o['rd'];rn=o['rn']
+        if o['direction']=='to_gpr':out.append(wr(rd,f'c->vreg[{rn}][0]',w))
+        else:
+            value=reg(rn,w) if o['direction']=='from_gpr' else f'c->vreg[{rn}][0]'
+            out.append(f'c->vreg[{rd}][0]=({value})&{u((1<<w)-1)};c->vreg[{rd}][1]=0;')
+    elif op in ('VLOGIC','VINT'):
+        if op=='VLOGIC':
+            kind=('AND','ORR','EOR','BIC').index(o['kind'])
+            out.append(f'aot_vec_logical(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{kind});')
+        else:
+            kind=('ADD','SUB','MUL').index(o['kind'])
+            out.append(f'aot_vec_int(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VDUP':
+        rd=o['rd'];size=o['lane']
+        out.append(f'uint64_t lane={reg(o["rn"],64 if size==8 else 32)}; c->vreg[{rd}][0]=0;c->vreg[{rd}][1]=0;')
+        out.extend(f'aot_set_lane(c->vreg[{rd}],{size},{i},lane);' for i in range(o['bytes']//size))
+    elif op=='VUMOV':
+        size=o['lane'];out.append(wr(o['rd'],f'aot_lane(c->vreg[{o["rn"]}],{size},{o["index"]})',64 if size==8 else 32))
+    elif op=='VINS':
+        size=o['lane'];out.append(f'aot_set_lane(c->vreg[{o["rd"]}],{size},{o["index"]},{reg(o["rn"],64 if size==8 else 32)});')
+    elif op in ('VLDR','VSTR'):
+        size=o['bytes'];rt=o['rt']
+        out.append(f'uint64_t address={reg(o["rn"],64,True)}+{u(o["offset"])};')
+        if op=='VLDR':
+            out.append(f'uint64_t lo=aot_load(c,address,{min(size,8)});if(c->halted)return;')
+            if size==16:out.append('uint64_t hi=aot_load(c,address+8,8);if(c->halted)return;')
+            else:out.append('uint64_t hi=0;')
+            out.append(f'c->vreg[{rt}][0]=lo&{u((1<<(min(size,8)*8))-1)};c->vreg[{rt}][1]=hi;')
+        else:
+            out.append(f'aot_store(c,address,{min(size,8)},c->vreg[{rt}][0]);if(c->halted)return;')
+            if size==16:out.append(f'aot_store(c,address+8,8,c->vreg[{rt}][1]);if(c->halted)return;')
     elif op in ('MRS','MSR'):
         name=o['register']
         if op=='MRS':

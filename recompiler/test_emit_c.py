@@ -73,4 +73,18 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual((c.pc,c.x[31],c.x[29],mem[2],mem[3]),(0x10008,0x20010,0x20010,17,0x30000))
                 c.chain_budget=3;lib.recomp_image_run_slice(C.byref(c))
                 self.assertEqual((c.x[0],c.pc,c.x[31],c.x[29],c.chain_budget),(42,0x30000,0x20020,17,0))
+    def test_simd_native_lanes(self):
+        # dup v0.4s,w1; add v0.4s,v0.4s,v0.4s;
+        # mov w0,v0.s[2]; ret
+        im=image([0x4e040c20,0x4ea08400,0x0e143c00,0xd65f03c0])
+        code,_=generate(im)
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                c=Context();c.pc=0x10000;c.x[1]=0x80000001;c.x[30]=0x30000;c.pending_svc=2**64-1;c.chain_budget=4
+                lib.recomp_image_run_slice(C.byref(c))
+                self.assertEqual((c.x[0],c.vreg[0][0],c.vreg[0][1],c.pc),(2,0x200000002,0x200000002,0x30000))
 if __name__=='__main__':unittest.main()
