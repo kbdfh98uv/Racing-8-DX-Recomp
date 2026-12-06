@@ -32,11 +32,15 @@ echo "    exit $rc after $(( $(date +%s) - start )) s"
 data="$fresh/home/.local/share/kartrecomp"
 [ -f "$data/module/module.json" ] && [ -f "$data/module/recompiled_image.so" ] || { echo "FAIL: no verified module after setup"; exit 1; }
 echo "[2/3] playing for $play s"
+# Setup itself boots for verification. Never accept its old coverage as evidence of this run.
+rm -f "$data/log/recomp_coverage.txt" "$data/log/suyu_log.txt"
 run SUYU_CMD_PERF_SAMPLE=1 KARTRECOMP_NATIVE_GPU=native KARTRECOMP_NATIVE_NOSCALE=1 KARTRECOMP_APP_NAME=kartrecomp \
-  timeout -s INT "$play" "$fresh/squashfs-root/AppRun" engine --module-dir "$data/module" --content-base "$data/content/base.nsp" \
-  --content-update "$data/content/update-3.0.4.nsp" >/dev/null 2>&1
+  timeout -k 15 -s INT "$play" "$fresh/squashfs-root/AppRun" engine --module-dir "$data/module" --content-base "$data/content/base.nsp" \
+  --content-update "$data/content/update-3.0.4.nsp" >"$fresh/play.out" 2>"$fresh/play.err"
+rc=$?
+case "$rc" in 0|124) ;; *) echo "FAIL: game process exit $rc"; exit 1;; esac
 log="$data/log/suyu_log.txt"
-grep -aq "fully static" "$data/log/recomp_coverage.txt" || { echo "FAIL: the played game was not fully static"; exit 1; }
+python3 tests/validate_aot_coverage.py "$data/log/recomp_coverage.txt" || exit 1
 fps=$(grep -a 'PERF game_fps' "$log" | sed -E 's/.*game_fps=([0-9.]+).*/\1/' | tail -20 | awk '{s+=$1; n++} END {if (n) printf "%.1f", s/n; else print 0}')
 echo "    average game fps over the last 20 s: $fps"
 awk -v f="$fps" 'BEGIN {exit !(f >= 55)}' || { echo "FAIL: the game runs at $fps fps in the menus (wanted 55 or more)"; exit 1; }

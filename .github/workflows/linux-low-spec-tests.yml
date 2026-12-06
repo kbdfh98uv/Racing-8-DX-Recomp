@@ -3,7 +3,7 @@ name: Linux low-spec tests
 on:
   workflow_dispatch:
   push:
-    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate, low-spec-optimization-phase2-preflight, low-spec-optimization-phase3-candidate, low-spec-optimization-phase3-relocations, low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization-phase5-candidate, low-spec-optimization-phase5-dm1, low-spec-optimization-phase6-candidate]
+    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate, low-spec-optimization-phase2-preflight, low-spec-optimization-phase3-candidate, low-spec-optimization-phase3-relocations, low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization-phase5-candidate, low-spec-optimization-phase5-dm1, low-spec-optimization-phase6-candidate, low-spec-optimization-phase7-acceptance]
     paths:
       - 'app/**'
       - 'runtime/**'
@@ -44,6 +44,8 @@ jobs:
           done
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I runtime/kart_runtime tests/test_dm1_install.cpp -Wl,--wrap=sigaction -o "$RUNNER_TEMP/dm1-install-sanitized"
           "$RUNNER_TEMP/dm1-install-sanitized"
+      - name: Strict observed AOT coverage acceptance
+        run: python3 tests/test_validate_aot_coverage.py -v
       - name: Intel ANV profile tests (mock devices, no GPU required)
         run: python3 tests/test_n100_anv_profile.py -v
       - name: Renderer patch and worker helper tests

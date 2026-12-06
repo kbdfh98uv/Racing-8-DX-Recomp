@@ -1,0 +1,65 @@
+name: Phase 7 Windows engine only
+on:
+  push:
+    branches: [low-spec-optimization-phase7-acceptance]
+    paths:
+      - '.github/workflows/phase7-windows-engine.yml'
+      - 'patches/suyu/**'
+      - 'runtime/kart_runtime/**'
+      - 'tests/test_module_guard.ps1'
+      - 'packaging/windows/fetch-fork.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Vulkan SDK (glslangValidator)
+        shell: pwsh
+        run: |
+          for ($i = 1; $i -le 4; $i++) { choco install vulkan-sdk -y --no-progress; if (Test-Path C:\VulkanSDK) { break }; Start-Sleep -Seconds (20 * $i) }   # chocolatey's feed times out now and then
+          $sdk = Get-ChildItem C:\VulkanSDK -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          "VULKAN_SDK=$($sdk.FullName)" >> $env:GITHUB_ENV
+          "$($sdk.FullName)\Bin" >> $env:GITHUB_PATH
+      - name: Fetch the fork and apply our patches
+        shell: bash
+        run: packaging/windows/fetch-fork.sh fork
+      - name: Configure
+        shell: bash
+        env:
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          VERSION="$(cat patches/suyu/*.patch | sha256sum | cut -c1-10)-abi6"
+          # TEST BUILDS ONLY: a pin keeps the stamp of the first tester build when the module ABI did not change (renderer-only fix), so the
+          # tester's finished game is not rebuilt. Delete the pin file as soon as a change touches the generated code or the ABI.
+          # For certification use the actual patch-chain hash; never reuse a pinned version.
+          echo "ENGINE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          cmake -S fork -B build -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF \
+            -DSUYU_NO_JIT=ON -DKARTRECOMP_ENGINE=ON -DKARTRECOMP_ENGINE_VERSION="$VERSION"
+      - name: Build
+        shell: bash
+        run: cmake --build build --target mk8d-engine kartrecomp-export -- -k 0
+      - name: Stage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage\engine | Out-Null
+          Copy-Item build\bin\mk8d-engine.exe, build\bin\kartrecomp-export.exe stage\engine\
+          Get-ChildItem build\bin -Filter *.dll | Copy-Item -Destination stage\engine\
+          $env:ENGINE_VERSION | Set-Content stage\engine\ENGINE_VERSION
+          # mimalloc (MIT) is linked into mk8d-engine.exe: its licence text ships beside it.
+          $mi = Get-ChildItem build\_deps -Recurse -Filter LICENSE -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'mimalloc' } | Select-Object -First 1
+          if (-not $mi) { throw 'mimalloc LICENSE not found in the build tree' }
+          Copy-Item $mi.FullName stage\engine\mimalloc-LICENSE.txt
+      - name: Module guard test
+        shell: pwsh
+        run: tests\test_module_guard.ps1 -EngineDir stage\engine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-engine
+          path: stage
+          if-no-files-found: error
