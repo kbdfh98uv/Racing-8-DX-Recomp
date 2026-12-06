@@ -9,11 +9,12 @@ import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
-from recover_targets import recover
+from recover_targets import recover, RelocationIndex
 
 def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(max_instructions>0,'invalid instruction budget')
     executable=[s for s in image.segments if 'x' in s.flags]
+    relocations=RelocationIndex(image.relocations)
     def executable_pc(pc):
         return pc%4==0 and any(s.va<=pc and pc+4<=s.va+len(s.data) for s in executable)
     roots=set(image.report()['function_entries']) | set(extra_roots)
@@ -59,7 +60,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
                 prev=next(iter(parents))
                 if prev+4!=cur or seen[prev]['flow']!='next':break
                 trace.append(prev);cur=prev
-            dst=recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc)
+            dst=recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc,relocations)
             if dst is not None:
                 recovered[pc]=dst
                 add(pc,dst,'call' if ins['flow']=='indirect_call' else 'branch')
@@ -77,7 +78,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
             prev=next(iter(parents))
             if prev+4!=cur or seen[prev]['flow']!='next':break
             trace.append(prev);cur=prev
-        if recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc)!=dst:
+        if recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc,relocations)!=dst:
             edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
             del recovered[pc]
     unresolved=[u for u in unresolved if not (u['pc'] in recovered and u['kind'] in ('indirect','indirect_call'))]

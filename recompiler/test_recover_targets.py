@@ -69,4 +69,19 @@ class RecoverTests(unittest.TestCase):
         im.relocations=[dict(rel,target=0xfc)]
         self.assertEqual(discover(im)['recovered_indirect'],[])
 
+    def test_relocation_index_equivalence(self):
+        import random
+        from recover_targets import RelocationIndex
+        rng=random.Random(0x4e313030)
+        records=[dict(target=rng.randrange(0,8192),serial=i) for i in range(2048)]
+        records.extend((dict(target=0,serial=2048),dict(target=(1<<64)-1,serial=2049)))
+        idx=RelocationIndex(records)
+        addresses=[0,1,7,8,8191,8192,(1<<64)-1]
+        addresses.extend(rng.randrange(0,8200) for _ in range(300))
+        for va in addresses:
+            for n in (1,2,4,8):
+                expected=sorted((r for r in records if va<r['target']+8 and r['target']<va+n),
+                                key=lambda r:r['target'])
+                self.assertEqual(idx.overlap(va,n),expected,(va,n))
+
 if __name__=='__main__':unittest.main()

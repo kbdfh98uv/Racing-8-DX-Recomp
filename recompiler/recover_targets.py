@@ -8,7 +8,23 @@ relocated local function pointers. Never interpret mutable data as constants.
 from inspect_image import ImageError
 from aarch64 import MASK,signed
 
-def recover(image, instructions, executable):
+from bisect import bisect_left, bisect_right
+
+class RelocationIndex:
+    """Index conservative eight-byte relocation footprints once per CFG."""
+    def __init__(self, relocations):
+        self.records=sorted(relocations,key=lambda r:r['target'])
+        self.addresses=[r['target'] for r in self.records]
+
+    def overlap(self, va, n):
+        # Exactly the same conservative predicate as the linear scan:
+        # va < target+8 and target < va+n. Preserve duplicates.
+        lo=bisect_right(self.addresses,va-8)
+        hi=bisect_left(self.addresses,va+n)
+        return self.records[lo:hi]
+
+def recover(image, instructions, executable, relocations=None):
+    if relocations is None:relocations=RelocationIndex(image.relocations)
     # Value = (numeric part, coefficient of the module's load bias).
     # Only coefficient 1 can be a valid image-relative branch destination.
     values={}
@@ -23,7 +39,7 @@ def recover(image, instructions, executable):
         # Mutable GOT/data pointers may have been changed at any earlier
         # point. Never claim a static proof from their initial relocations.
         if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and s.va<=va and va+n<=s.va+len(s.data) for s in image.segments):return None
-        overlaps=[r for r in image.relocations if va<r['target']+8 and r['target']<va+n]
+        overlaps=relocations.overlap(va,n)
         if overlaps:
             # A duplicate or partial relocation makes the pointer ambiguous.
             if len(overlaps)!=1 or overlaps[0]['target']!=va:return None
