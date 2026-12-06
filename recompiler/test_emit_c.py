@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import ctypes as C
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from inspect_image import Image, Segment, ImageError
+from emit_c import generate
+
+U64=C.c_uint64
+class Context(C.Structure):
+    _fields_=[('x',U64*32),('pc',U64),('n',C.c_uint8),('z',C.c_uint8),('c',C.c_uint8),('v',C.c_uint8),('mem',C.c_void_p),('mem_size',U64),('mem_base_vaddr',U64),('halted',C.c_int),('pending_svc',U64),('vreg',(U64*2)*32),('tpidr_el0',U64),('host_mem',C.c_void_p),('tpidrro_el0',U64),('fpcr',U64),('fpsr',U64),('chain_budget',C.c_int),('fm_reserved',C.c_uint32),('fm_table',C.c_void_p),('fm_limit',U64)]
+
+def image(words):
+    data=struct.pack('<'+'I'*len(words),*words)
+    return Image('ELF64',0,[Segment('text',0,data,len(data),'rx')])
+
+class NativeTests(unittest.TestCase):
+    def test_unsupported(self):
+        with self.assertRaises(ImageError):generate(image([0xffffffff]))
+    def test_native_execution(self):
+        # movz x0,42; adds x0,x0,1; str x0,[x2]; ldr x3,[x2]; ret
+        im=image([0xd2800540,0xb1000400,0xf9000040,0xf9400043,0xd65f03c0])
+        code,g=generate(im);self.assertEqual(code,generate(im)[0])
+        self.assertEqual(C.sizeof(Context),888)
+        compilers=[cc for cc in ('gcc','clang') if shutil.which(cc)]
+        self.assertTrue(compilers)
+        for cc in compilers:
+            with self.subTest(compiler=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                lib.recomp_image_lookup.argtypes=[U64];lib.recomp_image_lookup.restype=C.c_void_p
+                cell=U64();c=Context();c.pc=0x10000;c.x[2]=0x20000;c.x[30]=0x30000;c.mem=C.addressof(cell);c.mem_size=8;c.mem_base_vaddr=0x20000;c.pending_svc=2**64-1;c.chain_budget=8
+                lib.recomp_image_run_slice(C.byref(c))
+                self.assertEqual((c.x[0],c.x[3],cell.value,c.pc,c.chain_budget,c.halted),(43,43,43,0x30000,3,0))
+                self.assertFalse(lib.recomp_image_lookup(0x10001));self.assertFalse(lib.recomp_image_lookup(0x30000))
+                c.pc=0x10008;c.x[2]=0x20001;c.chain_budget=1
+                lib.recomp_image_run_slice(C.byref(c));self.assertEqual((c.halted,c.pc,cell.value),(2,0x10008,43))
+if __name__=='__main__':unittest.main()

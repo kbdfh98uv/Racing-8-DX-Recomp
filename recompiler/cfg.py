@@ -10,12 +10,12 @@ from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
 
-def discover(image, max_instructions=2_000_000):
+def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(max_instructions>0,'invalid instruction budget')
     executable=[s for s in image.segments if 'x' in s.flags]
     def executable_pc(pc):
         return pc%4==0 and any(s.va<=pc and pc+4<=s.va+len(s.data) for s in executable)
-    roots=set(image.report()['function_entries'])
+    roots=set(image.report()['function_entries']) | set(extra_roots)
     queue=deque(sorted(roots))
     functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]
     def add(src,dst,kind):

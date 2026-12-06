@@ -18,3 +18,12 @@ python3 recompiler/cfg.py /path/to/decrypted/main
 ```
 
 The first decoder recognizes direct/conditional branches, register branches, calls/returns, PC-relative address generation, move-wide, immediate add/subtract, integer unsigned-offset loads/stores, NOP and SVC. It reports all other encodings explicitly as unsupported. Reachability begins at the entry and executable function symbols, follows known edges and splits blocks at discovered targets. Unknown indirect targets remain explicit unresolved edges. No code is interpreted; no C semantics are emitted yet. The graph is intentionally marked incomplete until indirect target discovery and full instruction coverage are implemented.
+
+## First native C emitter (phase 10)
+
+```sh
+python3 recompiler/emit_c.py /path/to/decrypted/main --out /tmp/aot-image
+cc -std=c11 -O2 -shared -fPIC /tmp/aot-image/image.c -o /tmp/aot-image/image.so
+```
+
+This initial translator emits real native functions for supported reachable instructions, with ABI6 context offsets, explicit flags and bounded memory access. It uses immutable sorted native lookup entries and a native-only slice runner. Unknown destinations leave the slice, and unsupported reachable instructions stop generation. Extra known entry addresses can be supplied with --root. The independent module deliberately exports an experimental ABI symbol, not the strict engine ABI handshake: GG1/FM1/FPX1/DM1, relocation integration, exact timing and full coverage remain unfinished. The existing game exporter is not replaced.
