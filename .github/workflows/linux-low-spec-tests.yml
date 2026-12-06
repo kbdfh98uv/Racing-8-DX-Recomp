@@ -3,7 +3,7 @@ name: Linux low-spec tests
 on:
   workflow_dispatch:
   push:
-    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate, low-spec-optimization-phase2-preflight, low-spec-optimization-phase3-candidate, low-spec-optimization-phase3-relocations, low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization-phase5-candidate, low-spec-optimization-phase5-dm1]
+    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate, low-spec-optimization-phase2-preflight, low-spec-optimization-phase3-candidate, low-spec-optimization-phase3-relocations, low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization-phase5-candidate, low-spec-optimization-phase5-dm1, low-spec-optimization-phase6-candidate]
     paths:
       - 'app/**'
       - 'runtime/**'
