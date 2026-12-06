@@ -92,3 +92,7 @@ Split relocation planning from guest-memory allocation; index exports once, pres
 ### Phase 08 focused milestone: packed and implicit relocation metadata
 
 Added standard RELR dynamic/section parsing and bounded bitmap expansion, plus full-word REL dynamic/section/PLT parsing. Canonical addends come from mapped initial bytes or BSS. Added malformed-input and end-to-end synthetic NSO relocation tests. Phase remains partial pending CI, extended format validation and private title inventory. No changes to decoder, generator or runtime.
+
+### Phase 08 focused milestone: independent linker fixtures and metadata consistency
+
+Added checks for NSO header/dynamic hash agreement, header-only NSO symbol metadata, full instruction entry bounds, cumulative symbol limits and mapped-versus-section relocation bytes. Added genuine Clang/LLD AArch64 ELF fixture comparisons (SysV/GNU/both, mixed RELA/RELR, sectioned and sectionless) and malformed metadata tests. CI pending. Private title inventory remains the phase exit gate.

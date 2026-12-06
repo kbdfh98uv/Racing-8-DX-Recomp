@@ -120,3 +120,5 @@ Use `python3 recompiler/audit_exefs.py --exefs /private/exefs --relocations` to 
 ### Phase 8 relocation metadata
 
 Standard DT_RELR/SHT_RELR entries expand into canonical RELATIVE records with the original mapped word as signed addend, including zero-filled BSS. DT_REL/SHT_REL and REL PLT entries support only the explicitly listed full-word classes; instruction-field, TLS and other implicit addends fail explicitly. Table sizes, alignment, bitmap ordering/overflow and cumulative relocation count are bounded. Existing experimental relocation planning consumes the same canonical records; no production linker semantics or title compatibility is inferred.
+
+Phase 8 also checks NSO header symbol tables without MOD0, consistency of available dynamic hash counts with header symbol ranges, cumulative ELF symbol bounds, and equality between section-described and mapped dynamic relocation bytes. Real AArch64 ELF fixtures are assembled/linked by Clang/LLD for SysV, GNU and dual hash modes with mixed RELA/RELR, and compared after stripping section headers.

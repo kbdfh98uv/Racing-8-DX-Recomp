@@ -84,4 +84,71 @@ class RelocationFormatTests(unittest.TestCase):
         struct.pack_into('<Q',raw,0x440+16,0x5130)
         with self.assertRaisesRegex(ImageError,'lacks matching section'):parse(raw)
 
+    def test_nso_header_symbols_without_mod0(self):
+        raw=bytearray(nso())
+        struct.pack_into('<I',raw,0x104,0)
+        raw[0xa0:0xc0]=hashlib.sha256(raw[0x100:0x110]).digest()
+        im=parse(raw)
+        self.assertEqual(im.symbols[1]['name'],'foo')
+        self.assertEqual(im.report()['function_entries'],[0,8])
+        self.assertEqual(im.relocations,[])
+        self.assertEqual(im.dynamic,[])
+
+    def test_nso_header_and_hash_count_must_agree(self):
+        raw=bytearray(nso())
+        ro_off,=struct.unpack_from('<I',raw,0x20)
+        data_off,=struct.unpack_from('<I',raw,0x30)
+        struct.pack_into('<IIIII',raw,ro_off+0xa0,1,2,1,0,0)
+        struct.pack_into('<qQ',raw,data_off+6*16,4,0x10a0)
+        def hashes():
+            for i,off in ((1,ro_off),(2,data_off)):
+                raw[0xa0+i*32:0xc0+i*32]=hashlib.sha256(raw[off:off+256]).digest()
+        hashes()
+        self.assertEqual(len(parse(raw).symbols),2)
+        struct.pack_into('<IIIII',raw,ro_off+0xa0,1,1,0,0,0)
+        hashes()
+        with self.assertRaisesRegex(ImageError,'hash symbol count disagrees'):parse(raw)
+
+    def test_dynamic_section_must_match_mapped_bytes(self):
+        raw=elf_with_tags([(36,0x5120),(35,8),(37,8)])
+        struct.pack_into('<Q',raw,0x320,0x5180)
+        struct.pack_into('<Q',raw,0x330,0x5188)
+        struct.pack_into('<Q',raw,40,0x400)
+        struct.pack_into('<HHH',raw,58,64,2,0)
+        raw.extend(bytes(128))
+        struct.pack_into('<IIQQQQIIQQ',raw,0x440,0,19,2,0x5120,0x330,8,0,0,8,8)
+        with self.assertRaisesRegex(ImageError,'bytes disagree'):parse(raw)
+
+    def test_real_linker_elf_rela_relr_and_stripped_metadata(self):
+        import shutil
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        clang=shutil.which('clang');lld=shutil.which('ld.lld')
+        if not clang or not lld:self.skipTest('requires clang and ld.lld')
+        assembly=(
+            '.text\n.global start\n.type start,%function\n'
+            'start: mov x0,#42\nret\n.size start,.-start\n'
+            '.data\n.p2align 3\n.local local_data\n'
+            'local_data: .quad 7\n.quad local_data\n.quad local_data+8\n'
+            '.quad local_data\n.quad start\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);(p/'a.s').write_text(assembly)
+            subprocess.run([clang,'--target=aarch64-linux-gnu','-c',str(p/'a.s'),'-o',str(p/'a.o')],check=True)
+            for style in ('sysv','gnu','both'):
+                subprocess.run([lld,'-shared','-e','start','--hash-style='+style,
+                                '--pack-dyn-relocs=relr','-o',str(p/'a.so'),str(p/'a.o')],check=True)
+                raw=bytearray((p/'a.so').read_bytes())
+                sectioned=parse(raw)
+                struct.pack_into('<Q',raw,40,0)
+                struct.pack_into('<HHH',raw,58,0,0,0)
+                stripped=parse(raw)
+                def canonical(im):
+                    return sorted((r['target'],r['type'],r['symbol'],r['addend']) for r in im.relocations)
+                self.assertEqual(canonical(sectioned),canonical(stripped))
+                self.assertEqual(len(stripped.relocations),4)
+                self.assertEqual(sum(r['type']==1027 for r in stripped.relocations),3)
+                self.assertEqual(sum(r['type']==257 and r['symbol']=='start' for r in stripped.relocations),1)
+                self.assertEqual(stripped.report()['function_entries'],[stripped.entry])
+
 if __name__=='__main__':unittest.main()

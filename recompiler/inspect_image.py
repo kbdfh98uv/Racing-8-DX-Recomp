@@ -80,7 +80,7 @@ class Image:
             require(s.memsz >= len(s.data) and s.va >= prev and s.va <= U64-s.memsz, 'invalid/overlapping mapped segments')
             prev = s.va+s.memsz
         require(sum(s.memsz for s in self.segments) <= LIMIT, 'mapped image exceeds limit')
-        require(any('x' in s.flags and s.va <= entry < s.va+len(s.data) for s in segments) and entry%4 == 0, 'entry outside executable bytes')
+        require(any('x' in s.flags and s.va <= entry and entry+4 <= s.va+len(s.data) for s in segments) and entry%4 == 0, 'entry outside executable bytes')
     def read(self, va, size):
         for s in self.segments:
             if va >= s.va and va-s.va <= len(s.data) and size <= len(s.data)-(va-s.va):
@@ -164,7 +164,7 @@ class Image:
             else:self.relr_table(data,label)
     def report(self):
         entries={self.entry}
-        entries.update(s['value'] for s in self.symbols if s['defined'] and s['type']==2 and s['value']%4==0 and any('x' in seg.flags and seg.va<=s['value']<seg.va+len(seg.data) for seg in self.segments))
+        entries.update(s['value'] for s in self.symbols if s['defined'] and s['type']==2 and s['value']%4==0 and any('x' in seg.flags and seg.va<=s['value'] and s['value']+4<=seg.va+len(seg.data) for seg in self.segments))
         return dict(function_entries=sorted(entries),format=self.kind, machine='aarch64', entry=self.entry,
                     segments=[dict(name=s.name,va=s.va,file_size=len(s.data),memory_size=s.memsz,flags=s.flags,sha256=hashlib.sha256(s.data).hexdigest()) for s in self.segments],
                     symbols=self.symbols,relocations=self.relocations,dynamic=self.dynamic)
@@ -202,6 +202,7 @@ def parse_nso(buf):
     mod_off,=unpack('<I',text.data,4)
     require(mod_off%4==0,'unaligned MOD0')
     mod=text.va+mod_off
+    tags={}
     if mod_off:
         magic,dyn=unpack('<4si',im.read(mod,8))
         require(magic==b'MOD0','invalid MOD0 magic')
@@ -209,15 +210,19 @@ def parse_nso(buf):
         containing=next((s for s in segments if s.va<=dynamic<s.va+len(s.data)),None)
         require(containing is not None,'MOD0 dynamic table outside image')
         tags=im.dynamic_table(dynamic, len(containing.data)-(dynamic-containing.va))
-        stro,strn,symo,symn=unpack('<IIII',buf,0x90)
-        if strn or symn:
-            strings=bytes(span(ro.data,stro,strn)); syms=bytes(span(ro.data,symo,symn))
-            require(tags.get(5,ro.va+stro)==ro.va+stro and tags.get(6,ro.va+symo)==ro.va+symo,'dynamic symbol metadata disagrees with NSO header')
-            require(tags.get(10,strn)==strn and tags.get(11,24)==24,'invalid dynamic symbol metadata')
-            im.symbols=im.symbol_table(syms,strings)
-            im.dynamic_relocations(tags,im.symbols)
-        else:
-            sectionless_dynamic(im,tags)
+    stro,strn,symo,symn=unpack('<IIII',buf,0x90)
+    if strn or symn:
+        require(strn>0 and symn>0,'incomplete NSO header symbol metadata')
+        strings=bytes(span(ro.data,stro,strn)); syms=bytes(span(ro.data,symo,symn))
+        require(strings[0]==0 and strings[-1]==0,'invalid NSO dynamic string table')
+        require(tags.get(5,ro.va+stro)==ro.va+stro and tags.get(6,ro.va+symo)==ro.va+symo,'dynamic symbol metadata disagrees with NSO header')
+        require(tags.get(10,strn)==strn and tags.get(11,24)==24,'invalid dynamic symbol metadata')
+        im.symbols=im.symbol_table(syms,strings)
+        if 4 in tags:require(sysv_symbol_count(im,tags[4])==len(im.symbols),'NSO SysV hash symbol count disagrees with header')
+        if 0x6ffffef5 in tags:require(gnu_symbol_count(im,tags)==len(im.symbols),'NSO GNU hash symbol count disagrees with header')
+        im.dynamic_relocations(tags,im.symbols)
+    elif tags:
+        sectionless_dynamic(im,tags)
     return im
 
 def sysv_symbol_count(im, addr):
@@ -303,11 +308,12 @@ def parse_elf(buf):
     if shoff or shnum:
         require(shoff and shnum and shsize==64 and shstr<shnum,'unsupported ELF section numbering')
         sections=[unpack('<IIQQQQIIQQ',buf,shoff+i*shsize) for i in range(shnum)]
-        tables={}; symbol_bases={}; section_ranges=set()
+        tables={}; symbol_bases={}; section_ranges={}
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
             if t in (2,11):
                 require(entsize==24 and link<shnum and sections[link][1]==3,'invalid ELF symbol table link')
+                require(n%24==0 and n//24<=MAX_RECORDS-len(im.symbols),'too many image symbols')
                 strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings);symbol_bases[i]=len(im.symbols);im.symbols.extend(tables[i])
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
@@ -322,10 +328,13 @@ def parse_elf(buf):
                     require(link in tables,'invalid ELF relocation section link')
                     fn=im.rela_table if t==4 else im.rel_table
                     fn(data,tables[link],f'section{i}',symbol_bases[link])
-                section_ranges.add((s[3],n,entry_size))
+                key=(s[3],n,entry_size)
+                section_ranges.setdefault(key,[]).append(off)
         ranges=[]
         for addr,size,label,entry_size in relocation_ranges(tags):
-            require((addr,size,entry_size) in section_ranges,'dynamic ELF relocation lacks matching section')
+            matches=section_ranges.get((addr,size,entry_size),[])
+            require(len(matches)==1,'dynamic ELF relocation lacks matching section or is ambiguous')
+            require(im.read(addr,size)==span(buf,matches[0],size),'dynamic ELF relocation bytes disagree with section')
             require(all(addr+size<=a or addr>=b for a,b in ranges),'overlapping relocation tables')
             ranges.append((addr,addr+size))
     elif dynamic:
