@@ -10,6 +10,7 @@ from pathlib import Path
 
 LIMIT = 512 * 1024 * 1024
 MAX_RECORDS = 1_000_000
+MAX_NAME_BYTES = 64 * 1024 * 1024
 U64 = (1 << 64) - 1
 
 class ImageError(ValueError):
@@ -75,6 +76,7 @@ class Image:
         self.kind, self.entry = kind, entry
         self.segments = sorted(segments, key=lambda s:s.va)
         self.symbols, self.relocations, self.dynamic = [], [], []
+        self._name_bytes=0
         prev = 0
         for s in self.segments:
             require(s.memsz >= len(s.data) and s.va >= prev and s.va <= U64-s.memsz, 'invalid/overlapping mapped segments')
@@ -82,15 +84,39 @@ class Image:
         require(sum(s.memsz for s in self.segments) <= LIMIT, 'mapped image exceeds limit')
         require(any('x' in s.flags and s.va <= entry and entry+4 <= s.va+len(s.data) for s in segments) and entry%4 == 0, 'entry outside executable bytes')
     def read(self, va, size):
+        require(0<=va<=U64 and 0<=size<=U64-va,'invalid virtual read range')
         for s in self.segments:
             if va >= s.va and va-s.va <= len(s.data) and size <= len(s.data)-(va-s.va):
                 return s.data[va-s.va:va-s.va+size]
         raise ImageError(f'unbacked virtual range {va:#x}+{size:#x}')
-    def symbol_table(self, data, strings):
+    def symbol_table(self, data, strings, extended=None):
         require(len(data)%24 == 0 and len(data)//24 <= MAX_RECORDS, 'invalid symbol table length')
-        result=[]
-        for name, info, other, shndx, value, size in struct.iter_unpack('<IBBHQQ', data):
-            result.append(dict(name=string(strings,name), value=value, size=size, binding=info>>4, type=info&15, visibility=other&3, section=shndx, defined=shndx!=0))
+        require(bool(strings) and strings[0]==0 and strings[-1]==0,'invalid symbol string table')
+        if extended is not None:
+            require(len(extended)==4*(len(data)//24),'invalid extended symbol section table size')
+        result=[]; cache={}
+        for i,(name, info, other, shndx, value, size) in enumerate(struct.iter_unpack('<IBBHQQ', data)):
+            # Bound both scanning and report amplification from repeated offsets.
+            require(0<=name<len(strings),'string offset outside table')
+            if name not in cache:
+                budget=MAX_NAME_BYTES-self._name_bytes
+                terminator=strings.find(b'\0',name,min(len(strings),name+budget+1))
+                require(terminator>=0,'unterminated or oversized symbol name')
+                raw=strings[name:terminator]
+                # Surrogateescape is reversible, unlike backslashreplace.
+                cache[name]=(raw.decode('utf-8','surrogateescape'),len(raw))
+            label,n=cache[name]
+            self._name_bytes+=n
+            require(self._name_bytes<=MAX_NAME_BYTES,'symbol name byte budget exceeded')
+            ext=unpack('<I',extended,4*i)[0] if extended is not None else 0
+            require(shndx==0xffff or ext==0,'unexpected extended symbol section index')
+            record=dict(name=label,value=value,size=size,binding=info>>4,type=info&15,
+                        visibility=other&3,section=shndx,defined=shndx!=0)
+            if shndx==0xffff:
+                require(extended is not None and ext>0,'missing extended symbol section index')
+                # Preserve the escape value for existing conservative consumers.
+                record['extended_section_index']=ext
+            result.append(record)
         return result
     def rela_table(self, data, syms, source, symbol_base=0):
         require(len(data)%24==0 and len(data)//24 <= MAX_RECORDS, 'invalid RELA length')
@@ -119,7 +145,10 @@ class Image:
             # relocation classes need their own verified extraction semantics.
             require(typ in (0,257,1025,1026,1027),f'unsupported implicit REL type {typ}')
             require(typ!=1027 or idx==0,'RELATIVE relocation with symbol')
-            addend=self.implicit_addend(target) if typ else 0
+            # AAELF64 5.7.15: the initial JUMP_SLOT value is a linker stub,
+            # not the symbol's addend. Validate the location but use zero.
+            initial=self.implicit_addend(target) if typ else 0
+            addend=0 if typ==1026 else initial
             self.append_relocation(target,typ,idx,addend,syms,source,symbol_base)
     def relr_table(self,data,source):
         require(len(data)%8==0 and len(data)//8<=MAX_RECORDS,'invalid RELR length')
@@ -171,6 +200,12 @@ class Image:
                     symbols=self.symbols,relocations=self.relocations,dynamic=self.dynamic)
 
 def relocation_ranges(tags):
+    # Android APS2 and authenticated RELR are different encodings. Do not
+    # silently produce an empty relocation list for an unimplemented format.
+    require(not any(t in tags for t in (0x6000000f,0x60000010,0x60000011,0x60000012,
+                                        0x6fffe000,0x6fffe001,0x6fffe003,
+                                        0x70000012,0x70000013,0x70000014)),
+            'unsupported packed/platform relocation table')
     for addr,size,label,entry in ((7,8,'rela',24),(17,18,'rel',16),(36,35,'relr',8),(23,2,'jmprel',0)):
         if addr not in tags and size not in tags:continue
         require(addr in tags and size in tags,'incomplete dynamic relocation metadata')
@@ -292,7 +327,23 @@ def parse_elf(buf):
     require(len(buf)>=64 and buf[4:7]==b'\x02\x01\x01','expected little-endian ELF64')
     typ,machine,version,entry,phoff,shoff,flags,ehsize,phsize,phnum,shsize,shnum,shstr=unpack('<HHIQQQIHHHHHH',buf,16)
     require(machine==183 and version==1 and typ in (2,3) and ehsize==64,'unsupported ELF type/machine')
-    require(phsize==56 and 0<phnum<65535,'invalid ELF program headers')
+    require(flags==0,'unsupported AArch64 ELF flags')
+    # ELF extended counts use fields of section header zero.
+    if phnum==0xffff or (shoff and shnum==0) or shstr==0xffff:
+        require(shoff and shsize==64,'missing ELF extended numbering section')
+        zero=unpack('<IIQQQQIIQQ',buf,shoff)
+        require(zero[1]==0,'invalid ELF section zero')
+        if phnum==0xffff:phnum=zero[7]
+        if shnum==0:shnum=zero[5]
+        if shstr==0xffff:shstr=zero[6]
+        require(shnum>0,'invalid extended section count')
+    require(phsize==56 and 0<phnum<=MAX_RECORDS and phoff>=64,'invalid ELF program headers')
+    span(buf,phoff,phnum*phsize)
+    if shoff or shnum:
+        require(shoff>=64 and 0<shnum<=MAX_RECORDS and shsize==64 and shstr<shnum,'invalid ELF section numbering')
+        span(buf,shoff,shnum*shsize)
+    else:
+        require(shstr==0,'sectionless ELF has string table index')
     segments=[]; dynamic=None; mapped=0
     for i in range(phnum):
         t,f,off,va,pa,filesz,memsz,align=unpack('<IIQQQQQQ',buf,phoff+i*phsize)
@@ -301,21 +352,33 @@ def parse_elf(buf):
             require(memsz<=LIMIT-mapped,'mapped ELF exceeds limit');mapped+=memsz
             segments.append(Segment(f'load{i}',va,bytes(span(buf,off,filesz)),memsz,''.join(c for bit,c in ((4,'r'),(2,'w'),(1,'x')) if f&bit)))
         elif t==2:
-            require(dynamic is None,'duplicate PT_DYNAMIC');dynamic=(va,filesz)
+            require(dynamic is None,'duplicate PT_DYNAMIC')
+            require(0<filesz<=memsz<=LIMIT and filesz%16==0,'invalid PT_DYNAMIC size')
+            dynamic=(va,filesz,off)
     im=Image('ELF64',entry,segments)
-    tags=im.dynamic_table(*dynamic) if dynamic else {}
+    tags={}
+    if dynamic:
+        va,n,off=dynamic
+        require(im.read(va,n)==span(buf,off,n),'PT_DYNAMIC file bytes disagree with mapped bytes')
+        tags=im.dynamic_table(va,n)
     for tag,entry_size in ((9,24),(19,16),(37,8)):
         require(tags.get(tag,entry_size)==entry_size,'invalid relocation entry size')
     if shoff or shnum:
-        require(shoff and shnum and shsize==64 and shstr<shnum,'unsupported ELF section numbering')
         sections=[unpack('<IIQQQQIIQQ',buf,shoff+i*shsize) for i in range(shnum)]
-        tables={}; symbol_bases={}; section_ranges={}
+        require(sections[0][1]==0,'invalid ELF section zero')
+        tables={}; symbol_bases={}; section_ranges={}; extended={}
+        for i,s in enumerate(sections):
+            _,t,_,_,off,n,link,_,_,entsize=s
+            if t==18: # SHT_SYMTAB_SHNDX
+                require(entsize==4 and link<shnum and sections[link][1] in (2,11) and link not in extended,'invalid extended symbol section table link')
+                extended[link]=span(buf,off,n)
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
             if t in (2,11):
                 require(entsize==24 and link<shnum and sections[link][1]==3,'invalid ELF symbol table link')
                 require(n%24==0 and n//24<=MAX_RECORDS-len(im.symbols),'too many image symbols')
-                strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings);symbol_bases[i]=len(im.symbols);im.symbols.extend(tables[i])
+                strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings,extended.get(i));symbol_bases[i]=len(im.symbols);im.symbols.extend(tables[i])
+                require(all(s.get('extended_section_index',0)<shnum for s in tables[i]),'extended symbol section index outside table')
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
             if t in (4,9,19):

@@ -56,7 +56,7 @@ class RelocationFormatTests(unittest.TestCase):
         struct.pack_into('<QQ',raw,0x320,0x5180,(1<<32)|1026)
         struct.pack_into('<q',raw,0x380,8)
         self.assertEqual(parse(raw).relocations,[dict(target=0x5180,type=1026,symbol_index=1,
-                                                      symbol='foo',addend=8,source='jmprel')])
+                                                      symbol='foo',addend=0,source='jmprel')])
 
     def test_nso_relr_applied_by_existing_relocator(self):
         raw=bytearray(nso())
