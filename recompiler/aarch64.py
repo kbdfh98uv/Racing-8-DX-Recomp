@@ -188,6 +188,9 @@ def decode(w, pc):
     if key in (0x1e220000,0x1e230000):
         return Instruction('INT_TO_FP',{'rd':rd,'rn':rn,'width':width,
             'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e220000})
+    if key in (0x1e380000,0x1e390000):
+        return Instruction('FP_TO_INT',{'rd':rd,'rn':rn,'width':width,
+            'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e380000})
     # FMOV bit transfers and scalar register copies, not FP arithmetic.
     key=w&0xfffffc00
     if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):

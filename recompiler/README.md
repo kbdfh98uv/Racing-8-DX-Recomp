@@ -134,3 +134,5 @@ Guarded switch recovery additionally recognizes ADRP+ADD address materialization
 Phase 12 preparation: `build_bundle.py --validate-relocations` explicitly checks the experimental cross-module relocation plan before compiler selection or output creation. The default experimental behavior is unchanged for existing fixtures. A valid plan is recorded in the experimental manifest, not a production ABI acceptance certificate.
 
 Scalar unscaled SCVTF/UCVTF (W/X to S/D) now produce correctly rounded IEEE bit patterns with default FPCR, preserving NZCV, clearing the upper vector half and accumulating FPSR.IXC. Conversion uses integer magnitude and exact round-to-nearest-even, avoiding host FP environment changes or double rounding. Nondefault FPCR remains an explicit unsupported stop. Tests use exact rational comparisons against adjacent representable values.
+
+Scalar unscaled FCVTZS/FCVTZU (S/D to W/X) use integer-only IEEE decomposition, truncation, saturation, NaN/infinity and FPSR IOC/IXC handling. Subnormal inputs and nondefault FPCR still stop explicitly. Tests compare normal inputs and special values against Python integer truncation and clamping.

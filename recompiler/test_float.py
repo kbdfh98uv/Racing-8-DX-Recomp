@@ -136,4 +136,67 @@ class FloatingTests(unittest.TestCase):
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((tuple(c.vreg[0]),c.fpsr,c.halted,c.pc),((123,456),2,2,0x10000+off))
 
+    def test_float_to_integer_native(self):
+        import math,random
+        words=[];forms=[]
+        for iw in (32,64):
+            for fw in (32,64):
+                for signed in (True,False):
+                    for rd in (0,31):
+                        word=0x1e380020|((iw==64)<<31)|((fw==64)<<22)|((not signed)<<16)|rd
+                        d=decode(word,0)
+                        self.assertEqual(d.op,'FP_TO_INT')
+                        self.assertEqual(d.operands,dict(rd=rd,rn=1,width=iw,fp_width=fw,signed=signed))
+                        forms.append((len(words)*4,iw,fw,signed,rd))
+                        words.extend((word,0xd65f03c0))
+        self.assertEqual(decode(0x1ef80020,0).op,'UNSUPPORTED')
+        code,_=generate(image(words),roots=[f[0] for f in forms])
+        rng=random.Random(0x46435654)
+        cases={}
+        for fw in (32,64):
+            fmt='f' if fw==32 else 'd';ufmt='I' if fw==32 else 'Q'
+            frac=23 if fw==32 else 52;ebits=8 if fw==32 else 11
+            vals={0,1<< (fw-1)}
+            for v in (0.25,0.5,0.999,1,1.5,2.75,2**31,2**32,2**63,2**64):
+                raw=struct.unpack('<'+ufmt,struct.pack('<'+fmt,v))[0]
+                for x in (raw-1,raw,raw+1):vals.update((x,x|(1<<(fw-1))))
+            exp=((1<<ebits)-1)<<frac
+            vals.update((1,1<<(fw-1)|1,exp,exp|1,exp|(1<<(frac-1)),exp|(1<<(fw-1))))
+            vals.update(rng.getrandbits(fw) for _ in range(400))
+            cases[fw]=vals
+        for cc in (x for x in ('gcc','clang') if shutil.which(x)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for off,iw,fw,signed,rd in forms:
+                    fmt='f' if fw==32 else 'd';ufmt='I' if fw==32 else 'Q'
+                    frac=23 if fw==32 else 52;ebits=8 if fw==32 else 11
+                    lo=-(1<<(iw-1)) if signed else 0
+                    hi=(1<<(iw-1))-1 if signed else (1<<iw)-1
+                    for raw in cases[fw]:
+                        c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
+                        c.x[0]=0x123456789abcdef0;c.x[31]=0x1111;c.fpsr=0x08000002
+                        c.vreg[1][:]=(raw,0xdeadbeef);c.n=1;c.z=0;c.c=1;c.v=1
+                        v=struct.unpack('<'+fmt,struct.pack('<'+ufmt,raw))[0]
+                        denorm=(raw>>frac)&((1<<ebits)-1)==0 and raw&((1<<frac)-1)!=0
+                        flag=0
+                        if math.isnan(v):n=0;flag=1
+                        elif math.isinf(v):n=lo if v<0 else hi;flag=1
+                        else:
+                            n=math.trunc(v)
+                            if n<lo or n>hi:n=max(lo,min(hi,n));flag=1
+                            elif n!=v:flag=16
+                        expected=n&((1<<iw)-1) if rd==0 and not denorm else c.x[0]
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((c.x[0],c.x[31],tuple(c.vreg[1]),c.fpsr,c.halted,c.pc,c.n,c.z,c.c,c.v),
+                                         (expected,0x1111,(raw,0xdeadbeef),0x08000002|(0 if denorm else flag),
+                                          2 if denorm else 0,0x10000+off+(0 if denorm else 4),1,0,1,1))
+                    c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
+                    c.fpcr=1<<22;c.x[0]=123;c.fpsr=2
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual((c.x[0],c.fpsr,c.halted,c.pc),(123,2,2,0x10000+off))
+
 if __name__=='__main__':unittest.main()
