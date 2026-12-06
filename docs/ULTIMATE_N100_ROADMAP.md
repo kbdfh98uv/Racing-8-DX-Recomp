@@ -150,3 +150,5 @@ Added opt-in generation guard v2 negotiation, per-instruction verify-always/cach
 ### Phase 12: static host generation lifecycle
 
 [98/98 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47717985078) for prior GG1/GW1 module-side contracts. Added fixed-capacity host generation controller with transactional registration, one-shot proof-gated activation, page-rounded invalidation, sticky unsafe mappings, no generation wrap and explicit retirement. Static C++ fixtures cover positive and negative lifecycle cases. Production mapping provenance/watch hooks and ABI publication remain open; no live debugging. Host controller lives under `recompiler/` to avoid overlapping Block 3 contributor changes.
+
+Phase 12 follow-up: added static `GuardMappingProof` over a complete sorted mapping snapshot, including cross-table physical alias detection, page coverage and permission/exposure checks, bounded comparison work and synthetic controller activation tests. Actual mapping collection and watch installation still deferred. CI pending.
