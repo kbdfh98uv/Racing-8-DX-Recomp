@@ -48,4 +48,33 @@ class FloatingTests(unittest.TestCase):
                 for a,b,fpcr in [(1,bits(1.0),0),(bits(1.0),bits(1.0),1<<22)]:
                     c=step(0,a,b,fpcr)
                     self.assertEqual((c.pc,c.halted,c.vreg[0][1]),(0x10000,2,123))
+    def test_vector_fp(self):
+        words=(0x4e22d420,0x4ee2d420,0x2e22dc20,0x6e62fc20,0x6ea1f820)
+        for word in words:self.assertIn(decode(word,0).op,('VFP_BINARY','VFP_SQRT'))
+        code,_=generate(image([*words,0xd65f03c0]))
+        def packed(a,b):
+            return struct.unpack('<Q',struct.pack('<ff',a,b))[0]
+        for cc in (x for x in ('gcc','clang') if shutil.which(x)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                def step(off,a,b):
+                    c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
+                    c.vreg[0][:]=(123,456);c.vreg[1][:]=a;c.vreg[2][:]=b
+                    lib.recomp_image_run_slice(C.byref(c));return c
+                c=step(0,(packed(1,2),packed(3,4)),(packed(5,6),packed(7,8)))
+                self.assertEqual(tuple(c.vreg[0]),(packed(6,8),packed(10,12)))
+                c=step(4,(bits(6),bits(8)),(bits(2),bits(3)))
+                self.assertEqual(tuple(c.vreg[0]),(bits(4),bits(5)))
+                c=step(8,(packed(3,4),0),(packed(5,6),0))
+                self.assertEqual(tuple(c.vreg[0]),(packed(15,24),0))
+                c=step(12,(bits(1),bits(3)),(bits(0),bits(2)))
+                self.assertEqual((tuple(c.vreg[0]),c.fpsr),((bits(float('inf')),bits(1.5)),2))
+                c=step(16,(packed(4,9),packed(16,25)),(0,0))
+                self.assertEqual(tuple(c.vreg[0]),(packed(2,3),packed(4,5)))
+                c=step(0,(packed(1,2),1),(packed(3,4),packed(5,6)))
+                self.assertEqual((tuple(c.vreg[0]),c.pc,c.halted,c.fpsr),((123,456),0x10000,2,0))
 if __name__=='__main__':unittest.main()

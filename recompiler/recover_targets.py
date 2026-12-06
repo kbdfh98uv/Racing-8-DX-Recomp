@@ -21,6 +21,9 @@ def recover(image, instructions, executable):
     def load(address,n,sign,width):
         if address is None or address[1]!=1:return None
         va=address[0]
+        # Mutable GOT/data pointers may have been changed at any earlier
+        # point. Never claim a static proof from their initial relocations.
+        if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and s.va<=va and va+n<=s.va+len(s.data) for s in image.segments):return None
         rel=relocs.get(va)
         if rel is not None:
             # RELATIVE and local/nonpreemptible symbol relocation only.
@@ -33,7 +36,6 @@ def recover(image, instructions, executable):
                     return ((s['value']+rel['addend'])&MASK,1)
             return None
         if any(va<r['target']+8 and r['target']<va+n for r in image.relocations):return None
-        if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and s.va<=va and va+n<=s.va+len(s.data) for s in image.segments):return None
         try:v=int.from_bytes(image.read(va,n),'little',signed=sign)
         except ImageError:return None
         return (v&((1<<width)-1),0)

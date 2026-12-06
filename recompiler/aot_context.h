@@ -147,19 +147,18 @@ static inline int aot_fp_denormal(uint64_t x,uint64_t exp,uint64_t frac) {
 static inline void aot_fp_write(GuestContext*c,unsigned rd,unsigned width,uint64_t x) {
     c->vreg[rd][0]=width==32?(uint32_t)x:x;c->vreg[rd][1]=0;
 }
-static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned op) {
-    const uint64_t sign=UINT64_C(1)<<(width-1);
+static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,uint64_t fpcr,uint64_t* fpsr,uint64_t* output) {
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
     const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
     const uint64_t quiet=(frac+1)>>1,mask=width==32?UINT32_MAX:UINT64_MAX;
-    uint64_t a=c->vreg[rn][0]&mask,b=op==4?0:c->vreg[rm][0]&mask,result=0;
-    if(c->fpcr||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)){c->halted=2;return 0;}
+    a&=mask;b=op==4?0:b&mask;uint64_t result=0;
+    if(fpcr||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac))return 0;
     int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
     if(an||bn){
         int as=an&&!(a&quiet),bs=bn&&!(b&quiet);
-        if(as||bs)c->fpsr|=1;
+        if(as||bs)*fpsr|=1;
         result=((as||(!bs&&an))?a:b)|quiet;
-        aot_fp_write(c,rd,width,result);return 1;
+        *output=result;return 1;
     }
     const unsigned saved=_mm_getcsr();_mm_setcsr(0x1f80);
     if(width==32){
@@ -187,10 +186,25 @@ static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned 
         memcpy(&result,&x,8);
     }
     const unsigned exceptions=_mm_getcsr()&63;_mm_setcsr(saved);
-    if((exceptions&18)||aot_fp_denormal(result,exp,frac)){c->halted=2;return 0;}
+    if((exceptions&18)||aot_fp_denormal(result,exp,frac))return 0;
     if(aot_fp_nan(result,exp,frac))result=exp|quiet;
-    c->fpsr|=(exceptions&1)|((exceptions&60)>>1);
-    aot_fp_write(c,rd,width,result);(void)sign;return 1;
+    *fpsr|=(exceptions&1)|((exceptions&60)>>1);
+    *output=result;return 1;
+}
+static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned op) {
+    uint64_t value=0,flags=c->fpsr;
+    if(!aot_fp_bits(c->vreg[rn][0],c->vreg[rm][0],width,op,c->fpcr,&flags,&value)){c->halted=2;return 0;}
+    c->fpsr=flags;aot_fp_write(c,rd,width,value);return 1;
+}
+static inline int aot_vec_fp(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op) {
+    uint64_t result[2]={0,0},flags=c->fpsr;
+    const unsigned bytes=width/8;
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t value=0,a=aot_lane(c->vreg[rn],bytes,i),b=op==4?0:aot_lane(c->vreg[rm],bytes,i);
+        if(!aot_fp_bits(a,b,width,op,c->fpcr,&flags,&value)){c->halted=2;return 0;}
+        aot_set_lane(result,bytes,i,value);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
 }
 static inline int aot_fp_compare(GuestContext*c,unsigned rn,unsigned rm,unsigned width,int zero,int signal) {
     const uint64_t sign=UINT64_C(1)<<(width-1),mask=width==32?UINT32_MAX:UINT64_MAX;

@@ -143,6 +143,17 @@ def decode(w, pc):
         opc=(w>>22)&3; size=1<<((w>>30)&3)
         if opc<2 or size<4 or (size==4 and opc==2):
             return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
+    # NEON FP32/FP64 arithmetic (vector encodings independently assembled).
+    key=w&0xbfa0fc00
+    vector_fp={0x0e20d400:'FADD',0x0ea0d400:'FSUB',0x2e20dc00:'FMUL',0x2e20fc00:'FDIV'}
+    if key in vector_fp:
+        width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
+        if width==32 or total==16:
+            return Instruction('VFP_BINARY',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':width,'bytes':total,'kind':vector_fp[key]})
+    if w&0xbfbffc00==0x2ea1f800:
+        width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
+        if width==32 or total==16:
+            return Instruction('VFP_SQRT',{'rd':rd,'rn':rn,'width':width,'bytes':total})
     # Scalar FP single/double. No half-precision or fused arithmetic yet.
     key=w&0xffa0fc00
     fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV'}
