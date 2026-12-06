@@ -1,0 +1,21 @@
+name: Phase 6 AOT dispatch preparation
+on:
+  push:
+    branches: [low-spec-optimization-phase6-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  aot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: First-party runtime regressions
+        run: |
+          mkdir -p "$RUNNER_TEMP/runtime"
+          bash runtime/kart_runtime/tests/build_and_run.sh "$RUNNER_TEMP/runtime"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined runtime/kart_runtime/tests/test_aot_publication.cpp -o "$RUNNER_TEMP/aot-san"
+          "$RUNNER_TEMP/aot-san"
+      - name: Verify full patch chain against pinned engine
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"

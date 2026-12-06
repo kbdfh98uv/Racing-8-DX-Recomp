@@ -2,17 +2,19 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <string_view>
 
 namespace KartRuntime {
 
 // Host-neutral dispatch boundary for already loaded, ABI-validated AOT modules.
 // A native-library owner must keep callbacks alive until all guest threads join.
-// Configure once on the startup thread, then publish via normal thread
-// synchronization. Never configure concurrently with Resolve or destroy in use.
+// One startup writer, concurrent readers permitted: publish only after all
+// entries are validated. Never configure with multiple writers or destroy in use.
 // This is not a library loader, ABI negotiation, relocation or fault handler.
 class AotDispatch final {
 public:
@@ -22,17 +24,29 @@ public:
     using ModuleMask = uint16_t;
     static constexpr ModuleMask AllModules = (1u << MaxModules) - 1u;
 
+    static constexpr unsigned SlotForName(std::string_view name) noexcept {
+        if (name == "rtld") return 0;
+        if (name == "main") return 1;
+        if (name == "sdk") return 12;
+        if (name.size() == 7 && name.starts_with("subsdk") && name[6] >= '0' && name[6] <= '9')
+            return 2 + static_cast<unsigned>(name[6] - '0');
+        return MaxModules;
+    }
+
     struct Module {
         unsigned slot; // NSO identity: rtld=0, main=1, subsdk0..9=2..11, sdk=12
         uint64_t code_begin;
         uint64_t code_size;
         Lookup lookup;
         Block slice;
+        const Block* index = nullptr; // optional absolute-PC dense index; owner retains storage
+        uint64_t index_lo = 0, index_hi = 0; // inclusive endpoints
+        bool cross_module = false; // existing XM1 policy; only indexed blocks may enter directly
     };
 
     enum class Setup {
         Ready, AlreadyReady, BadExpectedSet, WrongModuleSet, InvalidSlot,
-        DuplicateSlot, InvalidRange, Overlap, MissingCallback
+        DuplicateSlot, InvalidRange, Overlap, MissingCallback, InvalidIndex
     };
     enum class Status { Found, NotReady, NullTarget, Misaligned, OutsideCode, MissingBlock };
 
@@ -40,6 +54,7 @@ public:
         Status status;
         Block block;
         Block slice;
+        bool cross_module = false;
     };
 
     AotDispatch() = default;
@@ -49,7 +64,7 @@ public:
     // expected must come from trusted content metadata, never the discovered
     // module filenames. A rejected configuration changes no published state.
     [[nodiscard]] Setup Configure(ModuleMask expected, std::span<const Module> modules) noexcept {
-        if (ready_) return Setup::AlreadyReady;
+        if (ready_.load(std::memory_order_acquire)) return Setup::AlreadyReady;
         if (expected == 0 || (expected & ~AllModules) != 0 ||
             (expected & (1u << 1)) == 0) return Setup::BadExpectedSet;
         if (modules.empty() || modules.size() > MaxModules) return Setup::WrongModuleSet;
@@ -68,7 +83,14 @@ public:
                 m.code_size > std::numeric_limits<uint64_t>::max() - m.code_begin) {
                 return Setup::InvalidRange;
             }
-            const Entry entry{m.code_begin, m.code_begin + m.code_size, m.lookup, m.slice};
+            const auto end = m.code_begin + m.code_size;
+            if (m.index && (m.index_lo < m.code_begin || m.index_hi >= end ||
+                           m.index_lo > m.index_hi || (m.index_lo & 3) || (m.index_hi & 3)))
+                return Setup::InvalidIndex;
+            if (!m.index && (m.index_lo || m.index_hi || m.cross_module))
+                return Setup::InvalidIndex;
+            const Entry entry{m.code_begin, end, m.lookup, m.slice,
+                              m.index, m.index_lo, m.index_hi, m.cross_module};
             // Startup only: insertion sort for a small fixed array; no heap.
             size_t i = count;
             while (i && candidate[i - 1].begin > entry.begin) {
@@ -85,7 +107,7 @@ public:
         }
         entries_ = candidate;
         count_ = count;
-        ready_ = true;
+        ready_.store(true, std::memory_order_release);
         return Setup::Ready;
     }
 
@@ -93,8 +115,8 @@ public:
     // mutation, logging, guest decoding or fallback. Callbacks themselves must
     // be thread-safe. The adapter must turn any non-Found result into a fault
     // or stop; it must never silently skip an instruction or call a null block.
-    [[nodiscard]] Result Resolve(uint64_t pc) const {
-        if (!ready_) return {Status::NotReady, nullptr, nullptr};
+    [[nodiscard]] Result Resolve(uint64_t pc, bool use_index = true) const {
+        if (!ready_.load(std::memory_order_acquire)) return {Status::NotReady, nullptr, nullptr};
         if (!pc) return {Status::NullTarget, nullptr, nullptr};
         if (pc & 3u) return {Status::Misaligned, nullptr, nullptr};
         size_t lo = 0, hi = count_;
@@ -104,6 +126,10 @@ public:
             if (pc < e.begin) hi = mid;
             else if (pc >= e.end) lo = mid + 1;
             else {
+                if (use_index && e.index && pc >= e.index_lo && pc <= e.index_hi) {
+                    if (const Block indexed = e.index[(pc - e.index_lo) >> 2])
+                        return {Status::Found, indexed, e.slice, e.cross_module};
+                }
                 const Block block = e.lookup(pc);
                 if (!block) return {Status::MissingBlock, nullptr, nullptr};
                 return {Status::Found, block, e.slice};
@@ -113,9 +139,15 @@ public:
     }
 
 private:
-    struct Entry { uint64_t begin, end; Lookup lookup; Block slice; };
+    struct Entry {
+        uint64_t begin, end; Lookup lookup; Block slice;
+        const Block* index;
+        uint64_t index_lo, index_hi;
+        bool cross_module;
+    };
     std::array<Entry, MaxModules> entries_{};
     size_t count_ = 0;
-    bool ready_ = false;
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    std::atomic<bool> ready_{false};
 };
 } // namespace KartRuntime
