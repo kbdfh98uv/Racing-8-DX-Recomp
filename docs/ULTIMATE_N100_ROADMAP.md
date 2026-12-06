@@ -100,3 +100,5 @@ Added checks for NSO header/dynamic hash agreement, header-only NSO symbol metad
 ### Phase 08 exit-gate tooling
 
 Added a dedicated phase-8-only `inspect_exefs.py` inventory command, independent of CFG/translation/runtime. It summarizes present modules and relocation types without disclosing symbol names or bytes and distinguishes unknown relocation classes from parser errors. Fixed premature rejection of large dynamic-table containing segments with early terminators. Phase 8 status stays partial until the independent CI and private title inventory pass; no progress inferred for other phases.
+
+Phase 8 validation evidence: [75/75 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47710852265) for REL/RELR; [78 passed, one skipped](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47710994162) for metadata consistency. The real-linker test was skipped because Clang/LLD were not both present; CI now explicitly installs and verifies both tools before the test suite. Do not count the skipped test as certified. The private title inventory remains required, independent of the other phases.
