@@ -1,0 +1,35 @@
+name: Phase 6 exact frontend callbacks
+on:
+  push:
+    branches: [low-spec-optimization-phase6-frontend, low-spec-optimization]
+    paths:
+      - '.github/workflows/phase6-frontend.yml'
+      - 'tests/test_aot_frontend.py'
+      - 'patches/suyu/**'
+      - 'runtime/kart_runtime/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recover exact engine source
+        run: bash packaging/windows/fetch-fork.sh "$RUNNER_TEMP/fork"
+      - name: Execute actual registration callbacks with native libraries
+        run: |
+          ulimit -c 0
+          python3 tests/test_aot_frontend.py "$RUNNER_TEMP/fork/src/frontend_common/kart_static_recomp.cpp" "$RUNNER_TEMP/frontend.cpp"
+          # Match the engine's exact index ABI, rather than the const-qualified test-only view.
+          sed 's/API unsigned recomp_image_index/API int recomp_image_index/;s/const Block\*\* table/Block** table/' tests/aot_native_fixture.c > "$RUNNER_TEMP/fixture.c"
+          for toolchain in gcc clang; do
+            cxx=g++; flags=""
+            if [ "$toolchain" = clang ]; then cxx=clang++; flags="-fsanitize=address,undefined"; fi
+            for id in 1 12; do
+              "$toolchain" -std=c11 -O2 -Wall -Wextra -Werror $flags -fPIC -shared -DMODULE_ID="$id" "$RUNNER_TEMP/fixture.c" -o "$RUNNER_TEMP/module-$id.so"
+            done
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror $flags -pthread -I runtime/kart_runtime -I "$RUNNER_TEMP/fork/src/frontend_common" "$RUNNER_TEMP/frontend.cpp" -ldl -o "$RUNNER_TEMP/frontend-test"
+            "$RUNNER_TEMP/frontend-test" "$RUNNER_TEMP/module-1.so" "$RUNNER_TEMP/module-12.so"
+          done
