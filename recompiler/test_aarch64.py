@@ -66,6 +66,18 @@ class DecoderTests(unittest.TestCase):
         for word in (0x9b427820,0x9b42fc20,0x9bc27820):
             self.assertEqual(decode(word,0).op,'UNSUPPORTED')
 
+    def test_vector_compare_encodings(self):
+        # Assembled independently with clang --target=aarch64-linux-gnu.
+        for word,kind,total,lane in ((0x6e228c20,'CMEQ',16,1),
+            (0x4e623420,'CMGT',16,2),(0x4ea23c20,'CMGE',16,4),
+            (0x6ee23420,'CMHI',16,8),(0x2e223c20,'CMHS',8,1),
+            (0x0e628c20,'CMTST',8,2)):
+            d=decode(word,0)
+            self.assertEqual(d.op,'VCMP')
+            self.assertEqual(d.operands,dict(rd=0,rn=1,rm=2,bytes=total,lane=lane,kind=kind))
+        for key in (0x2e208c00,0x0e203400,0x0e203c00,0x2e203400,0x2e203c00,0x0e208c00):
+            self.assertEqual(decode(key|0x00c20020,0).op,'UNSUPPORTED') # reserved 1D
+
     def test_cfg_skips_metadata(self):
         image=parse(nso())
         graph=discover(image)

@@ -139,6 +139,18 @@ static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    const uint64_t sign=UINT64_C(1)<<(bytes*8-1);
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
+        /* Sign-bit bias orders two's complement values without signed casts. */
+        int yes=op==0?a==b:op==1?(a^sign)>(b^sign):op==2?(a^sign)>=(b^sign):
+                op==3?a>b:op==4?a>=b:(a&b)!=0;
+        aot_set_lane(result,bytes,i,yes?UINT64_MAX:0);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned op) {
     uint64_t result[2]={0,0};
     for(unsigned i=0;i<total/8;++i){

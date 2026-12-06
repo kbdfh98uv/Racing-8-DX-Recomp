@@ -180,4 +180,50 @@ class NativeTests(unittest.TestCase):
                             self.assertEqual(list(c.x),before,(op,rd,zero,a,b,acc))
                             self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v),(0x30000,0,0,1,0,1,1))
 
+    def test_vector_compare_native(self):
+        import random
+        forms=[];words=[]
+        for kind,key in (('CMEQ',0x2e208c00),('CMGT',0x0e203400),
+                         ('CMGE',0x0e203c00),('CMHI',0x2e203400),
+                         ('CMHS',0x2e203c00),('CMTST',0x0e208c00)):
+            for q in (0,1):
+                for s in range(4):
+                    if not q and s==3:continue
+                    for rd in (0,1,2):
+                        forms.append((len(words)*4,kind,8<<q,1<<s,rd))
+                        words.extend((key|(q<<30)|(s<<22)|0x20020|rd,0xd65f03c0))
+        code,_=generate(image(words),roots=[f[0] for f in forms])
+        rng=random.Random(0x4e454f4e)
+        cases=[(rng.getrandbits(128),rng.getrandbits(128)) for _ in range(32)]
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,kind,total,lane,rd in forms:
+                    bits=lane*8;mask=(1<<bits)-1;sign=1<<(bits-1)
+                    def splat(x):return sum(x<<(i*bits) for i in range(16//lane))
+                    boundary=(0,1,sign-1,sign,mask)
+                    inputs=cases+[(splat(a),splat(b)) for a in boundary for b in boundary]
+                    for a,b in inputs:
+                        c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=(1<<64)-1
+                        c.n=1;c.z=1;c.c=0;c.v=1;c.fpsr=0x08000010
+                        for reg,value in ((0,(1<<128)-1),(1,a),(2,b)):
+                            c.vreg[reg][0]=value&((1<<64)-1);c.vreg[reg][1]=value>>64
+                        expected=0
+                        for i in range(total//lane):
+                            x=(a>>(i*bits))&mask;y=(b>>(i*bits))&mask
+                            sx=x-(1<<bits) if x&sign else x
+                            sy=y-(1<<bits) if y&sign else y
+                            yes={'CMEQ':x==y,'CMGT':sx>sy,'CMGE':sx>=sy,
+                                 'CMHI':x>y,'CMHS':x>=y,'CMTST':bool(x&y)}[kind]
+                            if yes:expected|=mask<<(i*bits)
+                        before=[tuple(v) for v in c.vreg]
+                        before[rd]=(expected&((1<<64)-1),expected>>64)
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual([tuple(v) for v in c.vreg],before,(kind,total,lane,rd,a,b))
+                        self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                         (0x30000,0,0,1,1,0,1,0x08000010))
+
 if __name__=='__main__':unittest.main()

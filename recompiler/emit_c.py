@@ -107,6 +107,9 @@ def lower(ins):
         else:
             kind=('ADD','SUB','MUL').index(o['kind'])
             out.append(f'aot_vec_int(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VCMP':
+        kind=('CMEQ','CMGT','CMGE','CMHI','CMHS','CMTST').index(o['kind'])
+        out.append(f'aot_vec_compare(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
     elif op=='VDUP':
         rd=o['rd'];size=o['lane']
         out.append(f'uint64_t lane={reg(o["rn"],64 if size==8 else 32)}; c->vreg[{rd}][0]=0;c->vreg[{rd}][1]=0;')

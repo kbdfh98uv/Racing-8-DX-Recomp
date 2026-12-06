@@ -199,6 +199,15 @@ def decode(w, pc):
         size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
         if not (size==8 and (total==8 or integer[key]=='MUL')):
             return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # Integer vector comparisons, producing all-ones or zero per lane.
+    key=w&0xbf20fc00
+    compare={0x2e208c00:'CMEQ',0x0e203400:'CMGT',0x0e203c00:'CMGE',
+             0x2e203400:'CMHI',0x2e203c00:'CMHS',0x0e208c00:'CMTST'}
+    if key in compare:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if size!=8 or total==16:
+            return Instruction('VCMP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'bytes':total,'lane':size,'kind':compare[key]})
     # DUP from general register, UMOV and INS general register forms.
     key=w&0xbfe0fc00
     if key in (0x0e000c00,0x0e003c00,0x0e001c00):

@@ -96,3 +96,5 @@ The independent runner now caches permissions for fully mapped 4 KiB pages (one 
 Conditional compare CCMP/CCMN (32/64-bit, register and immediate) now lowers directly to native NZCV arithmetic or the encoded fallback flags. The native regression covers all condition codes and incoming NZCV combinations, with integer overflow/carry boundary inputs. This is not full AArch64 coverage.
 
 Widening integer multiply-add/subtract (SMADDL/SMSUBL/UMADDL/UMSUBL) and high-half multiply (SMULH/UMULH) now emit native unsigned arithmetic with signed correction. The high-half helper uses compiler wide multiply where available and a portable 32-bit limb fallback otherwise. Tests cover both paths, register aliases, ZR and unchanged NZCV against Python big integers.
+
+Integer NEON register comparisons CMEQ/CMGT/CMGE/CMHI/CMHS/CMTST now lower to native lane masks, with signed comparisons using unsigned sign-bit bias. Valid 64/128-bit arrangements, alias-safe writes, upper-half clearing and unchanged NZCV/FPSR are tested against independent Python results. Reserved 1D encodings remain rejected.
