@@ -2,6 +2,9 @@
 // Experimental native-only standalone runner. No Suyu, guest decoder or interpreter.
 #include "aot_dispatch.h"
 #include "guest_context_abi.h"
+#include "experimental_scheduler.h"
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -45,30 +48,36 @@ static void Store(void* user,uint64_t addr,uint32_t len,uint64_t value){
 }
 // 0 budget consumed, 1 explicit return, 2 SVC, 3 guest fault,
 // 4 missing native target, 5 invalid setup, 6 no progress.
-API int kart_experimental_run(const NativeModule* modules,size_t count,
+static bool Setup(AotDispatch& dispatch,const NativeModule* modules,size_t count,
     unsigned expected,const Region* regions,size_t region_count,
-    GuestContextView* ctx,uint8_t* bytes,uint64_t base,uint64_t size,
-    uint64_t return_pc) {
-    if(!modules||!regions||!ctx||!bytes||!count||count>AotDispatch::MaxModules||
+    uint8_t* bytes,uint64_t base,uint64_t size,uint64_t return_pc) {
+    if(!modules||!regions||!bytes||!count||count>AotDispatch::MaxModules||
        !region_count||!size||size>UINT64_MAX-base||expected>AotDispatch::AllModules||
-       ctx->host_mem||ctx->chain_budget<0||!return_pc||(return_pc&3))return 5;
+       !return_pc||(return_pc&3))return false;
     uint64_t previous=base;
     for(size_t i=0;i<region_count;++i){
         const auto& r=regions[i];
         if(!r.size||r.begin<previous||r.begin<base||r.size>size||
-           r.begin-base>size-r.size||r.permissions>3)return 5;
+           r.begin-base>size-r.size||r.permissions>3)return false;
         previous=r.begin+r.size;
     }
     std::array<AotDispatch::Module,AotDispatch::MaxModules> entries{};
     for(size_t i=0;i<count;++i){
         const auto& m=modules[i];
         if(m.begin<base||m.size>size||m.begin-base>size-m.size||
-           (return_pc>=m.begin&&return_pc-m.begin<m.size))return 5;
+           (return_pc>=m.begin&&return_pc-m.begin<m.size))return false;
         entries[i]={m.slot,m.begin,m.size,m.lookup,m.slice};
     }
+    return dispatch.Configure(static_cast<AotDispatch::ModuleMask>(expected),
+                          std::span(entries.data(),count))==AotDispatch::Setup::Ready;
+}
+API int kart_experimental_run(const NativeModule* modules,size_t count,
+    unsigned expected,const Region* regions,size_t region_count,
+    GuestContextView* ctx,uint8_t* bytes,uint64_t base,uint64_t size,
+    uint64_t return_pc) {
     AotDispatch dispatch;
-    if(dispatch.Configure(static_cast<AotDispatch::ModuleMask>(expected),
-                          std::span(entries.data(),count))!=AotDispatch::Setup::Ready)return 5;
+    if(!ctx||ctx->host_mem||ctx->chain_budget<0||
+       !Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 5;
     Memory memory{ctx,bytes,base,size,std::span(regions,region_count)};
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     ctx->host_mem=&host;
@@ -86,4 +95,84 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
     }
     ctx->host_mem=nullptr;
     return result;
+}
+
+// Bounded process execution. Budget is global across threads, not reset on SVC.
+// Returns 0 exhausted budget, 1 process exited, 2 unsupported SVC, 3 memory
+// fault, 4 missing native entry, 5 invalid setup, 6 no progress, 7 rejected
+// service, 8 all threads finished, 9 host wall-clock deadline.
+API int kart_experimental_process(const NativeModule* modules,size_t count,
+    unsigned expected,const Region* regions,size_t region_count,
+    GuestContextView* initial,uint8_t* bytes,uint64_t base,uint64_t size,
+    uint64_t return_pc,int quantum,uint64_t timeout_ms) {
+    using S=KartRuntime::ExperimentalScheduler;
+    using Clock=std::chrono::steady_clock;
+    AotDispatch dispatch;
+    if(!initial||initial->host_mem||initial->chain_budget<0||quantum<=0||
+       !timeout_ms||timeout_ms>600000||
+       !Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 5;
+    S scheduler;
+    if(!scheduler.Initialize(*initial))return 5;
+    int remaining=initial->chain_budget;
+    const auto started=Clock::now();
+    auto now=[&](){return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());};
+    Memory memory{nullptr,bytes,base,size,std::span(regions,region_count)};
+    RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
+    const auto valid_entry=[&](uint64_t pc){return dispatch.Resolve(pc).status==AotDispatch::Status::Found;};
+    const auto valid_stack=[&](uint64_t sp){return sp>=16&&!(sp&15)&&memory.allowed(sp-8,8,2);};
+    unsigned cursor=0,last=0;
+    auto finish=[&](int code){
+        *initial=scheduler.threads[last].context;initial->host_mem=nullptr;initial->chain_budget=remaining;return code;
+    };
+    while(remaining>0){
+        const uint64_t elapsed=now();
+        if(elapsed/1000000>=timeout_ms)return finish(9);
+        scheduler.Wake(elapsed);
+        bool found=false;unsigned i=0;
+        for(unsigned n=0;n<S::MaxThreads;++n){
+            i=(cursor+n)%S::MaxThreads;
+            if(scheduler.threads[i].state==S::State::Runnable){found=true;break;}
+        }
+        if(!found){
+            uint64_t wake=UINT64_MAX;bool sleeping=false;
+            for(const auto& t:scheduler.threads)if(t.state==S::State::Sleeping){sleeping=true;wake=std::min(wake,t.wake);}
+            if(!sleeping)return finish(8);
+            // Cap idle wait by the real wall deadline. No busy spinning.
+            const uint64_t deadline=timeout_ms*1000000;
+            const uint64_t until=std::min(wake,deadline);
+            if(until>elapsed)std::this_thread::sleep_for(std::chrono::nanoseconds(until-elapsed));
+            continue;
+        }
+        last=i;cursor=(i+1)%S::MaxThreads;
+        auto& t=scheduler.threads[i];auto& c=t.context;
+        c.chain_budget=std::min(remaining,quantum);
+        while(c.chain_budget>0&&t.state==S::State::Runnable){
+            if(c.halted)return finish(3);
+            if(c.pending_svc!=UINT64_MAX){
+                const auto service=scheduler.Dispatch(i,now(),valid_entry,valid_stack);
+                if(service==S::Service::ExitProcess)return finish(1);
+                if(service==S::Service::Unsupported)return finish(2);
+                if(service==S::Service::Rejected)return finish(7);
+                if(service==S::Service::Reschedule)break;
+            }
+            if(c.pc==return_pc&&i==0){t.state=S::State::Exited;break;}
+            const auto target=dispatch.Resolve(c.pc);
+            if(target.status!=AotDispatch::Status::Found)return finish(4);
+            memory.ctx=&c;c.host_mem=&host;
+            const int old=c.chain_budget;
+            target.slice(&c);c.host_mem=nullptr;
+            if(c.chain_budget>=old||c.chain_budget<0)return finish(6);
+            remaining-=old-c.chain_budget;
+            if(c.halted)return finish(3);
+            // Handle a trap even when it used the last instruction of a slice.
+            if(c.pending_svc!=UINT64_MAX){
+                const auto service=scheduler.Dispatch(i,now(),valid_entry,valid_stack);
+                if(service==S::Service::ExitProcess)return finish(1);
+                if(service==S::Service::Unsupported)return finish(2);
+                if(service==S::Service::Rejected)return finish(7);
+                if(service==S::Service::Reschedule)break;
+            }
+        }
+    }
+    return finish(0);
 }
