@@ -52,4 +52,21 @@ class RecoverTests(unittest.TestCase):
             c=Context();c.pc=0x10000;c.x[30]=0x30000;c.pending_svc=2**64-1;c.chain_budget=4
             lib.recomp_image_run_slice(C.byref(c))
             self.assertEqual((c.x[0],c.pc,c.chain_budget,c.halted),(42,0x30000,0,0))
+    def test_relocated_readonly_pointer_must_be_unambiguous(self):
+        import struct
+        # ADR X1,0x100; LDR X3,[X1]; BR X3; data; MOV X0,42; RET.
+        code=struct.pack('<6I',0x10000801,0xf9400023,0xd61f0060,
+                         0xffffffff,0xd2800540,0xd65f03c0)
+        im=Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                           Segment('ro',0x100,bytes(16),16,'r')])
+        rel=dict(target=0x100,type=1027,symbol_index=0,addend=16)
+        im.relocations=[rel]
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=8,target=16)])
+        for extra in (dict(rel),dict(rel,target=0x104)):
+            im.relocations=[rel,extra]
+            with self.subTest(extra=extra):
+                self.assertEqual(discover(im)['recovered_indirect'],[])
+        im.relocations=[dict(rel,target=0xfc)]
+        self.assertEqual(discover(im)['recovered_indirect'],[])
+
 if __name__=='__main__':unittest.main()

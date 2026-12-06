@@ -96,4 +96,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(im.symbols,[])
         self.assertEqual(im.relocations[0]['addend'],0x4000)
 
+    def test_elf_relocation_uses_linked_symbol_table(self):
+        raw=dynamic_elf()
+        # Disable PT_DYNAMIC and append five section headers.
+        struct.pack_into('<H',raw,56,2)
+        struct.pack_into('<Q',raw,40,0x400)
+        struct.pack_into('<HHH',raw,58,64,5,0)
+        raw.extend(bytes(5*64))
+        raw[0x300:0x309]=b'\0foo\0bar\0'
+        struct.pack_into('<IBBHQQ',raw,0x358,5,0x12,2,1,0x4004,4)
+        # SHT_STRTAB, two SHT_SYMTABs, SHT_RELA linked to the second.
+        sections=((0,3,0,0,0x300,9,0,0,1,0),
+                  (0,2,0,0,0x2c0,48,1,1,8,24),
+                  (0,2,0,0,0x340,48,1,1,8,24),
+                  (0,4,0,0,0x320,24,3,0,8,24))
+        for i,section in enumerate(sections,1):
+            struct.pack_into('<IIQQQQIIQQ',raw,0x400+64*i,*section)
+        im=parse(raw)
+        rel=im.relocations[0]
+        self.assertEqual(rel['symbol_index'],3)
+        self.assertEqual(im.symbols[rel['symbol_index']]['name'],'bar')
+        self.assertEqual(im.symbols[rel['symbol_index']]['value'],0x4004)
+
 if __name__=='__main__':unittest.main()

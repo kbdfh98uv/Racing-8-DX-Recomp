@@ -92,12 +92,12 @@ class Image:
         for name, info, other, shndx, value, size in struct.iter_unpack('<IBBHQQ', data):
             result.append(dict(name=string(strings,name), value=value, size=size, binding=info>>4, type=info&15, visibility=other&3, section=shndx, defined=shndx!=0))
         return result
-    def rela_table(self, data, syms, source):
+    def rela_table(self, data, syms, source, symbol_base=0):
         require(len(data)%24==0 and len(data)//24 <= MAX_RECORDS, 'invalid RELA length')
         for target, info, addend in struct.iter_unpack('<QQq',data):
             idx=info>>32
             require(idx<len(syms) or idx==0, 'relocation symbol index outside table')
-            self.relocations.append(dict(target=target,type=info&0xffffffff,symbol_index=idx,symbol=syms[idx]['name'] if idx else '',addend=addend,source=source))
+            self.relocations.append(dict(target=target,type=info&0xffffffff,symbol_index=idx+symbol_base if idx else 0,symbol=syms[idx]['name'] if idx else '',addend=addend,source=source))
     def dynamic_table(self, va, max_bytes):
         require(max_bytes//16 <= MAX_RECORDS, 'dynamic table too large')
         tags={}
@@ -205,16 +205,16 @@ def parse_elf(buf):
     if shoff or shnum:
         require(shoff and shnum and shsize==64 and shstr<shnum,'unsupported ELF section numbering')
         sections=[unpack('<IIQQQQIIQQ',buf,shoff+i*shsize) for i in range(shnum)]
-        tables={}; rela_ranges=set()
+        tables={}; symbol_bases={}; rela_ranges=set()
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
             if t in (2,11):
                 require(entsize==24 and link<shnum and sections[link][1]==3,'invalid ELF symbol table link')
-                strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings);im.symbols.extend(tables[i])
+                strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings);symbol_bases[i]=len(im.symbols);im.symbols.extend(tables[i])
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
             if t==4:
-                require(entsize==24 and link in tables,'invalid ELF RELA link');im.rela_table(span(buf,off,n),tables[link],f'section{i}')
+                require(entsize==24 and link in tables,'invalid ELF RELA link');im.rela_table(span(buf,off,n),tables[link],f'section{i}',symbol_bases[link])
                 rela_ranges.add((s[3],n))
             elif t in (9,19): raise ImageError('ELF REL/RELR not implemented')
         for addr,size in ((7,8),(23,2)):

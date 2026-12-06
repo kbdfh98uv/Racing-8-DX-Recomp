@@ -12,7 +12,6 @@ def recover(image, instructions, executable):
     # Value = (numeric part, coefficient of the module's load bias).
     # Only coefficient 1 can be a valid image-relative branch destination.
     values={}
-    relocs={r['target']:r for r in image.relocations}
     def get(r):return (0,0) if r==31 else values.get(r)
     def put(r,v):
         if r!=31:
@@ -24,8 +23,11 @@ def recover(image, instructions, executable):
         # Mutable GOT/data pointers may have been changed at any earlier
         # point. Never claim a static proof from their initial relocations.
         if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and s.va<=va and va+n<=s.va+len(s.data) for s in image.segments):return None
-        rel=relocs.get(va)
-        if rel is not None:
+        overlaps=[r for r in image.relocations if va<r['target']+8 and r['target']<va+n]
+        if overlaps:
+            # A duplicate or partial relocation makes the pointer ambiguous.
+            if len(overlaps)!=1 or overlaps[0]['target']!=va:return None
+            rel=overlaps[0]
             # RELATIVE and local/nonpreemptible symbol relocation only.
             if n!=8:return None
             if rel['type']==1027 and rel['symbol_index']==0:return (rel['addend']&MASK,1)
@@ -35,7 +37,6 @@ def recover(image, instructions, executable):
                 if s['defined'] and s['section']<0xff00 and (s['binding']==0 or s['visibility'] in (1,2,3)):
                     return ((s['value']+rel['addend'])&MASK,1)
             return None
-        if any(va<r['target']+8 and r['target']<va+n for r in image.relocations):return None
         try:v=int.from_bytes(image.read(va,n),'little',signed=sign)
         except ImageError:return None
         return (v&((1<<width)-1),0)
