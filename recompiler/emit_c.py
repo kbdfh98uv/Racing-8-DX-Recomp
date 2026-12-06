@@ -55,6 +55,11 @@ def lower(ins):
         if op=='BFM':bottom=f'(({dst}&~{u(o["wmask"])})|{bottom})'
         top=(f'(({src}&{u(1<<o["s"])})?UINT64_MAX:UINT64_C(0))' if op=='SBFM' else dst if op=='BFM' else 'UINT64_C(0)')
         out.append(wr(o['rd'],f'(({top}&~{u(o["tmask"])})|({bottom}&{u(o["tmask"])}))',w))
+    elif op in ('CCMP','CCMN'):
+        w=o['width'];b=u(o['imm']) if 'imm' in o else reg(o['rm'],w)
+        flags=o['nzcv']
+        out.append(f'if(aot_cond(c,{o["cond"]})){{(void)aot_arithmetic(c,{reg(o["rn"],w)},{b},{w},{int(op=="CCMP")},1);}}'
+                   f'else{{c->n={(flags>>3)&1};c->z={(flags>>2)&1};c->c={(flags>>1)&1};c->v={flags&1};}}')
     elif op in ('CSEL','CSINC','CSINV','CSNEG'):
         w=o['width']; other=reg(o['rm'],w)
         other={'CSEL':other,'CSINC':f'({other}+1)','CSINV':f'(~{other})','CSNEG':f'(-{other})'}[op]

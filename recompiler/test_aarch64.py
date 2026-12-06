@@ -43,6 +43,16 @@ class DecoderTests(unittest.TestCase):
                0x4e080c20:'VDUP',0x0e143c20:'VUMOV',0x4e183c20:'VUMOV',0x4e141c20:'VINS'}
         for word,op in cases.items():
             with self.subTest(word=hex(word)):self.assertEqual(decode(word,0).op,op)
+    def test_conditional_compare_encodings(self):
+        self.assertEqual(decode(0xfa420025,0).operands,
+                         dict(rn=1,width=64,cond=0,nzcv=5,rm=2))
+        self.assertEqual(decode(0x3a44106a,0).op,'CCMN')
+        self.assertEqual(decode(0x7a5f28a0,0).operands,
+                         dict(rn=5,width=32,cond=2,nzcv=0,imm=31))
+        self.assertEqual(decode(0xba41ebef,0).op,'CCMN')
+        for bit in (4,10,29):
+            self.assertEqual(decode(0xfa420025^(1<<bit),0).op,'UNSUPPORTED')
+
     def test_cfg_skips_metadata(self):
         image=parse(nso())
         graph=discover(image)

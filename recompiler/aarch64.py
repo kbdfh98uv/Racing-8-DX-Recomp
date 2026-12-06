@@ -81,6 +81,11 @@ def decode(w, pc):
             masks=bitmask(n,immr,imms,width,False)
             if masks is not None:
                 return Instruction(('SBFM','BFM','UBFM')[opc],{'rd':rd,'rn':rn,'r':immr,'s':imms,'wmask':masks[0],'tmask':masks[1],'width':width})
+    # Conditional compare register/immediate: R31 is ZR, no GPR write.
+    if w&0x3fe00410==0x3a400000:
+        o={'rn':rn,'width':width,'cond':(w>>12)&15,'nzcv':w&15}
+        o['imm' if w&(1<<11) else 'rm']=(w>>16)&31
+        return Instruction('CCMP' if w&(1<<30) else 'CCMN',o)
     # CSEL/CSINC/CSINV/CSNEG, including CSET, CINC and CNEG aliases.
     if w&0x3fe00800==0x1a800000:
         return Instruction(('CSEL','CSINC','CSINV','CSNEG')[((w>>30)&1)*2+((w>>10)&1)],

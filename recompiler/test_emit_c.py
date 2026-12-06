@@ -87,4 +87,49 @@ class NativeTests(unittest.TestCase):
                 c=Context();c.pc=0x10000;c.x[1]=0x80000001;c.x[30]=0x30000;c.pending_svc=2**64-1;c.chain_budget=4
                 lib.recomp_image_run_slice(C.byref(c))
                 self.assertEqual((c.x[0],c.vreg[0][0],c.vreg[0][1],c.pc),(2,0x200000002,0x200000002,0x30000))
+    def test_conditional_compare_native_flags(self):
+        # Register/immediate, both widths and both arithmetic operations.
+        forms=[];words=[]
+        for width in (32,64):
+            for sub in (False,True):
+                for immediate in (False,True):
+                    for cond in range(16):
+                        fallback=cond^5
+                        word=(0x3a400020 | ((width==64)<<31) | (sub<<30) |
+                              ((31 if immediate else 2)<<16) |
+                              (cond<<12) | (immediate<<11) | fallback)
+                        forms.append((len(words)*4,width,sub,immediate,cond,fallback))
+                        words.extend((word,0xd65f03c0))
+        code,_=generate(image(words),roots=[f[0] for f in forms])
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,width,sub,immediate,cond,fallback in forms:
+                    mask=(1<<width)-1;sign=1<<(width-1)
+                    for initial in range(16):
+                        n,z,carry,v=[bool(initial&bit) for bit in (8,4,2,1)]
+                        condition=(z,not z,carry,not carry,n,not n,v,not v,
+                                   carry and not z,not carry or z,n==v,n!=v,
+                                   not z and n==v,z or n!=v,True,True)[cond]
+                        for a,b in ((0,0),(mask,1),(sign-1,1),(sign,1),(1,mask)):
+                            rhs=31 if immediate else b
+                            lhs_signed=a-(1<<width) if a&sign else a
+                            rhs_signed=rhs-(1<<width) if rhs&sign else rhs
+                            exact=a-rhs if sub else a+rhs
+                            signed_exact=lhs_signed-rhs_signed if sub else lhs_signed+rhs_signed
+                            result=exact&mask
+                            expected=((8 if result&sign else 0)|(4 if result==0 else 0)|
+                                      (2 if (a>=rhs if sub else exact>mask) else 0)|
+                                      (1 if not -sign<=signed_exact<sign else 0)) if condition else fallback
+                            c=Context();c.pc=0x10000+pc;c.x[1]=a;c.x[2]=b;c.x[30]=0x30000
+                            c.n=n;c.z=z;c.c=carry;c.v=v;c.chain_budget=2;c.pending_svc=2**64-1
+                            lib.recomp_image_run_slice(C.byref(c))
+                            actual=(c.n<<3)|(c.z<<2)|(c.c<<1)|c.v
+                            self.assertEqual((actual,c.x[1],c.x[2],c.pc,c.chain_budget,c.halted),
+                                             (expected,a,b,0x30000,0,0),
+                                             (width,sub,immediate,cond,initial,a,b))
+
 if __name__=='__main__':unittest.main()

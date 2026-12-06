@@ -92,3 +92,5 @@ The optional decrypted RomFS mount (`Bundle(...,romfs=path)`) is connected to th
 CMIF storage sessions also support ConvertCurrentObjectToDomain, object creation and closure, monotonic per-session object IDs and domain response headers. Only storage commands already implemented are accepted; domain input objects, cloning, context tokens and unsupported message layouts remain rejected.
 
 The independent runner now caches permissions for fully mapped 4 KiB pages (one byte per page, bounded to 256 KiB), preserving exact range checks for partial or cross-page accesses. Heap changes update the cache and stores still invalidate the exclusive monitor. This is a callback fast path, not yet generated-code DM1 or an N100 performance result.
+
+Conditional compare CCMP/CCMN (32/64-bit, register and immediate) now lowers directly to native NZCV arithmetic or the encoded fallback flags. The native regression covers all condition codes and incoming NZCV combinations, with integer overflow/carry boundary inputs. This is not full AArch64 coverage.
