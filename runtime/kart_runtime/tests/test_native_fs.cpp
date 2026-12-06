@@ -109,6 +109,33 @@ int main() {
     assert(fs.ReadFileExact(h, 0, buf, 5) == 0 && std::memcmp(buf, "hello", 5) == 0);
     fs.CloseFile(h);
     assert(!fs.Handles("rom:/top.txt"));
+    // Contributor's shared capacity test; also check rejected directory opens and zero capacity.
+    {
+        NativeFs bounded{2};
+        auto t = std::make_shared<FakeTree>();
+        bounded.Mount("rom", t);
+        assert(bounded.Capacity() == 2);
+        uint64_t h1 = 0, h2 = 0, h3 = 0;
+        assert(bounded.OpenFile("rom:/top.txt", 1, &h1) == 0);
+        assert(bounded.OpenDirectory("rom:/", 2, &h2) == 0);
+        assert(bounded.OpenCount() == 2);
+        const size_t open_before = t->open.size();
+        assert(bounded.OpenFile("rom:/Course/a.bin", 1, &h3) == NativeFs::ResultTooManyOpenFiles);
+        assert(bounded.OpenDirectory("rom:/", 2, &h3) == NativeFs::ResultTooManyOpenFiles);
+        assert(h3 == 0 && t->open.size() == open_before);
+        assert(bounded.OpenCount() == 2);
+        bounded.CloseDirectory(h2);
+        assert(bounded.OpenFile("rom:/Course/a.bin", 1, &h3) == 0 && NativeFs::IsOurs(h3));
+        bounded.CloseFile(h1);
+        bounded.CloseFile(h3);
+        assert(bounded.OpenCount() == 0 && t->open.empty());
+        NativeFs zero{0};
+        zero.Mount("rom", t);
+        assert(zero.OpenFile("rom:/top.txt", 1, &h3) == NativeFs::ResultTooManyOpenFiles);
+        assert(zero.OpenDirectory("rom:/", 2, &h3) == NativeFs::ResultTooManyOpenFiles);
+        assert(t->open.empty() && zero.OpenCount() == 0);
+    }
+
     std::printf("native_fs: all tests passed\n");
     return 0;
 }

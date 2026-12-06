@@ -35,3 +35,7 @@ it is not a game-module or engine integration test.
 ### Handle table integration boundary (phase 13)
 
 Contributor-supplied component and tests, reviewed before integration. The 14-bit generation skips zero but repeats after 16,383 cycles on one slot; it is not permanent stale-handle prevention. Bit 29 and bit 31 are reserved and rejected. Plain-handle mode is not supported yet. Before replacing NativeKernel's vector, preserve the SDK lock-word convention (bit 30 clear in GameKernel), define guest exhaustion errors and audit all Add/OpenSession/IPC callers and rollback behavior. Do not silently issue zero or change handle semantics. Local component tests passed GCC, Clang ASan/UBSan and GCC TSan; full integration remains pending.
+
+### Contributor follow-up: NativeFs resource cap
+
+Imported the independently applicable filesystem portion of the supplied handle-table integration diff. A configurable shared file/directory cap defaults to 512; exhaustion is checked before opening or listing, with the contributor's provisional result code. Also reject exhaustion of the 48-bit handle counter before it can overwrite the tag. The bound does not cap directory-entry memory or certify the guest result code. Kernel/TLS/IPC portions of the contribution require separate review; no wholesale replacement.

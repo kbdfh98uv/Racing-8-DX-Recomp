@@ -138,3 +138,7 @@ Bound validated relocation input hashes to subsequent translation, reject output
 ### Phase 12: FM1 static read path and layout query
 
 Prior hosted ABI and translated-word check [95/95 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47716041985). Implemented FM1 exact layout query and conservative direct read helper; stores/exclusives remain callbacks pending guard/monitor contracts. Added isolated exhaustive page-offset and invalid layout tests; CI pending. Per development directive, defer live binary debugging and title/engine runtime acceptance until implementation phases are built. No production feature/ABI advertisement yet. Next static requirement: GG1/GW1 code guard contract.
+
+### Phase 13 contributor follow-up (separate from Block 2)
+
+Imported the NativeFs shared capacity portion of the supplied patch, added zero-capacity and rejected-directory tests and a static C++ test entry in independent CI. Remaining HandleTable/NativeKernel/GameKernel changes are not yet merged. Block 2 remains primary; FM1 previous CI [96/96 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47716469465). No live binary debugging.

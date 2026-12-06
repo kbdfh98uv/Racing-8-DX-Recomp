@@ -52,6 +52,8 @@ public:
     static constexpr uint32_t ResultOutOfRange = 2 | (3001u << 9);
     static constexpr uint32_t ResultInvalidOpenMode = 2 | (6200u << 9);
     static constexpr uint32_t ResultUnsupportedOperation = 2 | (6300u << 9);
+    /// Runtime-chosen exhaustion result; not verified against console firmware.
+    static constexpr uint32_t ResultTooManyOpenFiles = 2 | (9001u << 9);
 
     /// Handle values never collide with the SDK's (which are game heap addresses, below 2^39).
     static constexpr uint64_t HandleTag = 0x4B52000000000000ull; // "KR"
@@ -59,6 +61,10 @@ public:
 
     static constexpr size_t EntrySize = 0x310; ///< nn::fs::DirectoryEntry
     static constexpr size_t EntryNameMax = 0x300;
+
+    /// Shared file/directory handle budget; not a verified title requirement.
+    static constexpr size_t DefaultCapacity = 512;
+    explicit NativeFs(size_t capacity = DefaultCapacity) : max_open{capacity} {}
 
     /// MountRom: `name` now refers to `tree`.
     void Mount(const std::string& name, std::shared_ptr<Tree> tree) {
@@ -83,6 +89,7 @@ public:
         if (!tree) return ResultPathNotFound;
         if (mode & ~7) return ResultInvalidOpenMode;
         if (mode & 6) return ResultUnsupportedOperation; // write / append on read-only content
+        if (files.size() + dirs.size() >= max_open || next_handle == 0x0000FFFFFFFFFFFFull) return ResultTooManyOpenFiles;
         const int64_t id = tree->OpenFile(rel);
         if (id < 0) return ResultPathNotFound;
         const uint64_t h = HandleTag | ++next_handle;
@@ -154,6 +161,7 @@ public:
         const std::shared_ptr<Tree> tree = Find(path, &rel);
         if (!tree) return ResultPathNotFound;
         if ((mode & 3) == 0 || (mode & ~0x80000003)) return ResultInvalidOpenMode;
+        if (files.size() + dirs.size() >= max_open || next_handle == 0x0000FFFFFFFFFFFFull) return ResultTooManyOpenFiles;
         std::vector<Tree::Entry> all;
         if (!tree->List(rel, all)) return ResultPathNotFound;
         Dir d;
@@ -196,6 +204,8 @@ public:
         std::scoped_lock lk{mutex};
         return files.size() + dirs.size();
     }
+
+    size_t Capacity() const { return max_open; }
 
     /// "rom:/a//b/./c/../d" -> mount "rom", path "a/b/d". False when there is no "<name>:" prefix.
     static bool Split(std::string_view path, std::string* mount, std::string* rel) {
@@ -242,6 +252,7 @@ private:
         return it->second;
     }
 
+    const size_t max_open;
     std::mutex mutex;
     std::map<std::string, std::shared_ptr<Tree>> mounts;
     std::map<uint64_t, File> files;
