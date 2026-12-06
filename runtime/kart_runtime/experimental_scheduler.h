@@ -71,7 +71,8 @@ public:
         case 0x16: { // CloseHandle
             auto* q=Find(c.x[0],i);
             if(!q||c.x[0]==CurrentThread)return Service::Rejected;
-            q->handle=false;c.x[0]=0;break;
+            q->handle=false;if(q->state==State::Created)q->state=State::Exited;
+            c.x[0]=0;break;
         }
         case 0x25: { // GetThreadId: x1 handle; result x0, ID x1.
             auto* q=Find(c.x[1],i);

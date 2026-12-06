@@ -80,6 +80,15 @@ class Bundle:
         self.run_native=bind(self.runner,'kart_experimental_run',C.c_int,
             [C.POINTER(Module),C.c_size_t,C.c_uint,C.POINTER(Region),C.c_size_t,
              C.POINTER(Context),P,U64T,U64T,U64T])
+        self.process_native=bind(self.runner,'kart_experimental_process',C.c_int,
+            [C.POINTER(Module),C.c_size_t,C.c_uint,C.POINTER(Region),C.c_size_t,
+             C.POINTER(Context),P,U64T,U64T,U64T,C.c_int,U64T])
+    def process(self,c,quantum=256,timeout_ms=5000,return_pc=0x7ffffffffc):
+        """Run a fresh cooperative guest process with bounded instruction/time budgets."""
+        require(0<quantum<=0x7fffffff and 0<timeout_ms<=600000,'invalid scheduler limits')
+        return self.process_native(self.modules,len(self.modules),self.expected,self.regions,len(self.regions),
+                                   C.byref(c),C.addressof(self.mem),self.base,len(self.memory),
+                                   return_pc,quantum,timeout_ms)
     def context(self,entry=None,budget=100000,return_pc=0x7ffffffffc):
         require(0<=budget<=0x7fffffff,'invalid budget')
         c=Context();m=self.maps[0]

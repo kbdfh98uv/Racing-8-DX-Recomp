@@ -51,3 +51,20 @@ python3 recompiler/run_bundle.py --exefs /private/exefs --bundle /tmp/native-bun
 ```
 
 The setup layer maps original NSO segments into a bounded flat address space, resolves ordinary ABS64/GLOB_DAT/JUMP_SLOT/RELATIVE relocations, rejects unsupported/strong unresolved imports and nonwritable targets, validates hashes and loads native libraries. The C++ runner uses the existing lock-free AotDispatch and ABI6 host-memory callbacks. It rejects unmapped and nonwritable accesses, missing native entry points and nonprogressing slices; all runtime dispatch stays native. SVC returns to the caller; no services, renderer, guest scheduler, TLS relocations or complete game support are claimed. Only load your own trusted locally compiled bundles. There is no runtime opcode decoding or JIT.
+
+## Experimental guest process scheduler (phase 13)
+
+The native runner now exports kart_experimental_process and Bundle.process(). It
+implements a bounded cooperative scheduler for up to 16 guest threads on one
+host thread, with a shared instruction budget, a wall-clock deadline, and
+monotonic host-time sleeps. The initial SVC subset covers CreateThread,
+StartThread, ExitThread, ExitProcess, SleepThread, CloseHandle and GetThreadId.
+Unknown services stop with status 2; invalid operations stop with status 7
+rather than returning an invented Horizon result code.
+
+This is an experimental native-only process runner, not the full Horizon kernel:
+thread priorities/affinity are validated but not enforced, TLS allocation,
+waitable objects, IPC, memory allocation SVCs, exact result codes and guest
+thread-return trampolines remain unimplemented. Process state is local to one
+process() call and cannot be resumed after it returns. The original run()
+interface still stops at the first SVC and is unchanged.
