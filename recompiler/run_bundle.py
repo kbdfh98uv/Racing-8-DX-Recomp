@@ -42,7 +42,7 @@ def bind(lib,name,restype,args):
     f=getattr(lib,name);f.restype=restype;f.argtypes=args;return f
 
 class Bundle:
-    def __init__(self,exefs,bundle,runner,base=0x10000):
+    def __init__(self,exefs,bundle,runner,base=0x10000,heap_capacity=0,stack_size=0x10000):
         exefs=Path(exefs).resolve(strict=True);bundle=Path(bundle).resolve(strict=True)
         manifest=json.loads((bundle/'bundle.experimental.json').read_text())
         require(manifest['format']=='kart-experimental-aot-1' and manifest['guest_context_abi']==6
@@ -62,6 +62,19 @@ class Bundle:
             images.append((name,im));paths.append(path)
         self.maps,self.memory,regions,self.relocations=prepare(images,base)
         self.base=base
+        require(0x1000<=stack_size<=0x800000 and stack_size%0x1000==0,'invalid stack size')
+        require(0<=heap_capacity<=LIMIT and heap_capacity%0x200000==0,'invalid heap capacity')
+        # Keep unmapped guard page below stack. The TLS arena is 16 * 0x200.
+        stack_base=base+len(self.memory)+0x1000
+        self.stack_top=stack_base+stack_size
+        self.tls_base=self.stack_top
+        end=self.tls_base+0x2000
+        self.heap_base=(end+0x1fffff)&~0x1fffff if heap_capacity else 0
+        self.heap_capacity=heap_capacity
+        total=(self.heap_base+heap_capacity if heap_capacity else end)-base
+        require(total<=LIMIT and base+total<=U64,'process address space exceeds limit')
+        self.memory.extend(bytes(total-len(self.memory)))
+        regions.extend([(stack_base,stack_size,3),(self.tls_base,0x2000,3)])
         self.mem=(C.c_uint8*len(self.memory)).from_buffer(self.memory)
         self.regions=(Region*len(regions))(*(Region(*row) for row in regions))
         self.libs=[];modules=[];self.expected=0
@@ -82,18 +95,18 @@ class Bundle:
              C.POINTER(Context),P,U64T,U64T,U64T])
         self.process_native=bind(self.runner,'kart_experimental_process',C.c_int,
             [C.POINTER(Module),C.c_size_t,C.c_uint,C.POINTER(Region),C.c_size_t,
-             C.POINTER(Context),P,U64T,U64T,U64T,C.c_int,U64T])
+             C.POINTER(Context),P,U64T,U64T,U64T,C.c_int,U64T,U64T,U64T,U64T])
     def process(self,c,quantum=256,timeout_ms=5000,return_pc=0x7ffffffffc):
         """Run a fresh cooperative guest process with bounded instruction/time budgets."""
         require(0<quantum<=0x7fffffff and 0<timeout_ms<=600000,'invalid scheduler limits')
         return self.process_native(self.modules,len(self.modules),self.expected,self.regions,len(self.regions),
                                    C.byref(c),C.addressof(self.mem),self.base,len(self.memory),
-                                   return_pc,quantum,timeout_ms)
+                                   return_pc,quantum,timeout_ms,self.tls_base,self.heap_base,self.heap_capacity)
     def context(self,entry=None,budget=100000,return_pc=0x7ffffffffc):
         require(0<=budget<=0x7fffffff,'invalid budget')
         c=Context();m=self.maps[0]
         c.pc=m.bias+m.image.entry if entry is None else entry
-        c.pending_svc=U64;c.chain_budget=budget;c.x[30]=return_pc
+        c.pending_svc=U64;c.chain_budget=budget;c.x[30]=return_pc;c.x[31]=self.stack_top
         return c
     def run(self,c,return_pc=0x7ffffffffc):
         return self.run_native(self.modules,len(self.modules),self.expected,self.regions,len(self.regions),

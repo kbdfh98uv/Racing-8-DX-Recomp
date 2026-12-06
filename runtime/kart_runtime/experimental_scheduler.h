@@ -10,6 +10,7 @@ namespace KartRuntime {
 class ExperimentalScheduler {
 public:
     static constexpr unsigned MaxThreads=16;
+    static constexpr uint64_t TlsSize=0x200;
     static constexpr uint64_t CurrentThread=0xffff8000u;
     enum class State {Empty,Created,Runnable,Sleeping,Exited};
     enum class Service {Resume,Reschedule,ExitProcess,Unsupported,Rejected};
@@ -22,9 +23,10 @@ public:
     std::array<Thread,MaxThreads> threads{};
     uint64_t next_id=1;
     // Experimental handles are monotonically allocated; never reuse a stale ID.
-    bool Initialize(const GuestContextView& entry) {
+    bool Initialize(const GuestContextView& entry,uint64_t tls) {
         if(next_id!=1||entry.host_mem)return false;
         threads[0]={entry,State::Runnable,next_id++,0,true};
+        threads[0].context.tpidrro_el0=tls;
         return true;
     }
     Thread* Find(uint64_t handle,unsigned current) {
@@ -32,8 +34,8 @@ public:
         for(auto& t:threads)if(t.handle&&t.id==handle)return &t;
         return nullptr;
     }
-    template<class ValidEntry,class ValidStack>
-    Service Dispatch(unsigned i,uint64_t now,ValidEntry valid_entry,ValidStack valid_stack) {
+    template<class ValidEntry,class ValidStack,class InitTls>
+    Service Dispatch(unsigned i,uint64_t now,ValidEntry valid_entry,ValidStack valid_stack,InitTls init_tls) {
         auto& t=threads[i];auto& c=t.context;
         const auto svc=c.pending_svc;
         switch(svc) {
@@ -48,7 +50,8 @@ public:
             for(auto& candidate:threads)
                 if(candidate.state==State::Empty||(candidate.state==State::Exited&&!candidate.handle)){q=&candidate;break;}
             if(!q||next_id>=CurrentThread)return Service::Rejected;
-            *q={};q->state=State::Created;q->id=next_id++;q->handle=true;
+            const uint64_t tls=init_tls(static_cast<unsigned>(q-threads.data()));
+            *q={};q->context.tpidrro_el0=tls;q->state=State::Created;q->id=next_id++;q->handle=true;
             q->context.pc=c.x[1];q->context.x[0]=c.x[2];q->context.x[31]=c.x[3];
             q->context.x[30]=0; // a real thread must call ExitThread; no fake return trampoline
             q->context.pending_svc=UINT64_MAX;

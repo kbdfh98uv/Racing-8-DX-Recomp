@@ -31,11 +31,16 @@ struct Memory {
     std::span<const Region> regions;
     uint64_t reservation=0;
     uint32_t reservation_size=0;
-    bool allowed(uint64_t addr,uint32_t len,unsigned permission) {
-        if((len!=1&&len!=2&&len!=4&&len!=8)||addr<base||len>size||addr-base>size-len)return false;
+    uint64_t heap_base=0,heap_size=0;
+    bool contains(uint64_t addr,uint64_t len,unsigned permission) const {
+        if(!len||addr<base||len>size||addr-base>size-len)return false;
+        if(heap_size&&addr>=heap_base&&len<=heap_size&&addr-heap_base<=heap_size-len)return true;
         for(const auto& r:regions)
             if(addr>=r.begin&&len<=r.size&&addr-r.begin<=r.size-len&&(r.permissions&permission))return true;
         return false;
+    }
+    bool allowed(uint64_t addr,uint32_t len,unsigned permission) const {
+        return (len==1||len==2||len==4||len==8)&&contains(addr,len,permission);
     }
 };
 static uint64_t Load(void* user,uint64_t addr,uint32_t len){
@@ -125,23 +130,49 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
 API int kart_experimental_process(const NativeModule* modules,size_t count,
     unsigned expected,const Region* regions,size_t region_count,
     GuestContextView* initial,uint8_t* bytes,uint64_t base,uint64_t size,
-    uint64_t return_pc,int quantum,uint64_t timeout_ms) {
+    uint64_t return_pc,int quantum,uint64_t timeout_ms,uint64_t tls_base,uint64_t heap_base,uint64_t heap_capacity) {
     using S=KartRuntime::ExperimentalScheduler;
     using Clock=std::chrono::steady_clock;
     AotDispatch dispatch;
     if(!initial||initial->host_mem||initial->chain_budget<0||quantum<=0||
        !timeout_ms||timeout_ms>600000||
        !Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 5;
+    Memory memory{nullptr,bytes,base,size,std::span(regions,region_count)};
+    constexpr uint64_t tls_size=S::MaxThreads*S::TlsSize,heap_granule=0x200000;
+    if((tls_base&0x1ff)||!memory.contains(tls_base,tls_size,1)||!memory.contains(tls_base,tls_size,2))return 5;
+    if(heap_capacity){
+        if(heap_base<base||(heap_base&(heap_granule-1))||(heap_capacity&(heap_granule-1))||
+           heap_capacity>size||heap_base-base>size-heap_capacity)return 5;
+        for(const auto& r:memory.regions)
+            if(heap_base<r.begin+r.size&&r.begin<heap_base+heap_capacity)return 5;
+    }else if(heap_base)return 5;
+    memory.heap_base=heap_base;
+    const auto init_tls=[&](unsigned i){
+        const uint64_t address=tls_base+i*S::TlsSize;
+        std::memset(bytes+(address-base),0,S::TlsSize);
+        return address;
+    };
     S scheduler;
-    if(!scheduler.Initialize(*initial))return 5;
+    if(!scheduler.Initialize(*initial,init_tls(0)))return 5;
     int remaining=initial->chain_budget;
     const auto started=Clock::now();
     auto now=[&](){return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());};
-    Memory memory{nullptr,bytes,base,size,std::span(regions,region_count)};
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
     const auto valid_entry=[&](uint64_t pc){return dispatch.Resolve(pc).status==AotDispatch::Status::Found;};
     const auto valid_stack=[&](uint64_t sp){return sp>=16&&!(sp&15)&&memory.allowed(sp-8,8,2);};
+    const auto handle_service=[&](unsigned i){
+        auto& state=scheduler.threads[i].context;
+        if(state.pending_svc==1){ // SetHeapSize: X1 size; X0 result, X1 address.
+            const uint64_t requested=state.x[1];
+            if(!heap_capacity||requested>heap_capacity||(requested&(heap_granule-1)))return S::Service::Rejected;
+            const uint64_t lo=std::min(requested,memory.heap_size),hi=std::max(requested,memory.heap_size);
+            if(hi>lo)std::memset(bytes+(heap_base-base)+lo,0,hi-lo);
+            memory.heap_size=requested;state.x[0]=0;state.x[1]=heap_base;
+            state.pending_svc=UINT64_MAX;return S::Service::Resume;
+        }
+        return scheduler.Dispatch(i,now(),valid_entry,valid_stack,init_tls);
+    };
     unsigned cursor=0,last=0;
     auto finish=[&](int code){
         *initial=scheduler.threads[last].context;initial->host_mem=nullptr;initial->chain_budget=remaining;return code;
@@ -173,7 +204,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             if(c.halted)return finish(3);
             if(c.pending_svc!=UINT64_MAX){
                 memory.reservation_size=0;
-                const auto service=scheduler.Dispatch(i,now(),valid_entry,valid_stack);
+                const auto service=handle_service(i);
                 if(service==S::Service::ExitProcess)return finish(1);
                 if(service==S::Service::Unsupported)return finish(2);
                 if(service==S::Service::Rejected)return finish(7);
@@ -191,7 +222,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             // Handle a trap even when it used the last instruction of a slice.
             if(c.pending_svc!=UINT64_MAX){
                 memory.reservation_size=0;
-                const auto service=scheduler.Dispatch(i,now(),valid_entry,valid_stack);
+                const auto service=handle_service(i);
                 if(service==S::Service::ExitProcess)return finish(1);
                 if(service==S::Service::Unsupported)return finish(2);
                 if(service==S::Service::Rejected)return finish(7);
