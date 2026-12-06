@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <span>
+#include <vector>
 using KartRuntime::AotDispatch;
 using KartRuntime::GuestContextView;
 using KartRuntime::RecompHostMem;
@@ -34,6 +35,28 @@ struct Memory {
     uint64_t reservation=0;
     uint32_t reservation_size=0;
     uint64_t heap_base=0,heap_size=0;
+    static constexpr uint64_t Page=4096;
+    std::vector<uint8_t> permissions;
+    void InitPages(){
+        // Index guest offsets, not host pointers; never grant a partially
+        // mapped page. Keep the exact range fallback for boundary pages.
+        if(base%Page||size/Page>262144)return;
+        permissions.assign(static_cast<size_t>(size/Page),0);
+        for(const auto& r:regions){
+            const uint64_t offset=r.begin-base;
+            const uint64_t first=offset/Page+(offset%Page!=0),end=(offset+r.size)/Page;
+            for(uint64_t i=first;i<end;++i)permissions[i]=static_cast<uint8_t>(r.permissions);
+        }
+    }
+    void SetHeap(uint64_t requested){
+        if(!permissions.empty()){
+            const uint64_t begin=(heap_base-base)/Page;
+            const uint64_t old=heap_size/Page,next=requested/Page;
+            for(uint64_t i=std::min(old,next);i<std::max(old,next);++i)
+                permissions[begin+i]=i<next?3:0;
+        }
+        heap_size=requested;
+    }
     bool contains(uint64_t addr,uint64_t len,unsigned permission) const {
         if(!len||addr<base||len>size||addr-base>size-len)return false;
         if(heap_size&&addr>=heap_base&&len<=heap_size&&addr-heap_base<=heap_size-len)return true;
@@ -42,7 +65,12 @@ struct Memory {
         return false;
     }
     bool allowed(uint64_t addr,uint32_t len,unsigned permission) const {
-        return (len==1||len==2||len==4||len==8)&&contains(addr,len,permission);
+        if(len!=1&&len!=2&&len!=4&&len!=8)return false;
+        if(addr<base||len>size||addr-base>size-len)return false;
+        const uint64_t offset=addr-base,index=offset/Page;
+        if(index<permissions.size()&&(offset&(Page-1))<=Page-len&&
+           (permissions[index]&permission)==permission)return true;
+        return contains(addr,len,permission);
     }
 };
 static uint64_t Load(void* user,uint64_t addr,uint32_t len){
@@ -105,7 +133,8 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
     AotDispatch dispatch;
     if(!ctx||ctx->host_mem||ctx->chain_budget<0||
        !Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 5;
-    Memory memory{ctx,bytes,base,size,std::span(regions,region_count)};
+    Memory memory{ctx,bytes,base,size,std::span(regions,region_count),0,0,0,0,{}};
+    try{memory.InitPages();}catch(const std::bad_alloc&){return 5;}
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
     ctx->host_mem=&host;
@@ -139,7 +168,8 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
     if(!initial||initial->host_mem||initial->chain_budget<0||quantum<=0||
        !timeout_ms||timeout_ms>600000||
        !Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 5;
-    Memory memory{nullptr,bytes,base,size,std::span(regions,region_count)};
+    Memory memory{nullptr,bytes,base,size,std::span(regions,region_count),0,0,0,0,{}};
+    try{memory.InitPages();}catch(const std::bad_alloc&){return 5;}
     constexpr uint64_t tls_size=S::MaxThreads*S::TlsSize,heap_granule=0x200000;
     if((tls_base&0x1ff)||!memory.contains(tls_base,tls_size,1)||!memory.contains(tls_base,tls_size,2))return 5;
     if(heap_capacity){
@@ -193,7 +223,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             if(!heap_capacity||requested>heap_capacity||(requested&(heap_granule-1)))return S::Service::Rejected;
             const uint64_t lo=std::min(requested,memory.heap_size),hi=std::max(requested,memory.heap_size);
             if(hi>lo)std::memset(bytes+(heap_base-base)+lo,0,hi-lo);
-            memory.heap_size=requested;state.x[0]=0;state.x[1]=heap_base;
+            memory.SetHeap(requested);state.x[0]=0;state.x[1]=heap_base;
             state.pending_svc=UINT64_MAX;return S::Service::Resume;
         }
         const auto read_handles=[&](uint64_t address,uint32_t* out,unsigned n){
