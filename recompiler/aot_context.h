@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 typedef struct {
     uint64_t x[32], pc;
     uint8_t n,z,c,v;
@@ -23,7 +24,12 @@ typedef struct {
     void *user;
     uint64_t (*load)(void*,uint64_t,uint32_t);
     void (*store)(void*,uint64_t,uint32_t,uint64_t);
+    uint64_t (*excl_load)(void*,uint64_t,uint32_t);
+    uint32_t (*excl_store)(void*,uint64_t,uint32_t,uint64_t);
+    void (*clear_excl)(void*);
 } HostMemoryPrefix;
+_Static_assert(offsetof(HostMemoryPrefix,excl_load)==24,"ABI6 exclusive load");
+_Static_assert(offsetof(HostMemoryPrefix,clear_excl)==40,"ABI6 exclusive clear");
 _Static_assert(sizeof(GuestContext)==888,"ABI6 context size");
 _Static_assert(offsetof(GuestContext,pc)==256,"ABI6 PC");
 _Static_assert(offsetof(GuestContext,host_mem)==832,"ABI6 host memory");
@@ -156,5 +162,20 @@ static inline void aot_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t
     }
     if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||addr-c->mem_base_vaddr>c->mem_size-size){c->halted=2;return;}
     memcpy(c->mem+(addr-c->mem_base_vaddr),&value,size);
+}
+static inline uint64_t aot_excl_load(GuestContext*c,uint64_t addr,unsigned size) {
+    const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
+    if(!h||!h->excl_load||(addr&(size-1))){c->halted=2;return 0;}
+    return h->excl_load(h->user,addr,size);
+}
+static inline uint32_t aot_excl_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t value) {
+    const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
+    if(!h||!h->excl_store||(addr&(size-1))){c->halted=2;return 1;}
+    return h->excl_store(h->user,addr,size,value);
+}
+static inline void aot_clear_excl(GuestContext*c) {
+    const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
+    if(!h||!h->clear_excl){c->halted=2;return;}
+    h->clear_excl(h->user);
 }
 #endif

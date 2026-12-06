@@ -72,3 +72,5 @@ interface still stops at the first SVC and is unchanged.
 ## Expanded scalar and integer SIMD coverage
 
 The initial native translator now includes system-register moves (TPIDR_EL0, TPIDRRO_EL0 read, NZCV, FPCR and FPSR), signed and register-offset loads, literal loads, ADC/SBC, extended operands, EXTR and integer unary operations. NEON integer lane arithmetic ADD/SUB/MUL, logical AND/ORR/EOR/BIC, DUP/UMOV/INS, scalar FMOV bit transfers and unsigned-offset SIMD B/H/S/D/Q memory operations are implemented. FP arithmetic, FPCR/FPSR exception/rounding semantics, additional SIMD instructions, exclusive operations and full decoder coverage are not yet implemented. No production ABI claim.
+
+Scalar LDXR/LDAXR/STXR/STLXR, LDAR/STLR, CLREX and DMB now use ABI6 host memory callbacks and C11 fences. The cooperative runner tracks one reservation, invalidates it on stores and scheduling/SVC boundaries, rejects misalignment and enforces permissions. This is not a multicore memory-model certification; pair exclusives, LSE atomics, device ordering and DSB/ISB remain pending.

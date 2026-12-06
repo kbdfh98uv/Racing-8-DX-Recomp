@@ -97,6 +97,23 @@ def lower(ins):
         else:
             out.append(f'aot_store(c,address,{min(size,8)},c->vreg[{rt}][0]);if(c->halted)return;')
             if size==16:out.append(f'aot_store(c,address+8,8,c->vreg[{rt}][1]);if(c->halted)return;')
+    elif op in ('LDXR','LDAXR','STXR','STLXR','LDAR','STLR'):
+        size=o['bytes'];width=64 if size==8 else 32
+        out.append(f'uint64_t address={reg(o["rn"],64,True)}; if(address&{size-1}){{c->halted=2;return;}}')
+        if op in ('LDXR','LDAXR','LDAR'):
+            load='aot_load' if op=='LDAR' else 'aot_excl_load'
+            out.append(f'uint64_t value={load}(c,address,{size});if(c->halted)return;')
+            if op in ('LDAXR','LDAR'):out.append('atomic_thread_fence(memory_order_acquire);')
+            out.append(wr(o['rt'],f'aot_extend(value,{size*8},0)',width))
+        else:
+            if op in ('STLXR','STLR'):out.append('atomic_thread_fence(memory_order_release);')
+            if op=='STLR':
+                out.append(f'aot_store(c,address,{size},{reg(o["rt"],width)});if(c->halted)return;')
+            else:
+                out.append(f'uint32_t status=aot_excl_store(c,address,{size},{reg(o["rt"],width)});if(c->halted)return;')
+                out.append(wr(o['rs'],'status',32))
+    elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
+    elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
     elif op in ('MRS','MSR'):
         name=o['register']
         if op=='MRS':

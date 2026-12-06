@@ -178,6 +178,18 @@ def decode(w, pc):
         if opc<2 or size==1:
             if opc>=2:size=16
             return Instruction('VLDR' if opc&1 else 'VSTR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'mode':2})
+    # Scalar exclusive and acquire/release memory operations (no pair/LSE).
+    key=w&0x3ffffc00;size=1<<((w>>30)&3)
+    if key in (0x085f7c00,0x085ffc00,0x08dffc00,0x089ffc00):
+        op={0x085f7c00:'LDXR',0x085ffc00:'LDAXR',0x08dffc00:'LDAR',0x089ffc00:'STLR'}[key]
+        return Instruction(op,{'rt':rd,'rn':rn,'bytes':size})
+    key=w&0x3fe0fc00
+    if key in (0x08007c00,0x0800fc00):
+        rs=(w>>16)&31
+        if rs==31 or (rs!=rd and (rn==31 or rs!=rn)):
+            return Instruction('STLXR' if key==0x0800fc00 else 'STXR',{'rt':rd,'rn':rn,'rs':rs,'bytes':size})
+    if w&0xfffff0ff==0xd503305f:return Instruction('CLREX')
+    if w&0xfffff0ff==0xd50330bf and ((w>>8)&3)!=0:return Instruction('DMB')
     if w==0xd503201f:return Instruction('NOP')
     if w&0xffe0001f==0xd4000001:return Instruction('SVC',{'imm':(w>>5)&0xffff},'trap')
     return Instruction('UNSUPPORTED',{'word':w},'unsupported')

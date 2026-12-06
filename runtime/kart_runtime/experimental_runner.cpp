@@ -29,6 +29,8 @@ struct Memory {
     uint8_t* bytes;
     uint64_t base,size;
     std::span<const Region> regions;
+    uint64_t reservation=0;
+    uint32_t reservation_size=0;
     bool allowed(uint64_t addr,uint32_t len,unsigned permission) {
         if((len!=1&&len!=2&&len!=4&&len!=8)||addr<base||len>size||addr-base>size-len)return false;
         for(const auto& r:regions)
@@ -44,8 +46,26 @@ static uint64_t Load(void* user,uint64_t addr,uint32_t len){
 static void Store(void* user,uint64_t addr,uint32_t len,uint64_t value){
     auto& m=*static_cast<Memory*>(user);
     if(!m.allowed(addr,len,2)){m.ctx->halted=2;return;}
+    m.reservation_size=0; // conservative local-monitor invalidation
     std::memcpy(m.bytes+(addr-m.base),&value,len);
 }
+static uint64_t ExclusiveLoad(void* user,uint64_t addr,uint32_t len){
+    auto& m=*static_cast<Memory*>(user);
+    m.reservation_size=0;
+    if(!len||(addr&(len-1))){m.ctx->halted=2;return 0;}
+    const uint64_t value=Load(user,addr,len);
+    if(!m.ctx->halted){m.reservation=addr;m.reservation_size=len;}
+    return value;
+}
+static uint32_t ExclusiveStore(void* user,uint64_t addr,uint32_t len,uint64_t value){
+    auto& m=*static_cast<Memory*>(user);
+    const bool matched=m.reservation_size==len&&m.reservation==addr;
+    m.reservation_size=0;
+    if(!len||(addr&(len-1))||!m.allowed(addr,len,2)){m.ctx->halted=2;return 1;}
+    if(!matched)return 1;
+    Store(user,addr,len,value);return m.ctx->halted?1:0;
+}
+static void ClearExclusive(void* user){static_cast<Memory*>(user)->reservation_size=0;}
 // 0 budget consumed, 1 explicit return, 2 SVC, 3 guest fault,
 // 4 missing native target, 5 invalid setup, 6 no progress.
 static bool Setup(AotDispatch& dispatch,const NativeModule* modules,size_t count,
@@ -80,6 +100,7 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
        !Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 5;
     Memory memory{ctx,bytes,base,size,std::span(regions,region_count)};
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
+    host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
     ctx->host_mem=&host;
     int result=0;
     for(;;){
@@ -118,6 +139,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
     auto now=[&](){return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());};
     Memory memory{nullptr,bytes,base,size,std::span(regions,region_count)};
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
+    host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
     const auto valid_entry=[&](uint64_t pc){return dispatch.Resolve(pc).status==AotDispatch::Status::Found;};
     const auto valid_stack=[&](uint64_t sp){return sp>=16&&!(sp&15)&&memory.allowed(sp-8,8,2);};
     unsigned cursor=0,last=0;
@@ -144,11 +166,13 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             continue;
         }
         last=i;cursor=(i+1)%S::MaxThreads;
+        memory.reservation_size=0; // context switch clears local monitor
         auto& t=scheduler.threads[i];auto& c=t.context;
         c.chain_budget=std::min(remaining,quantum);
         while(c.chain_budget>0&&t.state==S::State::Runnable){
             if(c.halted)return finish(3);
             if(c.pending_svc!=UINT64_MAX){
+                memory.reservation_size=0;
                 const auto service=scheduler.Dispatch(i,now(),valid_entry,valid_stack);
                 if(service==S::Service::ExitProcess)return finish(1);
                 if(service==S::Service::Unsupported)return finish(2);
@@ -166,6 +190,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             if(c.halted)return finish(3);
             // Handle a trap even when it used the last instruction of a slice.
             if(c.pending_svc!=UINT64_MAX){
+                memory.reservation_size=0;
                 const auto service=scheduler.Dispatch(i,now(),valid_entry,valid_stack);
                 if(service==S::Service::ExitProcess)return finish(1);
                 if(service==S::Service::Unsupported)return finish(2);
