@@ -56,4 +56,26 @@ class Phase8AcceptanceTests(unittest.TestCase):
             with self.subTest(tag=tag),self.assertRaisesRegex(ImageError,'unsupported packed'):
                 parse(elf_with_tags([(tag,0x5120)]))
 
+    def test_dynamic_symbol_section_identity(self):
+        raw=dynamic_elf()
+        struct.pack_into('<Q',raw,40,0x400)
+        struct.pack_into('<HHH',raw,58,64,5,0)
+        raw.extend(bytes(5*64))
+        sections=((0,3,2,0x5100,0x300,5,0,0,1,0),
+                  (0,11,2,0x50c0,0x2c0,48,1,1,8,24),
+                  (0,2,0,0,0x340,48,1,1,8,24),
+                  (0,4,2,0x5120,0x320,24,2,0,8,24))
+        raw[0x340:0x370]=raw[0x2c0:0x2f0]
+        for i,section in enumerate(sections,1):
+            struct.pack_into('<IIQQQQIIQQ',raw,0x400+64*i,*section)
+        self.assertEqual(parse(raw).relocations[0]['symbol'],'foo')
+        for off,fmt,value,diagnostic in (
+            (0x500+40,'I',3,'wrong symbol table'),
+            (0x480+16,'Q',0x50d0,'lacks matching section'),
+            (0x440+16,'Q',0x5110,'string table disagrees'),
+            (0x480+24,'Q',0x340,'symbol/string bytes disagree')):
+            bad=bytearray(raw);struct.pack_into('<'+fmt,bad,off,value)
+            if off==0x480+24:bad[0x358]=0
+            with self.subTest(off=off),self.assertRaisesRegex(ImageError,diagnostic):parse(bad)
+
 if __name__=='__main__':unittest.main()

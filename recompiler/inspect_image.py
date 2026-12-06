@@ -379,8 +379,27 @@ def parse_elf(buf):
                 require(n%24==0 and n//24<=MAX_RECORDS-len(im.symbols),'too many image symbols')
                 strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings,extended.get(i));symbol_bases[i]=len(im.symbols);im.symbols.extend(tables[i])
                 require(all(s.get('extended_section_index',0)<shnum for s in tables[i]),'extended symbol section index outside table')
+        dynamic_symbols=None
+        if any(t in tags for t in (4,5,6,10,11,0x6ffffef5)):
+            require(all(t in tags for t in (5,6,10,11)) and tags[11]==24,
+                    'incomplete dynamic ELF symbol metadata')
+            matches=[i for i,s in enumerate(sections) if s[1]==11 and s[3]==tags[6]]
+            require(len(matches)==1,'dynamic ELF symbol table lacks matching section')
+            dynamic_symbols=matches[0]
+            section=sections[dynamic_symbols]
+            strings=sections[section[6]]
+            require(strings[3]==tags[5] and strings[5]==tags[10],
+                    'dynamic ELF string table disagrees with section')
+            require(im.read(section[3],section[5])==span(buf,section[4],section[5]) and
+                    im.read(strings[3],strings[5])==span(buf,strings[4],strings[5]),
+                    'dynamic ELF symbol/string bytes disagree with section')
+            count=len(tables[dynamic_symbols])
+            if 4 in tags:require(sysv_symbol_count(im,tags[4])==count,'ELF SysV hash symbol count disagrees with section')
+            if 0x6ffffef5 in tags:require(gnu_symbol_count(im,tags)==count,'ELF GNU hash symbol count disagrees with section')
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
+            if t in (0x60000001,0x60000002,0x6fffff00,0x70000004):
+                raise ImageError('unsupported packed/platform relocation section')
             if t in (4,9,19):
                 entry_size={4:24,9:16,19:8}[t]
                 require(entsize==entry_size,'invalid ELF relocation section entry size')
@@ -393,12 +412,15 @@ def parse_elf(buf):
                     fn=im.rela_table if t==4 else im.rel_table
                     fn(data,tables[link],f'section{i}',symbol_bases[link])
                 key=(s[3],n,entry_size)
-                section_ranges.setdefault(key,[]).append(off)
+                section_ranges.setdefault(key,[]).append((off,link))
         ranges=[]
         for addr,size,label,entry_size in relocation_ranges(tags):
             matches=section_ranges.get((addr,size,entry_size),[])
             require(len(matches)==1,'dynamic ELF relocation lacks matching section or is ambiguous')
-            require(im.read(addr,size)==span(buf,matches[0],size),'dynamic ELF relocation bytes disagree with section')
+            off,link=matches[0]
+            require(im.read(addr,size)==span(buf,off,size),'dynamic ELF relocation bytes disagree with section')
+            if entry_size!=8 and dynamic_symbols is not None:
+                require(link==dynamic_symbols,'dynamic ELF relocation links wrong symbol table')
             require(all(addr+size<=a or addr>=b for a,b in ranges),'overlapping relocation tables')
             ranges.append((addr,addr+size))
     elif dynamic:

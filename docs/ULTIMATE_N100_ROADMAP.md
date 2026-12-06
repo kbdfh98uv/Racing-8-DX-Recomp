@@ -106,3 +106,7 @@ Phase 8 validation evidence: [75/75 passed](https://github.com/kbdfh98uv/Racing-
 ### Phase 08 acceptance hardening
 
 82/82 prior tests passed, including the real-linker fixtures ([CI 47711160073](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47711160073)). Corrected REL JUMP_SLOT addend per Arm AAELF64, extended ELF numbering and symbol section metadata, bounded symbol names, validated PT_DYNAMIC mapped/file identity and rejected unsupported packed platform tags explicitly. Added acceptance tests. No changes to other phases; private title inventory remains unavailable and must not be inferred from synthetic fixtures.
+
+### Phase 08 acceptance review
+
+Sectioned ELF dynamic metadata now cross-checks the actual dynsym/dynstr sections, hash counts and mapped bytes, and requires dynamic relocations to link to the correct dynamic symbol table. Unsupported packed/platform relocation sections fail explicitly. Added negative fixtures. This is parser acceptance, not runtime symbol-resolution certification. Remaining commercial-input gate: run `python3 recompiler/inspect_exefs.py --exefs /private/exefs` against the complete legally obtained title ExeFS and inspect the result; no commercial files were available for this review. The phase cannot be certified for the title solely from CI.
