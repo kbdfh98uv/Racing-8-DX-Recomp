@@ -1,0 +1,32 @@
+name: Phase 6 native shared-library dispatch
+on:
+  push:
+    branches: [low-spec-optimization-phase6-native-call, low-spec-optimization]
+    paths:
+      - '.github/workflows/phase6-native-call.yml'
+      - 'tests/aot_native_fixture.c'
+      - 'tests/test_aot_native_call.cpp'
+      - 'runtime/kart_runtime/aot_dispatch.h'
+      - 'runtime/kart_runtime/guest_context_abi.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-call:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test actual native module calls and ownership
+        run: |
+          mkdir -p "$RUNNER_TEMP/aot"
+          git -C "$RUNNER_TEMP/aot" apply --include=src/frontend_common/kart_native_library.h "$GITHUB_WORKSPACE/patches/suyu/0021-transactional-native-module-lifetime.patch"
+          for toolchain in gcc clang; do
+            cxx=g++; flags=""
+            if [ "$toolchain" = clang ]; then cxx=clang++; flags="-fsanitize=address,undefined"; fi
+            for id in 1 12; do
+              "$toolchain" -std=c11 -O2 -Wall -Wextra -Werror $flags -fPIC -shared -DMODULE_ID="$id" tests/aot_native_fixture.c -o "$RUNNER_TEMP/aot/module-$id.so"
+            done
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror $flags -pthread -I runtime/kart_runtime -I "$RUNNER_TEMP/aot/src/frontend_common" tests/test_aot_native_call.cpp -ldl -o "$RUNNER_TEMP/aot/test"
+            "$RUNNER_TEMP/aot/test" "$RUNNER_TEMP/aot/module-1.so" "$RUNNER_TEMP/aot/module-12.so"
+          done
