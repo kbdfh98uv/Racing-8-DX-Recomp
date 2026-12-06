@@ -476,7 +476,8 @@
  #ifdef KARTRECOMP_ENGINE
          Core::SetRecompLayoutValidator([](std::span<const KartRuntime::GuestModuleLayout> mapped,
                                            u64 begin, u64 end, u64 page_size) {
-             if (mapped.size() != s_recomp_modules.size()) return false;
+-            if (mapped.size() != s_recomp_modules.size()) return false;
++            if (mapped.size() != s_recomp_modules.size() || mapped.size() > KartRuntime::AotDispatch::MaxModules) return false;
              std::vector<std::string_view> expected;
              std::vector<KartRuntime::GuestModuleLayout> layouts(mapped.begin(), mapped.end());
              for (size_t i = 0; i < layouts.size(); ++i) {
@@ -716,34 +717,12 @@
  } // namespace KartStaticRecomp
 --- a/src/core/arm/recomp/arm_recomp.cpp
 +++ b/src/core/arm/recomp/arm_recomp.cpp
-@@ -2149,5 +2149,11 @@
-     if (impl->ctx.pc == kUnresolvedImportTrap) {
-+        if (HasRecompLayoutValidator() || StrictNoFallback()) {
-+            g_counters.unresolved_import_traps.fetch_add(1, std::memory_order_relaxed);
-+            LOG_CRITICAL(Core_ARM, "Strict AOT: unresolved import at {:#x}", impl->ctx.pc);
-+            RecompGaps::Flush(true, true);
-+            return HaltReason::PrefetchAbort;
-+        }
-         impl->ctx.x[0] = 0;
-         impl->ctx.pc = impl->ctx.x[30];
-         impl->in_fallback = false;
-     }
-@@ -2225,6 +2231,12 @@
-         if (impl->ctx.pc == kUnresolvedImportTrap) {
-+            if (HasRecompLayoutValidator() || StrictNoFallback()) {
-+                g_counters.unresolved_import_traps.fetch_add(1, std::memory_order_relaxed);
-+                LOG_CRITICAL(Core_ARM, "Strict AOT: unresolved import at {:#x}", impl->ctx.pc);
-+                RecompGaps::Flush(true, true);
-+                return HaltReason::PrefetchAbort;
-+            }
-             // Landed here via a BLR through a GOT/JUMP_SLOT slot patched by
-             // ApplyRelocTable because no definition was found anywhere - most
-             // such imports exist for code paths this particular boot never
-             // takes, so treat the call as a no-op: return to the caller with
-             // a zeroed result register rather than crash the thread. x30 is
-@@ -2279,4 +2291,4 @@
-         if (!block && impl->ctx.pc == 0 && impl->ctx.x[30] != 0) {
--            static const bool disabled = std::getenv("KARTRECOMP_NO_NULLCALL_RECOVERY") != nullptr;
-+            const bool disabled = HasRecompLayoutValidator() || StrictNoFallback() || std::getenv("KARTRECOMP_NO_NULLCALL_RECOVERY") != nullptr;
+@@ -2276,7 +2276,7 @@
+         // KARTRECOMP_NO_NULLCALL_RECOVERY=1 turns this off. There is no limit: a character mod without a bone the game expects
+         // does this every frame for as long as that racer is on the track (a cap of 100,000 ended a race after five minutes).
+-        if (!block && impl->ctx.pc == 0 && impl->ctx.x[30] != 0) {
++        if (!block && impl->ctx.pc == 0 && impl->ctx.x[30] != 0 && !HasRecompLayoutValidator() && !StrictNoFallback()) {
+             static const bool disabled = std::getenv("KARTRECOMP_NO_NULLCALL_RECOVERY") != nullptr;
              static std::atomic<u64> recovered{0};
              const u64 n = recovered.fetch_add(1, std::memory_order_relaxed);
+             if (!disabled) {
