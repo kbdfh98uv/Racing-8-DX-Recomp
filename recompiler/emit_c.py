@@ -325,6 +325,10 @@ def generate(image, roots=(), production_candidate=False):
         }
         require(all(line in code for line in replacements),'internal candidate ABI emission mismatch')
         code=[replacements.get(line,line) for line in code]
+        # Previously obtained entry pointers also refuse execution if a later
+        # quiescent negotiation revokes readiness.
+        code=[line.replace('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;',
+                          '    { if(!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;} if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;') for line in code]
         # Prevent ELF symbol interposition when several candidates are linked
         # into the same process. The internal dispatcher never calls a public
         # name that could be resolved to another module.

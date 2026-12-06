@@ -55,10 +55,12 @@ int main(void){
     assert(!recomp_image_lookup((UINT64_C(1)<<39)-1));
     recomp_image_set_base(0x10000);
     assert(recomp_image_lookup(0x10000));
+    Block retained=recomp_image_lookup(0x10000);assert(retained);
     assert(!recomp_image_fastmem_v1(12,5,UINT64_MAX-7,872,880));
     assert(!recomp_image_lookup(0x10000));
     c.pc=0x10000;c.halted=0;c.chain_budget=2;
     recomp_image_run_slice(&c);assert(c.halted==2&&c.chain_budget==2);
+    c.halted=0;retained(&c);assert(c.halted==2&&c.chain_budget==2);
     assert(recomp_image_fastmem_v1(12,5,UINT64_MAX-3,872,880));
     assert(recomp_image_guard_gen_v1(2,&lo,&end,&base));
     assert(!recomp_image_lookup(0x10000));
