@@ -221,7 +221,7 @@ def lower(ins):
     out.append(f'c->pc={nextpc};')
     return ' '.join(out)
 
-def generate(image, roots=()):
+def generate(image, roots=(), production_candidate=False):
     graph=discover(image,extra_roots=roots)
     require(not graph['unsupported'],'unsupported reachable instructions: '+', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in graph['instructions'] if i['op']=='UNSUPPORTED'))
     for e in graph['unresolved']:
@@ -232,6 +232,8 @@ def generate(image, roots=()):
           'static uint32_t guard_generation=UINT32_MAX;',
           'static unsigned guard_enabled, guard_host_v2;',
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
+    if production_candidate:
+        code.append('static unsigned candidate_gg, candidate_fm, candidate_base;')
     # Emit a compiled native function per basic block. An entry selector
     # admits every discovered PC without duplicating suffixes or decoding guest
     # instructions at runtime. The direct labels are ordinary native branches.
@@ -302,6 +304,33 @@ def generate(image, roots=()):
            '        Block b=recomp_image_lookup(c->pc);if(!b)return;',
            '        b(raw);',
            '    }','}']
+    if production_candidate:
+        # No claim of complete FPX1/DM1 or GW1 no-per-block-check mode.
+        # Candidate modules keep GG1 checks active, even with whole-image verification.
+        code.extend(('API unsigned recomp_image_abi(void){return 6;}',
+                     'API unsigned recomp_image_features(void){return 3u;}'))
+        replacements={
+            '    guard_enabled=1;return &guard_generation;':
+                '    guard_enabled=1;candidate_gg=1;candidate_fm=0;return &guard_generation;',
+            '    return aot_fm_layout(bits,stride,mask,table,limit);':
+                '    candidate_fm=candidate_gg&&aot_fm_layout(bits,stride,mask,table,limit);return candidate_fm;',
+            'API void recomp_image_set_base(uint64_t bias){if(bias!=load_bias){memset(guard_seen,0,sizeof(guard_seen));__atomic_store_n(&guard_generation,UINT32_MAX,__ATOMIC_RELEASE);}load_bias=bias;}':
+                'API void recomp_image_set_base(uint64_t bias){if(bias!=load_bias){memset(guard_seen,0,sizeof(guard_seen));__atomic_store_n(&guard_generation,UINT32_MAX,__ATOMIC_RELEASE);}load_bias=bias;candidate_base=bias&&!(bias&4095)&&bias<(UINT64_C(1)<<39)&&entries[sizeof(entries)/sizeof(entries[0])-1].pc<=(UINT64_C(1)<<39)-bias-4;}',
+            '    if(pc<load_bias||(pc&3))return NULL;':
+                '    if(!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2||pc<load_bias||(pc&3))return NULL;',
+            '        Block b=recomp_image_lookup(c->pc);if(!b)return;':
+                '        if(!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;} Block b=recomp_image_lookup(c->pc);if(!b)return;',
+            '    if(version!=2||!lo||!end||!base)return NULL;':
+                '    if(version!=2||!lo||!end||!base){candidate_gg=0;candidate_fm=0;return NULL;}',
+        }
+        require(all(line in code for line in replacements),'internal candidate ABI emission mismatch')
+        code=[replacements.get(line,line) for line in code]
+        # Prevent ELF symbol interposition when several candidates are linked
+        # into the same process. The internal dispatcher never calls a public
+        # name that could be resolved to another module.
+        code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block candidate_lookup(uint64_t pc){')
+              .replace('Block b=recomp_image_lookup(c->pc);','Block b=candidate_lookup(c->pc);') for line in code]
+        code.append('API Block recomp_image_lookup(uint64_t pc){return candidate_lookup(pc);}')
     return '\n'.join(code)+'\n',graph
 
 def main():
