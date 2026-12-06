@@ -9,6 +9,7 @@ import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
+from recover_targets import recover
 
 def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(max_instructions>0,'invalid instruction budget')
@@ -26,21 +27,60 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
         queue.append(dst)
         if kind!='fallthrough':leaders.add(dst)
         if kind=='call':functions.add(dst)
-    while queue:
-        pc=queue.popleft()
-        if pc in seen:continue
-        require(len(seen)<max_instructions,'CFG instruction budget exhausted')
-        require(executable_pc(pc),f'invalid executable root {pc:#x}')
-        word,=struct.unpack('<I',image.read(pc,4))
-        ins=decode(word,pc); seen[pc]=dict(word=word,**asdict(ins));edges[pc]=[]
-        after=(pc+4)&MASK
-        if ins.flow in ('branch','conditional','call'):
-            add(pc,ins.target,'call' if ins.flow=='call' else 'branch')
-        if ins.flow in ('next','conditional','call','indirect_call','trap'):
-            add(pc,after,'fallthrough')
-            if ins.flow!='next' and executable_pc(after):leaders.add(after)
-        if ins.flow in ('indirect','indirect_call','return','unsupported','trap'):
-            unresolved.append(dict(pc=pc,target=None,kind=ins.flow))
+    # Repeat reachability as new proven indirect destinations appear.
+    recovered={}
+    while True:
+        while queue:
+            pc=queue.popleft()
+            if pc in seen:continue
+            require(len(seen)<max_instructions,'CFG instruction budget exhausted')
+            require(executable_pc(pc),f'invalid executable root {pc:#x}')
+            word,=struct.unpack('<I',image.read(pc,4))
+            ins=decode(word,pc); seen[pc]=dict(word=word,**asdict(ins));edges[pc]=[]
+            after=(pc+4)&MASK
+            if ins.flow in ('branch','conditional','call'):
+                add(pc,ins.target,'call' if ins.flow=='call' else 'branch')
+            if ins.flow in ('next','conditional','call','indirect_call','trap'):
+                add(pc,after,'fallthrough')
+                if ins.flow!='next' and executable_pc(after):leaders.add(after)
+            if ins.flow in ('indirect','indirect_call','return','unsupported','trap'):
+                unresolved.append(dict(pc=pc,target=None,kind=ins.flow))
+        # Build maximal single-predecessor traces ending at indirect branches.
+        predecessors={}
+        for src,targets in edges.items():
+            for edge in targets:predecessors.setdefault(edge['target'],set()).add(src)
+        added=False
+        for pc,ins in sorted(seen.items()):
+            if ins['flow'] not in ('indirect','indirect_call') or pc in recovered:continue
+            trace=[pc];cur=pc
+            while cur not in leaders and len(trace)<64:
+                parents=predecessors.get(cur,())
+                if len(parents)!=1:break
+                prev=next(iter(parents))
+                if prev+4!=cur or seen[prev]['flow']!='next':break
+                trace.append(prev);cur=prev
+            dst=recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc)
+            if dst is not None:
+                recovered[pc]=dst
+                add(pc,dst,'call' if ins['flow']=='indirect_call' else 'branch')
+                added=True
+        if not added:break
+    # A newly discovered edge can add a predecessor in the middle of an
+    # earlier trace. Revalidate every recovered fact on the final graph.
+    # Retain discovered code as conservative extra entries, but do not claim
+    # a stale inferred edge is authoritative.
+    for pc,dst in list(recovered.items()):
+        trace=[pc];cur=pc
+        while cur not in leaders and len(trace)<64:
+            parents=predecessors.get(cur,())
+            if len(parents)!=1:break
+            prev=next(iter(parents))
+            if prev+4!=cur or seen[prev]['flow']!='next':break
+            trace.append(prev);cur=prev
+        if recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc)!=dst:
+            edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
+            del recovered[pc]
+    unresolved=[u for u in unresolved if not (u['pc'] in recovered and u['kind'] in ('indirect','indirect_call'))]
     # Split at every target, including a target into a previously scanned block.
     predecessors={}
     for src,targets in edges.items():
@@ -60,6 +100,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     return dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
                 instructions=[dict(pc=pc,**seen[pc]) for pc in sorted(seen)],
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
+                recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['flow']=='unsupported' for i in seen.values()))
 
