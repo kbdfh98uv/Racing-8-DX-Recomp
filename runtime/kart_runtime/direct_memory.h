@@ -26,6 +26,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <limits>
 
 #if defined(__linux__) && defined(__x86_64__)
 #include <signal.h>
@@ -136,7 +138,7 @@ inline void Chain(const struct sigaction& old, int sig, siginfo_t* info, void* r
 
 inline void OnSegv(int sig, siginfo_t* info, void* raw) {
     auto* uc = static_cast<ucontext_t*>(raw);
-    std::uint8_t* const base = g_base.load(std::memory_order_relaxed);
+    std::uint8_t* const base = g_base.load(std::memory_order_acquire);
     auto* const fault = static_cast<std::uint8_t*>(info->si_addr);
     if (!base || fault < base || fault >= base + g_size.load(std::memory_order_relaxed)) return Chain(g_old_segv, sig, info, raw);
     const std::uint64_t game = static_cast<std::uint64_t>(fault - base);
@@ -379,37 +381,55 @@ inline void ZeroSinks() {
 #endif
 }
 
-/// Starts handling faults in [base, base + size). Call once, before game code runs. False when this platform has no handler.
+/// Starts handling faults in [base, base + size). The caller serializes installation
+/// before starting guest threads. Publish the arena only after the OS handler(s) succeed.
 inline bool Install(std::uint8_t* base, std::uint64_t size, IsMappedFn is_mapped, const ArenaOps* ops = nullptr) {
+    const auto address = reinterpret_cast<std::uintptr_t>(base);
+    if (!base || !size || (address & 0xfff) || (size & 0xfff) ||
+        size > std::numeric_limits<std::uintptr_t>::max() - address) return false;
+    const auto existing = Detail::g_base.load(std::memory_order_acquire);
+    const bool same = existing == base && Detail::g_size.load() == size &&
+                      Detail::g_is_mapped.load() == is_mapped;
 #if defined(__linux__) && defined(__x86_64__)
     (void)ops;
-    if (!base || Detail::g_base.load()) return Detail::g_base.load() == base;
-    Detail::g_is_mapped.store(is_mapped);
-    Detail::g_size.store(size);
-    Detail::g_base.store(base);
+    if (existing) return same;
     struct sigaction sa {};
     sa.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = &Detail::OnSegv;
     if (sigaction(SIGSEGV, &sa, &Detail::g_old_segv) != 0) return false;
     sa.sa_sigaction = &Detail::OnTrap;
-    return sigaction(SIGTRAP, &sa, &Detail::g_old_trap) == 0;
+    if (sigaction(SIGTRAP, &sa, &Detail::g_old_trap) != 0) {
+        // Do not leave a partially installed handler or advertise an arena.
+        if (sigaction(SIGSEGV, &Detail::g_old_segv, nullptr) != 0) std::abort();
+        return false;
+    }
+    Detail::g_is_mapped.store(is_mapped, std::memory_order_relaxed);
+    Detail::g_size.store(size, std::memory_order_relaxed);
+    Detail::g_base.store(base, std::memory_order_release);
+    return true;
 #elif defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
     // Windows needs the arena's ops (HostMemory::HandlerOps; all null without a fastmem arena).
     if (!ops || !ops->classify || !ops->map_zero || !ops->map_scratch || !ops->map_sinks || !ops->open_game_page ||
         !ops->zero_sinks) {
         return false;
     }
-    if (!base || Detail::g_base.load()) return Detail::g_base.load() == base;
-    Detail::g_ops = *ops;
-    Detail::g_is_mapped.store(is_mapped);
-    Detail::g_size.store(size);
-    Detail::g_veh = AddVectoredExceptionHandler(1, &Detail::OnException); // first: ahead of the other handlers
+    if (existing) {
+        const auto& old = Detail::g_ops;
+        return same && old.ctx == ops->ctx && old.classify == ops->classify &&
+               old.map_zero == ops->map_zero && old.map_scratch == ops->map_scratch &&
+               old.map_sinks == ops->map_sinks && old.open_game_page == ops->open_game_page &&
+               old.zero_sinks == ops->zero_sinks;
+    }
+    Detail::g_veh = AddVectoredExceptionHandler(1, &Detail::OnException);
     if (!Detail::g_veh) return false;
-    Detail::g_base.store(base); // last: faults are taken from here on
+    Detail::g_ops = *ops;
+    Detail::g_is_mapped.store(is_mapped, std::memory_order_relaxed);
+    Detail::g_size.store(size, std::memory_order_relaxed);
+    Detail::g_base.store(base, std::memory_order_release);
     return true;
 #else
-    (void)base, (void)size, (void)is_mapped, (void)ops;
+    (void)same, (void)ops;
     return false;
 #endif
 }

@@ -3,7 +3,7 @@ name: Linux low-spec engine
 on:
   workflow_dispatch:
   push:
-    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate, low-spec-optimization-phase2-preflight, low-spec-optimization-phase3-candidate, low-spec-optimization-phase3-relocations, low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization-phase5-candidate]
+    branches: [low-spec-optimization, low-spec-optimization-phase2-candidate, low-spec-optimization-phase2-preflight, low-spec-optimization-phase3-candidate, low-spec-optimization-phase3-relocations, low-spec-optimization-phase4-candidate, low-spec-optimization-phase4-hooks, low-spec-optimization-phase5-candidate, low-spec-optimization-phase5-dm1]
     paths:
       # This is the expensive engine/exporter build. Run it when any source or integration input changes, not just when this workflow does.
       - '.github/workflows/linux-low-spec-engine.yml'
