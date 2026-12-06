@@ -34,7 +34,7 @@ tmp="$(mktemp -d "$parent/.fetch-fork.XXXXXX")"
 trap 'rm -rf -- "$tmp"' EXIT
 source="$tmp/source"
 
-git clone --filter=blob:none --no-checkout "$repo" "$source"
+git clone --filter=blob:none --no-checkout -c core.autocrlf=false -c core.eol=lf "$repo" "$source"
 git -C "$source" checkout --quiet "$sha"
 git -C "$source" submodule update --init --recursive --depth 1
 for p in "$here"/patches/suyu/*.patch; do

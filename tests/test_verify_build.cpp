@@ -14,7 +14,7 @@ QString MakeEngine(const QTemporaryDir& d) {
     f.open(QIODevice::WriteOnly);
     f.write("#!/bin/sh\n"
             "cov=\"$SUYU_RECOMP_COVERAGE_PATH\"\n"
-            "report() { printf '=== RECOMP EXECUTION COVERAGE ===\\n  static blocks executed : %s\\n  static -> JIT          : %s (0 lookup miss, 0 unimplemented opcode)\\n%s=== END ===\\n' \"$1\" \"$2\" \"$3\" > \"$cov\"; }\n"
+            "report() { printf '=== RECOMP EXECUTION COVERAGE ===\\n  static blocks executed : %s\\n  SVCs to HLE : 3\\n  static -> JIT : %s (%s lookup miss, 0 unimplemented opcode)\\n  JIT -> static : 0\\n  unresolved import traps: %s\\n%b  blocks per transition : no transitions - fully static\\n=== END RECOMP EXECUTION COVERAGE ===\\n' \"$1\" \"$2\" \"${4:-0}\" \"${5:-0}\" \"$3\" > \"$cov\"; }\n"
             "log=\"$XDG_DATA_HOME/kartrecomp/log/suyu_log.txt\"; mkdir -p \"$(dirname \"$log\")\"\n"
             "frames() { for i in 1 2 3 4; do echo \"[ 1.0] Frontend <Info> x:1:f: PERF game_fps=$1 system_fps=60 frametime_ms=16 speed=1\" >> \"$log\"; done; }\n"
             "case \"$FAKE_MODE\" in\n"
@@ -22,6 +22,10 @@ QString MakeEngine(const QTemporaryDir& d) {
             "  noframes) sleep 0.3; frames 0.0; report 2000000000 0 ''; sleep 30;;\n"
             "  jit) sleep 0.3; report 2000000000 5 ''; sleep 30;;\n"
             "  killed) sleep 0.3; report 2000000000 0 '  threads killed with no JIT fallback: 1\\n'; sleep 30;;\n"
+            "  imports) sleep 0.3; frames 60; report 2000000000 0 '' 0 1; sleep 30;;\n"
+            "  miss) sleep 0.3; frames 60; report 2000000000 0 '' 1; sleep 30;;\n"
+            "  duplicate) sleep 0.3; frames 60; report 2000000000 0 '  static blocks executed : 2000000000\\n'; sleep 30;;\n"
+            "  truncated) sleep 0.3; frames 60; printf '=== RECOMP EXECUTION COVERAGE ===\\n  static blocks executed : 2000000000\\n  static -> JIT : 0 (0 lookup miss, 0 unimplemented opcode)\\n' > \"$cov\"; sleep 30;;\n"
             "  early) echo 'cannot open the update' >&2; exit 3;;\n"
             "  slow) sleep 0.3; report 5 0 ''; sleep 30;;\n"
             "  silent) sleep 30;;\n"
@@ -58,6 +62,13 @@ private slots:
         const auto r = Run("killed");
         QVERIFY(!r.ok);
         QVERIFY2(r.message.contains("thread"), qPrintable(r.message));
+    }
+    void incompleteOrInvalidReportsCannotVerifyModules() {
+        NEEDS_SH();
+        for (const auto& mode : {"imports", "miss", "duplicate", "truncated"}) {
+            const auto r = Run(QString::fromLatin1(mode), 2);
+            QVERIFY2(!r.ok, mode);
+        }
     }
     void anEngineThatExitsEarlyReportsItsOwnMessage() {
         NEEDS_SH();

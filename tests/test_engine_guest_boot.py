@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Boot an original synthetic ExeFS through the actual strict engine, not a host harness."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import shutil
+import signal
+import struct
+import subprocess
+import tempfile
+from test_exported_nso_pipeline import nso
+from validate_aot_coverage import validate
+
+
+def metadata():
+    # Unsigned, original synthetic application NPDM; no commercial program ID.
+    h = bytearray(0x400)
+    h[:4] = b'META'
+    h[0xc], h[0xe], h[0xf] = 7, 0x2c, 0  # A64, 39-bit, priority 44, core 0
+    struct.pack_into('<I', h, 0x1c, 0x100000)
+    h[0x20:0x2e] = b'Original AOT\0\0'
+    aci, acid = 0x80, 0x100
+    struct.pack_into('<4I', h, 0x70, aci, 0x80, acid, 0x280)
+    h[aci:aci+4] = b'ACI0'
+    h[acid+0x200:acid+0x204] = b'ACID'
+    tid = 0x010000000000abcd
+    struct.pack_into('<Q', h, aci+0x10, tid)
+    struct.pack_into('<QQ', h, acid+0x210, tid, tid)
+    struct.pack_into('<6I', h, aci+0x20, 0x380, 0x1c, 0, 0, 0x60, 4)
+    struct.pack_into('<6I', h, acid+0x220, 0x3a0, 0x2c, 0, 0, 0, 0)
+    struct.pack_into('<I', h, aci+0x60, 0x030043f7)  # default thread capability
+    return bytes(h)
+
+
+def run(argv, env):
+    subprocess.run([str(x) for x in argv], env=env, check=True, timeout=120,
+                   stdout=subprocess.DEVNULL)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--engine', required=True, type=Path)
+    p.add_argument('--exporter', required=True, type=Path)
+    p.add_argument('--version', required=True)
+    p.add_argument('--evidence-dir', type=Path, help='optional new directory for synthetic reports and logs')
+    args = p.parse_args()
+    engine, exporter = args.engine.resolve(), args.exporter.resolve()
+    if args.evidence_dir:
+        args.evidence_dir = args.evidence_dir.resolve()
+        args.evidence_dir.mkdir(parents=True, exist_ok=False)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    with tempfile.TemporaryDirectory(prefix='kart-real-engine-') as tmp:
+        root = Path(tmp)
+        exefs, romfs, out = root/'exefs', root/'romfs', root/'out'
+        exefs.mkdir(); romfs.mkdir()
+        (romfs/'test.txt').write_text('Original synthetic fixture\n')
+        # rtld: branch over MOD0 pointer; ADR X1,main; BR X1.
+        # main: branch over MOD0 pointer; ADD X0,X0,#1; B back to ADD.
+        for name, words in {'rtld': (0x14000002,0x1000,0x10017fc1,0xd61f0020),
+                            'main': (0x14000002,0x1000,0x91000400,0x17ffffff)}.items():
+            (exefs/name).write_bytes(nso(name, words)[0])
+        (exefs/'main.npdm').write_bytes(metadata())
+        env = {k:v for k,v in os.environ.items() if not k.startswith(('KARTRECOMP_', 'RECOMP_', 'SUYU_', 'YUZU_'))}
+        env.update(HOME=str(root/'export-home'), XDG_DATA_HOME=str(root/'export-data'),
+                   XDG_CONFIG_HOME=str(root/'export-config'), XDG_CACHE_HOME=str(root/'export-cache'))
+        run([exporter,'--exefs',exefs,'--out',out], env)
+        manifest = {'engineVersion':args.version,'update':'4.0.1','modules':['rtld','image']}
+        bundles = {}
+        for fast in (False, True):
+            label = 'fast' if fast else 'baseline'
+            bundle = root/(label+'-modules'); bundle.mkdir(); bundles[fast] = bundle
+            (bundle/'module.json').write_text(json.dumps(manifest))
+            flags = '-DRECOMP_DIRECT_MEM=1 -DRECOMP_GUARD_WHOLE=1' if fast else ''
+            for name in ('rtld','main'):
+                target = 'recompiled_'+('image' if name=='main' else name)
+                build = out/name/label
+                run(['cmake','-S',out/name,'-B',build,'-DRECOMP_BUILD_STATIC_LIB=OFF',
+                     '-DCMAKE_BUILD_TYPE=Release','-DCMAKE_C_FLAGS='+flags],env)
+                run(['cmake','--build',build,'--target',target,'-j2'],env)
+                shutil.copyfile(build/('lib'+target+'.so'),bundle/(target+'.so'))
+        corrupt = root/'corrupt-exefs'; shutil.copytree(exefs, corrupt)
+        changed = bytearray((corrupt/'main').read_bytes())
+        struct.pack_into('<I',changed,0x100,0x14000003)
+        changed[0xa0:0xc0] = hashlib.sha256(changed[0x100:0x110]).digest()
+        (corrupt/'main').write_bytes(changed)
+
+        def boot(label, fast, image, bad=False):
+            case = root/label; case.mkdir()
+            for name in ('home','data','config','cache'):
+                (case/name).mkdir()
+            coverage = case/'coverage.txt'; log = case/'boot.log'
+            boot_env = dict(env, HOME=str(case/'home'), XDG_DATA_HOME=str(case/'data'),
+                            XDG_CONFIG_HOME=str(case/'config'), XDG_CACHE_HOME=str(case/'cache'),
+                            KARTRECOMP_APP_NAME='kartrecomp', KARTRECOMP_DECRYPTED='1',
+                            KARTRECOMP_ROMFS_DIR=str(romfs), KARTRECOMP_VERIFY_BOOT='1',
+                            KARTRECOMP_NATIVE_GPU='off', KARTRECOMP_NO_MODS='1',
+                            SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
+                            SUYU_RECOMP_COVERAGE_PATH=str(coverage))
+            with log.open('wb') as f:
+                result = subprocess.run(['timeout','-k','3','10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
+                                        env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=20)
+            text = log.read_text(errors='replace')
+            engine_log = case/'data/kartrecomp/log/suyu_log.txt'
+            if engine_log.is_file():
+                text += '\n'+engine_log.read_text(errors='replace')
+            if args.evidence_dir:
+                shutil.copyfile(log,args.evidence_dir/(label+'.log'))
+                if engine_log.is_file():
+                    shutil.copyfile(engine_log,args.evidence_dir/(label+'-engine.log'))
+                if coverage.is_file():
+                    shutil.copyfile(coverage,args.evidence_dir/(label+'-coverage.txt'))
+            if bad:
+                assert result.returncode in (-signal.SIGABRT,128+signal.SIGABRT), (label,result.returncode,text[-4000:])
+                assert "recompiled module 'main' does not match the game's code" in text or "not the code the recompiled module 'main'" in text
+                assert 'Early static dispatch #0:' not in text
+                print('PASS GW1 rejected modified NSO before native dispatch',flush=True)
+                return
+            assert result.returncode==124, (label,result.returncode,text[-4000:])
+            blocks=validate(coverage.read_text())
+            assert blocks>0 and 'system.Load returned: 0' in text
+            modules=re.findall(r'^\s*(0x[0-9a-fA-F]+)\s+(rtld|main)\s*$',coverage.read_text(),re.M)
+            assert [name for _,name in modules]==['rtld','main']
+            rtld,main_base=(int(addr,16) for addr,_ in modules)
+            assert main_base-rtld==0x3000
+            assert f'Early static dispatch #0: pc={rtld:#x}' in text
+            assert f'Early static return #0: pc={main_base:#x}' in text
+            assert f'Early static dispatch #1: pc={main_base:#x}' in text
+            if fast:
+                guard=text.index('whole-image code guard: 2 module(s) verified')
+                direct=text.index('direct memory: 2 module(s) read')
+                dispatch=text.index('Early static dispatch #0:')
+                assert guard<direct<dispatch
+            print(f'PASS real engine {label}: {blocks} observed native blocks; rtld -> main; zero transitions',flush=True)
+
+        boot('baseline',False,exefs/'main')
+        boot('fast',True,exefs/'main')
+        boot('corrupt',True,corrupt/'main',True)
+
+
+if __name__=='__main__':
+    main()

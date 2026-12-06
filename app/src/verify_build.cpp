@@ -13,27 +13,75 @@
 
 namespace {
 // Blocks run by the guest when the title is in its main loop (a real boot runs billions within a minute); far above the loader's own work.
-constexpr qint64 kMainLoopBlocks = 1'000'000'000;
+constexpr quint64 kMainLoopBlocks = 1'000'000'000;
 
 struct Coverage {
     bool present = false;
-    qint64 blocks = 0;
-    qint64 jit = 0;
+    bool malformed = false;
+    quint64 blocks = 0;
+    quint64 jit = 0;
     bool killed = false;
+    bool invalid_execution = false;
 };
 
 Coverage ReadCoverage(const QString& path) {
     Coverage c;
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly)) return c;
-    const QString text = QString::fromUtf8(f.readAll());
-    const auto blocks = QRegularExpression(R"(static blocks executed\s*:\s*(\d+))").match(text);
-    const auto jit = QRegularExpression(R"(static -> JIT\s*:\s*(\d+))").match(text);
-    if (!blocks.hasMatch() || !jit.hasMatch()) return c;
+    const QString text = QString::fromUtf8(f.readAll()).trimmed();
+    const auto start = QStringLiteral("=== RECOMP EXECUTION COVERAGE ===");
+    const auto end = QStringLiteral("=== END RECOMP EXECUTION COVERAGE ===");
+    // The producer truncates and rewrites this file periodically. A partial
+    // snapshot is not evidence of a successful boot; wait for a complete one.
+    if (!text.endsWith(end)) return c;
     c.present = true;
-    c.blocks = blocks.captured(1).toLongLong();
-    c.jit = jit.captured(1).toLongLong();
-    c.killed = text.contains("threads killed");
+    if (!text.startsWith(start) || text.count(start) != 1 || text.count(end) != 1) {
+        c.malformed = true;
+        return c;
+    }
+    const auto lines = text.split('\n');
+    const auto field = [&](const QString& name, bool optional = false) -> QString {
+        QString value;
+        int count = 0;
+        for (const auto& raw : lines) {
+            const auto line = raw.trimmed();
+            const auto colon = line.indexOf(':');
+            if (colon >= 0 && line.left(colon).trimmed() == name) {
+                ++count;
+                value = line.mid(colon + 1).trimmed();
+            }
+        }
+        if (count != 1 && !(optional && count == 0)) c.malformed = true;
+        if (count == 1 && value.isEmpty()) c.malformed = true;
+        return value;
+    };
+    const auto number = [&](const QString& value) -> quint64 {
+        static const QRegularExpression decimal(QStringLiteral("^[0-9]+$"));
+        bool ok = false;
+        const auto n = value.toULongLong(&ok);
+        if (!ok || !decimal.match(value).hasMatch()) c.malformed = true;
+        return n;
+    };
+    c.blocks = number(field(QStringLiteral("static blocks executed")));
+    number(field(QStringLiteral("SVCs to HLE")));
+    static const QRegularExpression transitions(
+        QStringLiteral("^([0-9]+) \\(([0-9]+) lookup miss, ([0-9]+) unimplemented opcode\\)$"));
+    const auto jit = transitions.match(field(QStringLiteral("static -> JIT")));
+    if (!jit.hasMatch()) {
+        c.malformed = true;
+    } else {
+        c.jit = number(jit.captured(1));
+        const auto miss = number(jit.captured(2));
+        const auto unhandled = number(jit.captured(3));
+        c.invalid_execution = miss != 0 || unhandled != 0;
+    }
+    c.invalid_execution |= number(field(QStringLiteral("JIT -> static"))) != 0;
+    c.invalid_execution |= number(field(QStringLiteral("unresolved import traps"))) != 0;
+    const auto killed = field(QStringLiteral("threads killed with no JIT fallback"), true);
+    if (!killed.isEmpty()) c.killed = number(killed) != 0;
+    const auto verdict = field(QStringLiteral("blocks per transition"));
+    if (c.jit == 0 && verdict != QStringLiteral("no transitions - fully static"))
+        c.invalid_execution = true;
     return c;
 }
 // Seconds in which the game presented frames at a real rate (PERF sampling lines in the engine's log): a game stuck in an error or wait
@@ -87,7 +135,7 @@ VerifyResult VerifyBuild(const QString& engine, const DataLayout& layout, int ti
     QElapsedTimer clock;
     clock.start();
     qint64 main_loop_at = -1;   // when the main loop was first seen (ms on `clock`)
-    qint64 main_loop_blocks = 0; // blocks run at that point
+    quint64 main_loop_blocks = 0; // blocks run at that point
     while (clock.elapsed() < timeoutSec * 1000LL) {
         if (cancel && cancel->load()) { stop(); return {false, QStringLiteral("Cancelled.")}; }
         if (p.waitForFinished(250)) {
@@ -102,6 +150,10 @@ VerifyResult VerifyBuild(const QString& engine, const DataLayout& layout, int ti
         }
         const Coverage c = ReadCoverage(coveragePath);
         if (!c.present) continue;
+        if (c.malformed || c.invalid_execution) {
+            stop();
+            return {false, QCoreApplication::translate("Messages", "The game's test boot is not fully static: invalid coverage report, lookup miss, unsupported opcode or unresolved import.")};
+        }
         if (c.jit > 0 || c.killed) {
             stop();
             return {false, c.killed ? QCoreApplication::translate("Messages", "The game's test boot lost a thread: some code was not recompiled.")
@@ -115,7 +167,7 @@ VerifyResult VerifyBuild(const QString& engine, const DataLayout& layout, int ti
             main_loop_at = clock.elapsed();
             main_loop_blocks = c.blocks;
         }
-        if (main_loop_at >= 0 && clock.elapsed() - main_loop_at >= kRunningMs && c.blocks > main_loop_blocks + kMainLoopBlocks) {
+        if (main_loop_at >= 0 && clock.elapsed() - main_loop_at >= kRunningMs && c.blocks >= main_loop_blocks && c.blocks - main_loop_blocks > kMainLoopBlocks) {
             stop();
             return {true, {}};
         }

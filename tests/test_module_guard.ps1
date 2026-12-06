@@ -41,7 +41,7 @@ Expect 4 "invalid module manifest" "duplicate key" @("--module-dir", "$tmp\badab
 Expect 4 "ABI 99" "module with an unsupported ABI" @("--module-dir", "$tmp\badabi")
 New-Item -ItemType Directory -Path "$tmp\otherengine" | Out-Null
 Copy-Item "$tmp\badabi\recompiled_image.dll" "$tmp\otherengine\"
-'{ "engineVersion": "some-other-engine", "update": "4.0.1", "modules": ["image"] }' | Set-Content "$tmp\otherengine\module.json"
+[System.IO.File]::WriteAllText("$tmp\otherengine\module.json", '{ "engineVersion": "some-other-engine", "update": "4.0.1", "modules": ["image"] }')
 Expect 4 "some-other-engine" "modules built for another engine version" @("--module-dir", "$tmp\otherengine")
 Remove-Item -Recurse -Force $tmp
 Write-Host "PASS"

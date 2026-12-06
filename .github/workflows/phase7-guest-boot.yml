@@ -1,0 +1,35 @@
+name: Phase 7 actual synthetic guest boot
+on:
+  push:
+    branches: [low-spec-optimization-phase7-guest-boot]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guest-boot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-low-spec-engine-validation
+          run-id: 47672094038
+          github-token: ${{ github.token }}
+          path: engine
+      - name: Verify compiled artifact and matching source stamp
+        run: |
+          (cd engine && sha256sum -c SHA256SUMS)
+          test "$(cat engine/ENGINE_VERSION)" = "$(cat patches/suyu/*.patch | sha256sum | cut -c1-10)-abi6"
+          chmod +x engine/mk8d-engine engine/kartrecomp-export
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libudev1 libva-drm2 libva-x11-2 libva2 libvdpau1 libdrm2 libx11-6 libxext6 libxfixes3
+      - name: Execute original synthetic guest code in the compiled engine
+        run: CC=gcc python3 tests/test_engine_guest_boot.py --engine engine/mk8d-engine --exporter engine/kartrecomp-export --version "$(cat engine/ENGINE_VERSION)" --evidence-dir evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-guest-boot-evidence
+          path: evidence
+          if-no-files-found: ignore
