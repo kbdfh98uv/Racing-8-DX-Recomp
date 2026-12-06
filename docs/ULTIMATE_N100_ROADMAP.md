@@ -96,3 +96,7 @@ Added standard RELR dynamic/section parsing and bounded bitmap expansion, plus f
 ### Phase 08 focused milestone: independent linker fixtures and metadata consistency
 
 Added checks for NSO header/dynamic hash agreement, header-only NSO symbol metadata, full instruction entry bounds, cumulative symbol limits and mapped-versus-section relocation bytes. Added genuine Clang/LLD AArch64 ELF fixture comparisons (SysV/GNU/both, mixed RELA/RELR, sectioned and sectionless) and malformed metadata tests. CI pending. Private title inventory remains the phase exit gate.
+
+### Phase 08 exit-gate tooling
+
+Added a dedicated phase-8-only `inspect_exefs.py` inventory command, independent of CFG/translation/runtime. It summarizes present modules and relocation types without disclosing symbol names or bytes and distinguishes unknown relocation classes from parser errors. Fixed premature rejection of large dynamic-table containing segments with early terminators. Phase 8 status stays partial until the independent CI and private title inventory pass; no progress inferred for other phases.

@@ -141,9 +141,10 @@ class Image:
                     bitmap &= bitmap-1
                 cursor+=63*8
     def dynamic_table(self, va, max_bytes):
-        require(max_bytes//16 <= MAX_RECORDS, 'dynamic table too large')
+        # A large enclosing segment is valid; cap the number of records,
+        # not the size of the tail after a legitimate DT_NULL terminator.
         tags={}
-        for off in range(0,max_bytes-15,16):
+        for off in range(0,min(max_bytes//16,MAX_RECORDS)*16,16):
             tag,value=unpack('<qQ',self.read(va+off,16))
             if tag==0: return tags
             self.dynamic.append(dict(tag=tag,value=value))
