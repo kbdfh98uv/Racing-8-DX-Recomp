@@ -14,6 +14,20 @@ class Instruction:
     flow: str = 'next'
     target: int | None = None
 
+def bitmask(n, immr, imms, width, immediate):
+    # ARM DecodeBitMasks: derive element width, rotate and replicate.
+    length=((n<<6)|((~imms)&63)).bit_length()-1
+    if length<1 or (1<<length)>width:return None
+    levels=(1<<length)-1
+    s=imms&levels; r=immr&levels; size=1<<length
+    if immediate and s==levels:return None
+    mask=(1<<size)-1
+    def replicate(x):return sum(x<<i for i in range(0,width,size))
+    ones=(1<<(s+1))-1
+    wmask=replicate(((ones>>r)|(ones<<(size-r)))&mask)
+    tmask=replicate((1<<(((s-r)&levels)+1))-1)
+    return wmask,tmask
+
 def decode(w, pc):
     if not 0<=w<=0xffffffff or pc%4 or not 0<=pc<=MASK:
         raise ValueError('invalid instruction address or word')
@@ -54,6 +68,42 @@ def decode(w, pc):
     # Multiply-add/subtract, including the MUL and MNEG aliases.
     if w&0x7fe00000==0x1b000000:
         return Instruction('MSUB' if w&(1<<15) else 'MADD',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31,'width':width})
+    # Logical immediate: bitmask is decoded at export, not at runtime.
+    if w&0x1f800000==0x12000000:
+        n=(w>>22)&1; immr=(w>>16)&63; imms=(w>>10)&63
+        masks=bitmask(n,immr,imms,width,True) if sf or not n else None
+        if masks is not None:
+            opc=(w>>29)&3
+            return Instruction(('AND','ORR','EOR','ANDS')[opc]+'_IMM',{'rd':rd,'rn':rn,'imm':masks[0],'width':width,'set_flags':opc==3})
+    if w&0x1f800000==0x13000000:
+        n=(w>>22)&1; immr=(w>>16)&63; imms=(w>>10)&63; opc=(w>>29)&3
+        if n==sf and immr<width and imms<width and opc!=3:
+            masks=bitmask(n,immr,imms,width,False)
+            if masks is not None:
+                return Instruction(('SBFM','BFM','UBFM')[opc],{'rd':rd,'rn':rn,'r':immr,'s':imms,'wmask':masks[0],'tmask':masks[1],'width':width})
+    # CSEL/CSINC/CSINV/CSNEG, including CSET, CINC and CNEG aliases.
+    if w&0x3fe00800==0x1a800000:
+        return Instruction(('CSEL','CSINC','CSINV','CSNEG')[((w>>30)&1)*2+((w>>10)&1)],
+                           {'rd':rd,'rn':rn,'rm':(w>>16)&31,'cond':(w>>12)&15,'width':width})
+    if w&0x7fe0fc00 in (0x1ac00800,0x1ac00c00):
+        return Instruction('SDIV' if w&(1<<10) else 'UDIV',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':width})
+    if w&0x7fe0fc00 in (0x1ac02000,0x1ac02400,0x1ac02800,0x1ac02c00):
+        return Instruction('SHIFT_VAR',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'kind':(w>>10)&3,'width':width})
+    # Integer pairs, including stack-frame prologue/epilogue.
+    if w&0x3e000000==0x28000000:
+        opc=(w>>30)&3; mode=(w>>23)&3; load=bool(w&(1<<22))
+        if opc in (0,2) and mode!=0:
+            size=4 if opc==0 else 8
+            rt2=(w>>10)&31
+            # Constrained-unpredictable writeback/overlap is not lowered.
+            if not (load and rd==rt2) and not (mode!=2 and rn!=31 and rn in (rd,rt2)):
+                return Instruction('LDP' if load else 'STP',{'rt':rd,'rt2':rt2,'rn':rn,'bytes':size,
+                    'offset':signed((w>>15)&127,7)*size,'mode':mode})
+    # Integer signed-offset unscaled / pre-index / post-index forms.
+    if w&0x3f200000==0x38000000:
+        opc=(w>>22)&3; mode=(w>>10)&3; size=1<<((w>>30)&3)
+        if opc in (0,1) and mode!=2 and not (mode and rn!=31 and rn==rd):
+            return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':signed((w>>12)&511,9),'mode':mode})
     if w&0x1f000000==0x10000000:
         imm=signed(((w>>5)&0x7ffff)*4+((w>>29)&3),21)
         page=bool(w>>31)

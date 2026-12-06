@@ -66,6 +66,15 @@ static inline uint64_t aot_logical(GuestContext*c,uint64_t result,unsigned width
     if(flags){c->n=(result>>(width-1))!=0;c->z=result==0;c->c=0;c->v=0;}
     return result;
 }
+static inline uint64_t aot_div(uint64_t a,uint64_t b,unsigned width,int is_signed) {
+    const uint64_t mask=width==32?UINT32_MAX:UINT64_MAX,sign=UINT64_C(1)<<(width-1);
+    a&=mask;b&=mask;
+    if(!b)return 0;
+    if(!is_signed)return a/b;
+    const int na=(a&sign)!=0,nb=(b&sign)!=0;
+    const uint64_t q=(na?(-a&mask):a)/(nb?(-b&mask):b);
+    return ((na!=nb)?-q:q)&mask;
+}
 static inline int aot_cond(const GuestContext*c,unsigned cond) {
     int yes;
     switch(cond>>1){

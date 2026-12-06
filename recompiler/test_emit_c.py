@@ -54,4 +54,23 @@ class NativeTests(unittest.TestCase):
                 c=Context();c.pc=0x10000;c.x[1]=7;c.x[2]=3;c.x[30]=0x30000;c.pending_svc=2**64-1;c.chain_budget=4
                 lib.recomp_image_run_slice(C.byref(c))
                 self.assertEqual((c.x[0],c.x[3],c.x[4],c.pc),(31,28,84,0x30000))
+    def test_stack_and_fused_block(self):
+        # stp x29,x30,[sp,#-16]!; mov x29,sp; mov x0,#42;
+        # ldp x29,x30,[sp],#16; ret
+        im=image([0xa9bf7bfd,0x910003fd,0xd2800540,0xa8c17bfd,0xd65f03c0])
+        code,g=generate(im)
+        self.assertEqual(len(g['blocks']),1)
+        self.assertEqual(code.count('static void body_'),1)
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                mem=(U64*4)();c=Context();c.pc=0x10000;c.x[31]=0x20020;c.x[29]=17;c.x[30]=0x30000;c.pending_svc=2**64-1
+                c.mem=C.addressof(mem);c.mem_size=32;c.mem_base_vaddr=0x20000
+                c.chain_budget=2;lib.recomp_image_run_slice(C.byref(c))
+                self.assertEqual((c.pc,c.x[31],c.x[29],mem[2],mem[3]),(0x10008,0x20010,0x20010,17,0x30000))
+                c.chain_budget=3;lib.recomp_image_run_slice(C.byref(c))
+                self.assertEqual((c.x[0],c.pc,c.x[31],c.x[29],c.chain_budget),(42,0x30000,0x20020,17,0))
 if __name__=='__main__':unittest.main()

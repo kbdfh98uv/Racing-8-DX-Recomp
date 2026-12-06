@@ -45,14 +45,44 @@ def lower(ins):
     elif op in ('MADD','MSUB'):
         w=o['width']; operator='-' if op=='MSUB' else '+'
         out.append(wr(o['rd'],f'({reg(o["ra"],w)}{operator}({reg(o["rn"],w)}*{reg(o["rm"],w)}))',w))
+    elif op in ('AND_IMM','ORR_IMM','EOR_IMM','ANDS_IMM'):
+        w=o['width']; operator={'AND_IMM':'&','ORR_IMM':'|','EOR_IMM':'^','ANDS_IMM':'&'}[op]
+        # AND/ORR/EOR immediate permit SP as destination, but not as source.
+        out.append(wr(o['rd'],f'aot_logical(c,({reg(o["rn"],w)}{operator}{u(o["imm"])}),{w},{int(o["set_flags"])})',w,not o['set_flags']))
+    elif op in ('SBFM','BFM','UBFM'):
+        w=o['width']; src=reg(o['rn'],w); dst=reg(o['rd'],w)
+        bottom=f'(aot_shift({src},{w},3,{o["r"]})&{u(o["wmask"])})'
+        if op=='BFM':bottom=f'(({dst}&~{u(o["wmask"])})|{bottom})'
+        top=(f'(({src}&{u(1<<o["s"])})?UINT64_MAX:UINT64_C(0))' if op=='SBFM' else dst if op=='BFM' else 'UINT64_C(0)')
+        out.append(wr(o['rd'],f'(({top}&~{u(o["tmask"])})|({bottom}&{u(o["tmask"])}))',w))
+    elif op in ('CSEL','CSINC','CSINV','CSNEG'):
+        w=o['width']; other=reg(o['rm'],w)
+        other={'CSEL':other,'CSINC':f'({other}+1)','CSINV':f'(~{other})','CSNEG':f'(-{other})'}[op]
+        out.append(wr(o['rd'],f'(aot_cond(c,{o["cond"]})?{reg(o["rn"],w)}:{other})',w))
+    elif op in ('SDIV','UDIV'):
+        w=o['width']
+        out.append(wr(o['rd'],f'aot_div({reg(o["rn"],w)},{reg(o["rm"],w)},{w},{int(op=="SDIV")})',w))
+    elif op=='SHIFT_VAR':
+        w=o['width']
+        out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
     elif op in ('ADR','ADRP'):
         out.append(wr(o['rd'],pc_expr(o['address'])))
-    elif op in ('LDR','STR'):
-        size=o['bytes'];addr=f'({reg(o["rn"],64,True)}+{u(o["offset"])})'
-        if op=='LDR':
-            out.append(f'uint64_t value=aot_load(c,{addr},{size}); if(c->halted)return;')
-            out.append(wr(o['rt'],f'(value&{u((1<<(size*8))-1)})',64 if size==8 else 32))
-        else:out.append(f'aot_store(c,{addr},{size},{reg(o["rt"],64 if size==8 else 32)}); if(c->halted)return;')
+    elif op in ('LDR','STR','LDP','STP'):
+        size=o['bytes']; mode=o.get('mode',2)
+        # Capture address before changing any register. Only commit writeback
+        # after successful accesses; pair loads commit both registers together.
+        out.append(f'uint64_t updated={reg(o["rn"],64,True)}+{u(o["offset"])};')
+        out.append(f'uint64_t address={reg(o["rn"],64,True) if mode==1 else "updated"};')
+        width=64 if size==8 else 32
+        if op in ('LDR','LDP'):
+            out.append(f'uint64_t value=aot_load(c,address,{size}); if(c->halted)return;')
+            if op=='LDP':out.append(f'uint64_t value2=aot_load(c,address+{size},{size}); if(c->halted)return;')
+            out.append(wr(o['rt'],f'(value&{u((1<<(size*8))-1)})',width))
+            if op=='LDP':out.append(wr(o['rt2'],'value2',width))
+        else:
+            out.append(f'aot_store(c,address,{size},{reg(o["rt"],width)}); if(c->halted)return;')
+            if op=='STP':out.append(f'aot_store(c,address+{size},{size},{reg(o["rt2"],width)}); if(c->halted)return;')
+        if mode in (1,3):out.append(wr(o['rn'],'updated',64,True))
     elif op in ('B','BL'):
         if op=='BL':out.append(f'c->x[30]={nextpc};')
         nextpc=pc_expr(ins['target'])
@@ -80,10 +110,25 @@ def generate(image, roots=()):
     code=['/* Generated deterministically. Do not edit. */','#include "aot_context.h"',
           '#if defined(_WIN32)','#define API __declspec(dllexport)','#else','#define API __attribute__((visibility("default")))','#endif',
           'static uint64_t load_bias;']
-    # Every discovered instruction has a compiled entry so legal indirect
-    # destinations inside known blocks never need runtime decoding.
-    for i in graph['instructions']:
-        code.append(f'static void {function(i["pc"])}(void* raw) {{ GuestContext*c=(GuestContext*)raw; {lower(i)} }}')
+    # Emit a compiled native function per basic block. An entry selector
+    # admits every discovered PC without duplicating suffixes or decoding guest
+    # instructions at runtime. The direct labels are ordinary native branches.
+    instructions={i['pc']:i for i in graph['instructions']}
+    for block in graph['blocks']:
+        pcs=block['pcs']; name=f'body_{block["start"]:016x}'
+        code.append(f'static void {name}(GuestContext*c,unsigned entry) {{')
+        if len(pcs)>1:
+            code.append('    switch(entry){')
+            for j,pc in enumerate(pcs):code.append(f'    case {j}:goto L_{pc:x};')
+            code.append('    default:abort();}')
+        else:code.append('    (void)entry;')
+        for pc in pcs:
+            if len(pcs)>1:code.append(f'L_{pc:x}:')
+            code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return; --c->chain_budget;')
+            code.append('      '+lower(instructions[pc])+' }')
+        code.append('}')
+        for j,pc in enumerate(pcs):
+            code.append(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')
     code+=['typedef struct {uint64_t pc;Block fn;} Entry;',
            'static const Entry entries[]={']
     for i in graph['instructions']:code.append(f'    {{{u(i["pc"])},{function(i["pc"])}}},')
@@ -101,7 +146,7 @@ def generate(image, roots=()):
            '    GuestContext*c=(GuestContext*)raw;',
            '    while(c->chain_budget>0&&!c->halted&&c->pending_svc==UINT64_MAX){',
            '        Block b=recomp_image_lookup(c->pc);if(!b)return;',
-           '        --c->chain_budget;b(raw);',
+           '        b(raw);',
            '    }','}']
     return '\n'.join(code)+'\n',graph
 
