@@ -248,10 +248,22 @@ def generate(image, roots=()):
         code.append('}')
         for j,pc in enumerate(pcs):
             code.append(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')
-    code+=['typedef struct {uint64_t pc;Block fn;} Entry;',
+    code+=['typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;',
            'static const Entry entries[]={']
-    for i in graph['instructions']:code.append(f'    {{{u(i["pc"])},{function(i["pc"])}}},')
+    for i in graph['instructions']:code.append(f'    {{{u(i["pc"])},{function(i["pc"])},UINT32_C({i["word"]})}},')
     code+=['};','API unsigned kart_aot_experimental_abi(void){return 6;}',
+           'API size_t kart_aot_experimental_layout_v1(const size_t** out){',
+           '    static const size_t layout[]={offsetof(GuestContext,x),offsetof(GuestContext,pc),offsetof(GuestContext,n),offsetof(GuestContext,z),offsetof(GuestContext,c),offsetof(GuestContext,v),offsetof(GuestContext,mem),offsetof(GuestContext,mem_size),offsetof(GuestContext,mem_base_vaddr),offsetof(GuestContext,halted),offsetof(GuestContext,pending_svc),offsetof(GuestContext,vreg),offsetof(GuestContext,tpidr_el0),offsetof(GuestContext,host_mem),offsetof(GuestContext,tpidrro_el0),offsetof(GuestContext,fpcr),offsetof(GuestContext,fpsr),offsetof(GuestContext,chain_budget),offsetof(GuestContext,fm_reserved),offsetof(GuestContext,fm_table),offsetof(GuestContext,fm_limit),sizeof(GuestContext),offsetof(HostMemoryPrefix,user),offsetof(HostMemoryPrefix,load),offsetof(HostMemoryPrefix,store),offsetof(HostMemoryPrefix,excl_load),offsetof(HostMemoryPrefix,excl_store),offsetof(HostMemoryPrefix,clear_excl),sizeof(HostMemoryPrefix)};',
+           '    if(out){*out=layout;}return sizeof(layout)/sizeof(layout[0]);',
+           '}',
+           'API unsigned kart_aot_experimental_verify_v1(const uint8_t* bytes,uint64_t start,uint64_t size){',
+           '    if(!bytes)return 0;',
+           '    for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);++i){',
+           '        uint64_t pc=entries[i].pc;uint32_t word;',
+           '        if(pc<start||size<4||pc-start>size-4)return 0;',
+           '        memcpy(&word,bytes+(pc-start),4);if(word!=entries[i].word)return 0;',
+           '    }return 1;',
+           '}',
            f'API uint64_t recomp_image_entry(void){{return {u(image.entry)};}}',
            'API void recomp_image_set_base(uint64_t bias){load_bias=bias;}',
            'API Block recomp_image_lookup(uint64_t pc){',

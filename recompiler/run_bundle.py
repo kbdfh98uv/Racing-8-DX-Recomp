@@ -24,6 +24,17 @@ class Context(C.Structure):
               ('tpidrro_el0',U64T),('fpcr',U64T),('fpsr',U64T),('chain_budget',C.c_int),
               ('fm_reserved',C.c_uint32),('fm_table',P),('fm_limit',U64T)]
 
+class HostMemoryPrefix(C.Structure):
+    _fields_=[(name,P) for name in ('user','load','store','excl_load','excl_store','clear_excl')]
+
+def validate_layout(lib):
+    expected=[getattr(Context,name).offset for name,_ in Context._fields_]+[C.sizeof(Context)]
+    expected.extend(getattr(HostMemoryPrefix,name).offset for name,_ in HostMemoryPrefix._fields_)
+    expected.append(C.sizeof(HostMemoryPrefix))
+    pointer=C.POINTER(C.c_size_t)()
+    n=bind(lib,'kart_aot_experimental_layout_v1',C.c_size_t,[C.POINTER(C.POINTER(C.c_size_t))])(C.byref(pointer))
+    require(n==len(expected) and bool(pointer) and list(pointer[:n])==expected,'experimental context/callback layout mismatch')
+
 class Module(C.Structure):
     _fields_=[('slot',C.c_uint),('begin',U64T),('size',U64T),('lookup',P),('slice',P)]
 
@@ -95,11 +106,15 @@ class Bundle:
         for m,path in zip(self.maps,paths):
             lib=C.CDLL(str(path));self.libs.append(lib)
             require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
+            validate_layout(lib)
             bind(lib,'recomp_image_set_base',None,[U64T])(m.bias)
             require(bind(lib,'recomp_image_entry',U64T,[])()==m.image.entry,'native entry mismatch')
             code=[s for s in m.image.segments if 'x' in s.flags]
             require(len(code)==1,'expected one executable segment')
-            seg=code[0];slot=NAMES.index(m.name);self.expected|=1<<slot
+            seg=code[0]
+            verify=bind(lib,'kart_aot_experimental_verify_v1',C.c_uint,[P,U64T,U64T])
+            require(verify(C.addressof(self.mem)+(m.bias+seg.va-base),seg.va,len(seg.data))==1,'translated code mismatch: '+m.name)
+            slot=NAMES.index(m.name);self.expected|=1<<slot
             modules.append(Module(slot,m.bias+seg.va,len(seg.data),
                                   C.cast(lib.recomp_image_lookup,P),C.cast(lib.recomp_image_run_slice,P)))
         self.modules=(Module*len(modules))(*modules)

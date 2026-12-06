@@ -130,3 +130,7 @@ Baseline [90/90 tests](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/r
 ### Phase 12: preflight and bundle artifact integrity
 
 Bound validated relocation input hashes to subsequent translation, reject output aliases into source directories, and verify generated source/header/metadata hashes before native loading. Added negative tests for changed preflight input, output symlinks and altered artifacts. CI pending; experimental manifest remains explicitly incompatible with the production engine.
+
+### Phase 12: hosted ABI and translated-word verification
+
+[94/94 tests](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47715378871) certified preceding conversion and artifact changes. Added experimental layout negotiation and translated-word verification, validated by the runner before dispatch; new actual C-to-C++ host ABI fixture tests. Production loader audit confirms mandatory FM1 and other negotiated contracts remain outstanding. No production ABI export or false feature declaration. CI pending.
