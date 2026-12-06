@@ -17,6 +17,7 @@ on:
       - 'tests/test_native_preflight.sh'
       - 'tests/test_exported_nso_pipeline.py'
       - 'tests/test_exported_fast_features.py'
+      - 'tests/test_engine_guest_boot.py'
       - 'tests/test_module_guard.ps1'
       - 'tests/test_fetch_fork_safety.sh'
 permissions:
@@ -64,6 +65,15 @@ jobs:
           for cc in gcc-12 clang; do
             CC="$cc" python3 tests/test_exported_fast_features.py --engine eng/bin/mk8d-engine --exporter eng/bin/kartrecomp-export --version "$ENGINE_VERSION"
           done
+      - name: Boot synthetic ExeFS in actual engine and verify strict AOT
+        shell: bash
+        run: CC=gcc-12 python3 tests/test_engine_guest_boot.py --engine eng/bin/mk8d-engine --exporter eng/bin/kartrecomp-export --version "$ENGINE_VERSION" --evidence-dir "$RUNNER_TEMP/guest-boot-evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: synthetic-guest-boot-evidence
+          path: ${{ runner.temp }}/guest-boot-evidence
+          if-no-files-found: ignore
       - name: Stage engine-only validation artifact
         shell: bash
         run: |

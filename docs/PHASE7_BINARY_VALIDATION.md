@@ -43,3 +43,19 @@ Inspect the specific `aRealBuildBootsHeadlessAndIsAccepted` result. A successful
 The Setup verifier now requires a complete coverage snapshot, valid decimal counters, no hidden lookup miss/unimplemented opcode, no import traps, no JIT transitions and no killed threads. A partial snapshot is ignored until a complete report is available. This does not transform the existing headless progress heuristic into proof of gameplay or graphics fidelity.
 
 Windows: the previous failure applying patch 0002 was resolved in CI 47690441215 after forcing LF patch checkouts. CMake configuration succeeded; complete Windows engine build and guard testing are still required. Linux coverage validator and line-ending regression passed in CI 47690441213.
+
+## Actual engine guest-process regression
+
+A locally executed regression now constructs original synthetic NPDM/NSO files and a tiny RomFS, exports them with the compiled exporter, builds both native libraries from the unmodified emitted C, then boots them in the actual engine using its documented decrypted-file mode. No commercial game files or private keys are required.
+
+Executable: artifact 15998770764, stamp 7e898a9fe4-abi6; SHA256SUMS verified. The exact test script was run locally with GCC and exited 0. The local helper implements the checked-in strict coverage format; CI uses the checked-in coverage validator.
+
+```text
+PASS real engine baseline: 5007564802 observed native blocks; rtld -> main; zero transitions
+PASS real engine fast: 3910287362 observed native blocks; rtld -> main; zero transitions
+PASS GW1 rejected modified NSO before native dispatch
+```
+
+The first two cases use intentional 10-second limits (timeout exit 124), not a throughput benchmark. Both have real engine `system.Load returned: 0`, first dispatch in rtld, return PC at the main NSO base, and subsequent dispatch in main. In the fast case the engine reports GW1 verification of two modules before DM1 activation and before the first dispatch. The negative case modifies one main text word and updates its NSO segment hash, but leaves the native module unchanged; the engine aborts with an explicit mismatch diagnostic before native dispatch. The two supported positive configurations are baseline and DM1+GW1. The generated program is a small intentional loop with no game behavior, graphics, commercial content, or performance implications. It does not exercise nonempty relocation tables or the game's real imports. The commercial-content gate remains open.
+
+The dedicated short workflow reuses the already certified binary with a checked matching patch stamp. The full Linux engine workflow will also execute the regression for future builds.
