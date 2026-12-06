@@ -11,6 +11,7 @@ Engine-independent building blocks for the native engine (kart-recomp `docs/NATI
 | `core_scheduler.h` | Host threads sharing virtual CPU cores the way the console's threads do: one running thread per core, strict priority, FIFO among equals, a preemption request for the running thread. Replaces fibers and emulated-core threads. |
 | `direct_memory.h` | The game's address space as one host range read and written in place by the recompiled code, and the fault handler that gives bad pointers the old behaviour: unmapped memory reads as zeros, writes to it are dropped, pages without permission are opened. Linux x86-64. |
 
+| `handle_table.h` | Bounded generation-checked handle table with preallocated slots and explicit exhaustion. Rejects stale handles until generation wrap and malformed reserved bits. Standalone; not wired into NativeKernel. |
 | `aot_dispatch.h` | First-party fixed-capacity AOT dispatch table: validates the expected NSO identity set and nonoverlapping executable ranges, then resolves native blocks without allocating or taking locks. |
 
 ### AOT dispatch integration boundary
@@ -30,3 +31,7 @@ range table selects at most one module callback for a lookup; no heap or locks
 are used by the table itself. This is a design property, not measured N100 FPS.
 The synthetic test uses four concurrent readers and native C++ function pointers;
 it is not a game-module or engine integration test.
+
+### Handle table integration boundary (phase 13)
+
+Contributor-supplied component and tests, reviewed before integration. The 14-bit generation skips zero but repeats after 16,383 cycles on one slot; it is not permanent stale-handle prevention. Bit 29 and bit 31 are reserved and rejected. Plain-handle mode is not supported yet. Before replacing NativeKernel's vector, preserve the SDK lock-word convention (bit 30 clear in GameKernel), define guest exhaustion errors and audit all Add/OpenSession/IPC callers and rollback behavior. Do not silently issue zero or change handle semantics. Local component tests passed GCC, Clang ASan/UBSan and GCC TSan; full integration remains pending.
