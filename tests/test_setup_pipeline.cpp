@@ -57,7 +57,7 @@ struct Fixture {
         Write(paths.engine,
               "#!/bin/sh\nlog=\"$XDG_DATA_HOME/kartrecomp/log/suyu_log.txt\"; mkdir -p \"$(dirname \"$log\")\"\n"
               "for i in 1 2 3 4; do echo \"PERF game_fps=60.0\" >> \"$log\"; done\n"
-              "printf '=== X ===\\n  static blocks executed : 2000000000\\n  static -> JIT          : 0 (0 lookup miss, 0 unimplemented opcode)\\n' > \"$SUYU_RECOMP_COVERAGE_PATH\"\nsleep 30\n", true);
+              "printf '=== RECOMP EXECUTION COVERAGE ===\\n  static blocks executed : 2000000000\\n  SVCs to HLE : 3\\n  static -> JIT : 0 (0 lookup miss, 0 unimplemented opcode)\\n  JIT -> static : 0\\n  unresolved import traps: 0\\n  blocks per transition : no transitions - fully static\\n=== END RECOMP EXECUTION COVERAGE ===\\n' > \"$SUYU_RECOMP_COVERAGE_PATH\"\nsleep 30\n", true);
         paths.hotList = dir.filePath("hot.txt");
         Write(paths.hotList, "blk_main_0000000000000000\n");
     }
@@ -218,7 +218,7 @@ private slots:
               "  echo 'PROGRESS 500 pipelines 1/2'; exit \"${FAKE_PRECOMPILE_EXIT:-0}\"\nfi\n"
               "log=\"$XDG_DATA_HOME/kartrecomp/log/suyu_log.txt\"; mkdir -p \"$(dirname \"$log\")\"\n"
               "for i in 1 2 3 4; do echo \"PERF game_fps=60.0\" >> \"$log\"; done\n"
-              "printf '=== X ===\\n  static blocks executed : 2000000000\\n  static -> JIT          : 0 (0 lookup miss, 0 unimplemented opcode)\\n' > \"$SUYU_RECOMP_COVERAGE_PATH\"\nsleep 30\n";
+              "printf '=== RECOMP EXECUTION COVERAGE ===\\n  static blocks executed : 2000000000\\n  SVCs to HLE : 3\\n  static -> JIT : 0 (0 lookup miss, 0 unimplemented opcode)\\n  JIT -> static : 0\\n  unresolved import traps: 0\\n  blocks per transition : no transitions - fully static\\n=== END RECOMP EXECUTION COVERAGE ===\\n' > \"$SUYU_RECOMP_COVERAGE_PATH\"\nsleep 30\n";
         Write(f.paths.engine, engine, true);
         f.in.deleteBuildFiles = true;
         QList<int> marks;
