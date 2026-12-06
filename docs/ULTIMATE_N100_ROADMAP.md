@@ -68,3 +68,7 @@ M1, M2, M3 and M4: all **unverified**. See [benchmark protocol](N100_BENCHMARK_P
 The original ten-sprint optimization package is historical; the 20-phase plan
 is the active engineering and release authority. Update this table with every
 milestone, including commit/CI references and blockers.
+
+### Coverage accounting follow-up
+
+Phase 09/12 prerequisite: the CFG summary command and per-module bundle metadata now distinguish decoded supported/unsupported slots from unclassified executable slots and report unresolved edges. No inferred percentage of title code or production compatibility. New CI pending at integration.

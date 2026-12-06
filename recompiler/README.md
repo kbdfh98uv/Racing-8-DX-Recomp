@@ -100,3 +100,7 @@ Widening integer multiply-add/subtract (SMADDL/SMSUBL/UMADDL/UMSUBL) and high-ha
 Integer NEON register comparisons CMEQ/CMGT/CMGE/CMHI/CMHS/CMTST now lower to native lane masks, with signed comparisons using unsigned sign-bit bias. Valid 64/128-bit arrangements, alias-safe writes, upper-half clearing and unchanged NZCV/FPSR are tested against independent Python results. Reserved 1D encodings remain rejected.
 
 NEON EXT, ZIP1/2, UZP1/2 and TRN1/2 now lower to native byte/lane permutation helpers. All valid 64/128-bit vector arrangements and EXT offsets are covered by independent Python reference tests, including destination aliases, upper-half clearing and unchanged NZCV/FPSR. Reserved arrangements and offsets are rejected offline.
+
+## Explicit coverage accounting (phase 12 prerequisite)
+
+Run `python3 recompiler/cfg.py /private/exefs/main --summary` before export to obtain aligned executable slots, decoded/supported/unsupported slots, unclassified slots, opcode histogram, unresolved edge histogram and unsupported PC/word records. Unclassified slots may be code or embedded data; supported decoded slots are not proof of emitted or executed code. Successful bundles now include this report in each hashed `image.json`. Coverage remains explicitly incomplete; this is not production exporter integration.

@@ -105,12 +105,32 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['flow']=='unsupported' for i in seen.values()))
 
+def coverage_summary(image, graph):
+    """Account for decoded instruction slots without equating data with code."""
+    from collections import Counter
+    slots=sum(max(0,(s.va+len(s.data))//4-(s.va+3)//4)
+              for s in image.segments if 'x' in s.flags)
+    instructions=graph['instructions']
+    ops=Counter(i['op'] for i in instructions)
+    unresolved=Counter(e['kind'] for e in graph['unresolved'])
+    unsupported=[dict(pc=i['pc'],word=i['word']) for i in instructions
+                 if i['flow']=='unsupported']
+    require(len(instructions)<=slots,'decoded instruction count exceeds executable slots')
+    return dict(executable_aligned_slots=slots,decoded_slots=len(instructions),
+                supported_decoded_slots=len(instructions)-len(unsupported),
+                unsupported_decoded_slots=len(unsupported),
+                unclassified_slots=slots-len(instructions),
+                opcode_counts=dict(sorted(ops.items())),
+                unresolved_counts=dict(sorted(unresolved.items())),
+                unsupported_locations=unsupported,coverage_complete=False)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('image',type=Path);p.add_argument('--max-instructions',type=int,default=2_000_000);a=p.parse_args()
+    p.add_argument('image',type=Path);p.add_argument('--max-instructions',type=int,default=2_000_000);p.add_argument('--summary',action='store_true',help='report decoded/unsupported/unclassified slots');a=p.parse_args()
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')
-        print(json.dumps(discover(parse(a.image.read_bytes()),a.max_instructions),indent=2,sort_keys=True))
+        im=parse(a.image.read_bytes());graph=discover(im,a.max_instructions)
+        print(json.dumps(coverage_summary(im,graph) if a.summary else graph,indent=2,sort_keys=True))
     except (OSError,ImageError) as exc:p.exit(2,f'cfg: {exc}\n')
 
 if __name__=='__main__':main()

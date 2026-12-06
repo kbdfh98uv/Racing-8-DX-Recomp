@@ -12,6 +12,7 @@ import shutil
 import subprocess
 from inspect_image import parse, ImageError, require, LIMIT
 from emit_c import generate
+from cfg import coverage_summary
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
@@ -60,7 +61,8 @@ def build(exefs, output, cc='cc', roots=None):
             subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
             metadata=im.report()
             metadata.update(dict(translated=len(graph['instructions']),blocks=len(graph['blocks']),
-                                 unresolved=graph['unresolved'],complete=False))
+                                 unresolved=graph['unresolved'],complete=False,
+                                 coverage=coverage_summary(im,graph)))
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
             entries.append(dict(name=name,filename=native.name,entry=im.entry,
