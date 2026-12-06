@@ -76,3 +76,7 @@ Phase 09/12 prerequisite: the CFG summary command and per-module bundle metadata
 ### Phase 09 milestone: guarded switch tables
 
 Implemented bounded signed-offset jump-table recovery with strict guard, immutable data, no relocation overlaps, executable-target validation and final predecessor revalidation. Synthetic native execution and rejection tests added; CI pending. Phase remains partial until other required title patterns and full private-module analysis pass.
+
+### Block 2 structural milestone: full private ExeFS audit
+
+A single offline command now analyzes every available module, reports per-module and aggregate decoder coverage, ranks unsupported encodings and exposes analysis errors instead of stopping at the first module. This makes subsequent semantic work evidence-driven on private title data. Synthetic integration tests added; real title audit and production replacement remain pending.

@@ -108,3 +108,7 @@ Run `python3 recompiler/cfg.py /private/exefs/main --summary` before export to o
 ### Guarded switch table recovery
 
 The CFG recognizes the bounded `CMP Windex,#last; B.HI default; ADR table; LDRSW offset,[table,Windex,UXTW #2]; ADR base; ADD target,base,offset; BR target` pattern. Every table entry must be file-backed read-only non-executable data, relocation-free, and point to an aligned executable instruction. The bound is at most 256 entries. Known alternate entries invalidate the proof, including after discovery. `recovered_switches` records the proven local targets; native dispatch still checks actual computed PCs. Other switch shapes and whole-program reachability remain incomplete.
+
+### Whole-ExeFS audit (phases 08–12)
+
+Run locally with your own decrypted modules: `python3 recompiler/audit_exefs.py --exefs /private/exefs > audit.json`. It scans rtld/main/subsdk0..9/sdk sequentially without compiling, reports aggregate coverage and unsupported raw instruction frequencies, and continues past malformed modules. Exit 0 means analyzed without the current explicit emitter blockers (not production-ready); 1 means unsupported reachable instructions or invalid fallthrough; 2 means analysis errors. Keep the report private unless you intentionally share redacted aggregate counts. Unclassified slots are not assumed to be code, and unknown indirect branches remain open. No commercial input is bundled.
