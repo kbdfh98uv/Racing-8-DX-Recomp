@@ -75,7 +75,7 @@ class Tests(unittest.TestCase):
             symbol_index=1,symbol='foo',addend=0,source='rela')])
 
     def test_sectionless_dynamic_elf_rejects_invalid_metadata(self):
-        for off,fmt,value in ((0x200,'q',0x6ffffef5), # invalid GNU hash layout
+        for off,fmt,value in ((0x200,'q',0x1234), # missing supported symbol hash
                               (0x208,'Q',0x5fff), # unmapped hash
                               (0x2a0,'I',0), (0x2a4,'I',1000001),
                               (0x2a8,'I',2), # out-of-range bucket
@@ -117,6 +117,22 @@ class Tests(unittest.TestCase):
         self.assertEqual(rel['symbol_index'],3)
         self.assertEqual(im.symbols[rel['symbol_index']]['name'],'bar')
         self.assertEqual(im.symbols[rel['symbol_index']]['value'],0x4004)
+
+    def test_nso_dynamic_hash_without_header_symbols(self):
+        raw=bytearray(nso())
+        # Clear optional NSO dynstr/dynsym ranges and use a dynamic SysV hash.
+        struct.pack_into('<IIII',raw,0x90,0,0,0,0)
+        ro_off,=struct.unpack_from('<I',raw,0x20)
+        data_off,=struct.unpack_from('<I',raw,0x30)
+        struct.pack_into('<IIIII',raw,ro_off+0xa0,1,2,1,0,0)
+        # Replace DT_RELAENT (default 24) with DT_HASH.
+        struct.pack_into('<qQ',raw,data_off+6*16,4,0x10a0)
+        for i,off in ((1,ro_off),(2,data_off)):
+            raw[0xa0+i*32:0xc0+i*32]=hashlib.sha256(raw[off:off+256]).digest()
+        im=parse(raw)
+        self.assertEqual(im.symbols[1]['name'],'foo')
+        self.assertEqual(im.relocations[0]['symbol'],'foo')
+        self.assertEqual(im.report()['function_entries'],[0,8])
 
     def test_gnu_hash_sectionless_elf(self):
         raw=dynamic_elf()
