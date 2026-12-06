@@ -7,8 +7,15 @@ from pathlib import Path
 
 
 def validate(report: str) -> int:
-    if report.count('=== RECOMP EXECUTION COVERAGE ===') != 1:
-        raise ValueError('missing or duplicate execution coverage header')
+    start = '=== RECOMP EXECUTION COVERAGE ==='
+    end = '=== END RECOMP EXECUTION COVERAGE ==='
+    if report.count(start) != 1 or report.count(end) != 1:
+        raise ValueError('missing or duplicate execution coverage boundary')
+    before, separator, body = report.partition(start)
+    body, separator2, after = body.partition(end)
+    if not separator or not separator2 or before.strip() or after.strip():
+        raise ValueError('unexpected content outside execution coverage report')
+    report = body
 
     def field(label, pattern=r'([0-9]+)', optional=False):
         lines = re.findall(r'^\s*' + re.escape(label) + r'\s*:[ \t]*(.*)$', report, re.M)

@@ -44,6 +44,8 @@ jobs:
           done
           clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I runtime/kart_runtime tests/test_dm1_install.cpp -Wl,--wrap=sigaction -o "$RUNNER_TEMP/dm1-install-sanitized"
           "$RUNNER_TEMP/dm1-install-sanitized"
+      - name: Patch line ending reproducibility
+        run: bash tests/test_patch_line_endings.sh
       - name: Strict observed AOT coverage acceptance
         run: python3 tests/test_validate_aot_coverage.py -v
       - name: Intel ANV profile tests (mock devices, no GPU required)

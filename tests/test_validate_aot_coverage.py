@@ -10,12 +10,16 @@ GOOD = '''=== RECOMP EXECUTION COVERAGE ===
   JIT -> static          : 0
   unresolved import traps: 0
   blocks per transition  : no transitions - fully static
+=== END RECOMP EXECUTION COVERAGE ===
 '''
+
+def add_counter(line):
+    return GOOD.replace('=== END RECOMP EXECUTION COVERAGE ===', line + '\n=== END RECOMP EXECUTION COVERAGE ===')
 
 class CoverageTest(unittest.TestCase):
     def test_positive(self):
         self.assertEqual(validate(GOOD), 40000)
-        self.assertEqual(validate(GOOD + '  threads killed with no JIT fallback: 0\n'), 40000)
+        self.assertEqual(validate(add_counter('  threads killed with no JIT fallback: 0')), 40000)
         self.assertEqual(validate(GOOD.replace('\n', '\r\n')), 40000)
 
     def test_rejections(self):
@@ -29,12 +33,14 @@ class CoverageTest(unittest.TestCase):
                  (GOOD.replace('0 unimplemented', '1 unimplemented'), 'unsupported opcode'),
                  (GOOD.replace('JIT -> static          : 0', 'JIT -> static          : 1'), 'JIT return'),
                  (GOOD.replace('import traps: 0', 'import traps: 1'), 'import trap'),
-                 (GOOD+'  threads killed with no JIT fallback: 1\n', 'killed thread'),
-                 (GOOD+'  threads killed with no JIT fallback: x\n', 'malformed optional counter'),
-                 (GOOD+'  static blocks executed : 1\n', 'duplicate counter'),
+                 (add_counter('  threads killed with no JIT fallback: 1'), 'killed thread'),
+                 (add_counter('  threads killed with no JIT fallback: x'), 'malformed optional counter'),
+                 (add_counter('  static blocks executed : 1'), 'duplicate counter'),
                  (GOOD.replace('  unresolved import traps: 0\n',''), 'missing counter'),
                  (GOOD.replace('  SVCs to HLE            : 3\n',''), 'missing SVC counter'),
-                 (GOOD.replace('no transitions - fully static','1.0'), 'no static verdict')]
+                 (GOOD.replace('no transitions - fully static','1.0'), 'no static verdict'),
+                 (GOOD.replace('=== END RECOMP EXECUTION COVERAGE ===',''), 'truncated report'),
+                 (GOOD+'extra data\n', 'trailing content')]
         for report, why in cases:
             with self.subTest(why=why), self.assertRaises(ValueError):
                 validate(report)
