@@ -10,3 +10,11 @@ python3 -m unittest discover -s recompiler -v
 JSON records contain segment virtual ranges, permissions, content digests, entry point, symbol identities, RELA records, dynamic tags and candidate function entry addresses (entry and defined executable function symbols). NSO LZ4 blocks and optional SHA-256 checks are supported. ELF support covers little-endian AArch64 executables/shared objects with ordinary program and section tables. Sectionless dynamic ELF, REL/RELR and extended numbering are explicitly unsupported. This is a metadata reader, not a loader; relocations are reported, not applied. Stripped NSO symbol discovery is limited to available header tables. Function entries are seeds, not a complete CFG. The input and mapped-image limits are 512 MiB; this is an offline tool, not a runtime memory budget.
 
 Next: independent AArch64 decoder, direct-branch and call graph discovery, deterministic C lowering. The final exporter must fail closed on unsupported reachable instructions. Commercial coverage and game execution remain unverified; phase 7's outstanding certification is deferred at the user's direction.
+
+## Initial decoder and CFG
+
+```sh
+python3 recompiler/cfg.py /path/to/decrypted/main
+```
+
+The first decoder recognizes direct/conditional branches, register branches, calls/returns, PC-relative address generation, move-wide, immediate add/subtract, integer unsigned-offset loads/stores, NOP and SVC. It reports all other encodings explicitly as unsupported. Reachability begins at the entry and executable function symbols, follows known edges and splits blocks at discovered targets. Unknown indirect targets remain explicit unresolved edges. No code is interpreted; no C semantics are emitted yet. The graph is intentionally marked incomplete until indirect target discovery and full instruction coverage are implemented.
