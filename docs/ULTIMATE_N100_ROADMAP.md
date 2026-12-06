@@ -110,3 +110,7 @@ Phase 8 validation evidence: [75/75 passed](https://github.com/kbdfh98uv/Racing-
 ### Phase 08 acceptance review
 
 Sectioned ELF dynamic metadata now cross-checks the actual dynsym/dynstr sections, hash counts and mapped bytes, and requires dynamic relocations to link to the correct dynamic symbol table. Unsupported packed/platform relocation sections fail explicitly. Added negative fixtures. This is parser acceptance, not runtime symbol-resolution certification. Remaining commercial-input gate: run `python3 recompiler/inspect_exefs.py --exefs /private/exefs` against the complete legally obtained title ExeFS and inspect the result; no commercial files were available for this review. The phase cannot be certified for the title solely from CI.
+
+### Block 2 resumption — phase 09
+
+Phase 08 final synthetic suite [87/87 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47714371638), no skips; private title inventory still pending. Work resumes on other block 2 phases without weakening that gate. Phase 09 now recognizes compact byte/halfword jump tables and ADRP+ADD address materialization, with native execution and rejection tests pending CI.

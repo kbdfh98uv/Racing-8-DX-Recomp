@@ -114,37 +114,57 @@ def recover(image, instructions, executable, relocations=None):
     return None
 
 def recover_bounded_switch(image, trace, executable, relocations):
-    """Recognize a guarded 32-bit signed-offset switch table, fail closed.
+    """Recognize guarded offset tables, including compiler compact forms.
 
-    Caller proves the seven instructions have no alternate known entry after
-    the initial compare. No speculative scan, writable table, or partial list.
+    Caller proves no alternate known entry after the initial compare. Only
+    immutable, relocation-free tables with a proven unsigned 32-bit index.
     """
-    if [i['op'] for i in trace]!=['SUBS','B.cond','ADR','LDR','ADR','ADD_REG','BR']:
+    if not 7<=len(trace)<=9 or [i['op'] for i in trace[:2]]!=['SUBS','B.cond']:
         return None
-    cmp,guard,table,load,base,add,branch=(i['operands'] for i in trace)
+    cmp,guard=(i['operands'] for i in trace[:2])
     index=cmp['rn']
     if cmp['width']!=32 or cmp['rd']!=31 or index==31 or cmp['imm']>=256:
         return None
     if guard['cond']!=8: # B.HI after CMP Windex,#last
         return None
-    if (table['rd']==31 or table['rd']==index or load['rn']!=table['rd']
-            or load.get('rm')!=index or load.get('option')!=2
-            or load.get('amount')!=2 or load['bytes']!=4
-            or not load['signed'] or load['width']!=64 or load['rt']==31):
+    pos=2
+    def address():
+        nonlocal pos
+        if pos>=len(trace):return None
+        ins=trace[pos];o=ins['operands'];pos+=1
+        if ins['op']=='ADR' and o['rd']!=31:return o['rd'],o['address']
+        if ins['op']!='ADRP' or o['rd']==31 or pos>=len(trace):return None
+        nxt=trace[pos];a=nxt['operands'];pos+=1
+        if nxt['op']!='ADD' or a['width']!=64 or a['rn']!=o['rd'] or a['rd']==31:
+            return None
+        return a['rd'],(o['address']+a['imm'])&MASK
+    table=address()
+    if table is None or table[0]==index or pos>=len(trace) or trace[pos]['op']!='LDR':return None
+    load=trace[pos]['operands'];pos+=1
+    n=load['bytes']
+    if (load['rn']!=table[0] or load.get('rm')!=index or load.get('option')!=2
+            or n not in (1,2,4) or load.get('amount')!=n.bit_length()-1 or load['rt']==31):
         return None
-    if base['rd']==31 or base['rd']==load['rt']:
+    base=address()
+    if base is None or base[0]==load['rt'] or pos+2!=len(trace) or trace[pos+1]['op']!='BR':
         return None
-    if (add['rn']!=base['rd'] or add['rm']!=load['rt'] or add['width']!=64
-            or add['shift']!=0 or add['amount']!=0 or add['rd']==31
-            or branch['rn']!=add['rd']):
+    add=trace[pos]['operands'];branch=trace[pos+1]['operands'];op=trace[pos]['op']
+    if add.get('rn')!=base[0] or add.get('rm')!=load['rt'] or add.get('width')!=64 or add.get('rd')==31 or branch['rn']!=add.get('rd'):
         return None
-    va=table['address'];size=4*(cmp['imm']+1)
+    if n==4 and load['signed'] and load['width']==64:
+        if op!='ADD_REG' or add['shift']!=0 or add['amount']!=0:return None
+        shift=0;sign=True
+    elif n in (1,2) and not load['signed'] and load['width']==32:
+        if op!='ADD_EXT' or add['option']!=2 or add['amount']!=2:return None
+        shift=2;sign=False
+    else:return None
+    va=table[1];size=n*(cmp['imm']+1)
     if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags
                and s.va<=va and va+size<=s.va+len(s.data) for s in image.segments):
         return None
     if relocations.overlap(va,size):return None
-    import struct
-    targets=sorted({(base['address']+off)&MASK
-                    for (off,) in struct.iter_unpack('<i',image.read(va,size))})
+    data=image.read(va,size)
+    targets=sorted({(base[1]+(int.from_bytes(data[i:i+n],'little',signed=sign)<<shift))&MASK
+                    for i in range(0,size,n)})
     if not all(executable(t) for t in targets):return None
     return targets

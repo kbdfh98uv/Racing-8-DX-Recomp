@@ -31,13 +31,16 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     # Repeat reachability as new proven indirect destinations appear.
     recovered={}; recovered_tables={}
     def switch_targets(pc, predecessors):
-        pcs=list(range(pc-24,pc+1,4))
-        if not all(p in seen for p in pcs):return None
-        for prev,cur in zip(pcs,pcs[1:]):
-            if cur in roots or predecessors.get(cur,set())!={prev}:return None
-            incoming=[e for e in edges[prev] if e['target']==cur]
-            if incoming!=[dict(target=cur,kind='fallthrough')]:return None
-        return recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
+        # ADR or ADRP+ADD may materialize either address.
+        for count in (7,8,9):
+            pcs=list(range(pc-4*(count-1),pc+1,4))
+            if not all(p in seen for p in pcs):continue
+            if any(cur in roots or predecessors.get(cur,set())!={prev}
+                   or [e for e in edges[prev] if e['target']==cur]!=[dict(target=cur,kind='fallthrough')]
+                   for prev,cur in zip(pcs,pcs[1:])):continue
+            targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
+            if targets is not None:return targets
+        return None
     while True:
         while queue:
             pc=queue.popleft()

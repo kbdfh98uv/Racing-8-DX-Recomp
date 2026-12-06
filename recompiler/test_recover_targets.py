@@ -142,4 +142,47 @@ class RecoverTests(unittest.TestCase):
                 lib.recomp_image_run_slice(C.byref(c))
                 self.assertEqual((c.x[0],c.pc,c.halted),(expected,0x30000,0))
 
+    def compact_switch_image(self,halfword=False):
+        import struct
+        # Independently assembled with Clang AArch64:
+        # cmp w0,#2; b.hi case1; adrp x1,0; add x1,x1,#0x100;
+        # ldrb/ldrh w3,[x1,w0,uxtw #0/#1]; adr x4,case0;
+        # add x3,x4,w3,uxtw #2; br x3.
+        words=(0x7100081f,0x54000128,0x90000001,0x91040021,
+               0x78605823 if halfword else 0x38604823,0x10000064,
+               0x8b234883,0xd61f0060,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+               0xd2800060,0xd65f03c0)
+        code=struct.pack('<14I',*words)
+        data=struct.pack('<HHH',0,2,4) if halfword else bytes((0,2,4))
+        return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                               Segment('table',0x100,data,len(data),'r')])
+
+    def test_compact_switch_recovery_and_native_execution(self):
+        import ctypes as C
+        from pathlib import Path
+        import shutil,subprocess,tempfile
+        from emit_c import generate
+        from test_emit_c import Context,U64
+        for halfword in (False,True):
+            im=self.compact_switch_image(halfword);source,g=generate(im)
+            self.assertEqual(g['recovered_switches'],[dict(pc=28,targets=[32,40,48])])
+            self.assertEqual(g['unsupported'],0)
+            self.assertEqual(discover(im,extra_roots=(16,))['recovered_switches'],[])
+            with tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(source)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                data=C.create_string_buffer(im.segments[1].data)
+                for index,expected in ((0,1),(1,2),(2,3),(3,2),(0xffffffff,2),(1<<32,1)):
+                    c=Context();c.pc=0x10000;c.x[0]=index;c.x[30]=0x30000
+                    c.mem=C.addressof(data);c.mem_size=len(im.segments[1].data);c.mem_base_vaddr=0x10100
+                    c.pending_svc=2**64-1;c.chain_budget=16
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual((c.x[0],c.pc,c.halted),(expected,0x30000,0))
+            im.segments[1].flags='rw'
+            self.assertEqual(discover(im)['recovered_switches'],[])
+
 if __name__=='__main__':unittest.main()
