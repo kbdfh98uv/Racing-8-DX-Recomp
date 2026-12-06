@@ -23,6 +23,24 @@ def nso(compressed=False):
         struct.pack_into('<I',h,0x60+i*4,len(wire));h[0xa0+i*32:0xc0+i*32]=hashlib.sha256(raw).digest();out+=wire
     return bytes(h+out)
 
+def dynamic_elf():
+    # ELF64 ET_DYN, two PT_LOADs and PT_DYNAMIC, no section headers.
+    raw=bytearray(0x400);raw[:16]=b'\x7fELF\x02\x01\x01'+bytes(9)
+    struct.pack_into('<HHIQQQIHHHHHH',raw,16,3,183,1,0x4000,64,0,0,64,56,3,0,0,0)
+    for i,ph in enumerate(((1,5,0x100,0x4000,0,8,8,1),
+                           (1,6,0x200,0x5000,0,0x200,0x200,1),
+                           (2,6,0x200,0x5000,0,0x90,0x90,8))):
+        struct.pack_into('<IIQQQQQQ',raw,64+i*56,*ph)
+    struct.pack_into('<II',raw,0x100,0xd2800540,0xd65f03c0)
+    tags=((4,0x50a0),(5,0x5100),(6,0x50c0),(10,5),(11,24),
+          (7,0x5120),(8,24),(9,24),(0,0))
+    for i,tag in enumerate(tags):struct.pack_into('<qQ',raw,0x200+16*i,*tag)
+    struct.pack_into('<IIIII',raw,0x2a0,1,2,1,0,0)
+    struct.pack_into('<IBBHQQ',raw,0x2d8,1,0x12,0,1,0x4000,8)
+    raw[0x300:0x305]=b'\0foo\0'
+    struct.pack_into('<QQq',raw,0x320,0x5180,(1<<32)|1025,0)
+    return raw
+
 class Tests(unittest.TestCase):
     def test_nso(self):
         a,b=parse(nso()),parse(nso(True));self.assertEqual(a.report(),b.report())
@@ -48,5 +66,34 @@ class Tests(unittest.TestCase):
         for off,fmt,n in [(18,'H',62),(24,'Q',0x5000),(32,'Q',0xffff),(54,'H',55),(96,'Q',99),(104,'Q',1)]:
             bad=bytearray(raw);struct.pack_into('<'+fmt,bad,off,n)
             with self.subTest(offset=off),self.assertRaises(ImageError):parse(bad)
+
+    def test_sectionless_dynamic_elf(self):
+        im=parse(dynamic_elf())
+        self.assertEqual(im.symbols[1]['name'],'foo')
+        self.assertEqual(im.report()['function_entries'],[0x4000])
+        self.assertEqual(im.relocations,[dict(target=0x5180,type=1025,
+            symbol_index=1,symbol='foo',addend=0,source='rela')])
+
+    def test_sectionless_dynamic_elf_rejects_invalid_metadata(self):
+        for off,fmt,value in ((0x200,'q',0x6ffffef5), # GNU-only hash
+                              (0x208,'Q',0x5fff), # unmapped hash
+                              (0x2a0,'I',0), (0x2a4,'I',1000001),
+                              (0x2a8,'I',2), # out-of-range bucket
+                              (0x248,'Q',0), # empty string table
+                              (0x258,'Q',16), # wrong symbol entry size
+                              (0x2d8,'I',5), # invalid name offset
+                              (0x328,'Q',(2<<32)|1025), # invalid symbol index
+                              (0x270,'q',4)): # duplicate hash tag
+            raw=dynamic_elf();struct.pack_into('<'+fmt,raw,off,value)
+            with self.subTest(offset=off),self.assertRaises(ImageError):parse(raw)
+
+    def test_sectionless_dynamic_elf_relative_only(self):
+        raw=dynamic_elf()
+        tags=((7,0x5120),(8,24),(9,24),(0,0))
+        for i,tag in enumerate(tags):struct.pack_into('<qQ',raw,0x200+16*i,*tag)
+        struct.pack_into('<QQq',raw,0x320,0x5180,1027,0x4000)
+        im=parse(raw)
+        self.assertEqual(im.symbols,[])
+        self.assertEqual(im.relocations[0]['addend'],0x4000)
 
 if __name__=='__main__':unittest.main()

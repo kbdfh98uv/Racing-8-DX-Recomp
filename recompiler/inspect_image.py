@@ -105,7 +105,7 @@ class Image:
             tag,value=unpack('<qQ',self.read(va+off,16))
             if tag==0: return tags
             self.dynamic.append(dict(tag=tag,value=value))
-            if tag in (2,5,6,7,8,9,10,11,20,23,35,36,37):
+            if tag in (2,4,5,6,7,8,9,10,11,20,23,35,36,37,0x6ffffef5):
                 require(tag not in tags, 'duplicate dynamic table tag')
             tags[tag]=value
         raise ImageError('unterminated dynamic table')
@@ -165,6 +165,26 @@ def parse_nso(buf):
         im.dynamic_relocations(tags,im.symbols)
     return im
 
+def sectionless_dynamic(im, tags):
+    """Read dynamic symbols via the bounded SysV DT_HASH table (no sections)."""
+    require(tags.get(11,24)==24,'invalid DT_SYMENT')
+    has_symbols=any(t in tags for t in (4,5,6,10,11,0x6ffffef5))
+    if has_symbols:
+        require(all(t in tags for t in (4,5,6,10,11)),
+                'sectionless dynamic symbols require DT_HASH and complete metadata')
+        addr=tags[4]
+        nbucket,nchain=unpack('<II',im.read(addr,8))
+        require(0<nbucket<=MAX_RECORDS and 0<nchain<=MAX_RECORDS,
+                'invalid DT_HASH counts')
+        table=im.read(addr+8,4*(nbucket+nchain))
+        require(all(i<nchain for (i,) in struct.iter_unpack('<I',table)),
+                'DT_HASH index outside symbol table')
+        require(0<tags[10]<=LIMIT,'invalid DT_STRSZ')
+        strings=im.read(tags[5],tags[10])
+        require(strings[0]==0 and strings[-1]==0,'invalid dynamic string table')
+        im.symbols=im.symbol_table(im.read(tags[6],24*nchain),strings)
+    im.dynamic_relocations(tags,im.symbols)
+
 def parse_elf(buf):
     require(len(buf)>=64 and buf[4:7]==b'\x02\x01\x01','expected little-endian ELF64')
     typ,machine,version,entry,phoff,shoff,flags,ehsize,phsize,phnum,shsize,shnum,shstr=unpack('<HHIQQQIHHHHHH',buf,16)
@@ -200,8 +220,8 @@ def parse_elf(buf):
         for addr,size in ((7,8),(23,2)):
             if tags.get(size,0):
                 require((tags.get(addr),tags[size]) in rela_ranges,'dynamic ELF RELA lacks matching section')
-    # Sectionless dynamic ELF needs hash-based symbol counts and is deliberately rejected.
-    if dynamic and not shnum: raise ImageError('sectionless dynamic ELF not implemented')
+    elif dynamic:
+        sectionless_dynamic(im,tags)
     return im
 
 def parse(buf):
