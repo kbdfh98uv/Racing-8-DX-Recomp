@@ -2,6 +2,8 @@
 
 Status as of v0.2.5 preparation (2026-11-28). Done items are kept short; open items say what is known.
 
+> This is the upstream/general roadmap, not the N100 fork's completion record. See [the active 20-phase N100 roadmap](ULTIMATE_N100_ROADMAP.md).
+
 ## Done
 
 - **Launcher** (Qt 6), 8 tabs: Setup (build the game from your own NSPs, keys, firmware), Play (aspect ratio, resolution, window mode,

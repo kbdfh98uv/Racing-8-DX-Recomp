@@ -1,5 +1,7 @@
 # Racing 8 DX Recomp — Independent Runtime Roadmap
 
+> See the [canonical 20-phase ULTIMATE N100 roadmap](docs/ULTIMATE_N100_ROADMAP.md) for the active numbered milestones and acceptance status.
+
 ## Non-negotiable direction
 
 The goal is a native static recompilation project for modest x86-64 PCs. The finished runtime must be independently designed and implemented.
