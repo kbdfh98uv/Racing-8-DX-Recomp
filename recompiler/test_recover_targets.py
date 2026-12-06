@@ -19,4 +19,37 @@ class RecoverTests(unittest.TestCase):
     def test_bias_is_required(self):
         im=image([0xd2800201,0xd61f0020,0xffffffff,0xffffffff,0xd65f03c0])
         self.assertEqual(discover(im)['recovered_indirect'],[])
+    def test_indexed_readonly_target(self):
+        # ADR X1, table (0x100); MOV W2,#1; LDRSW X3,[X1,W2,UXTW #2];
+        # ADR X4,base (0); ADD X3,X4,X3; BR X3; unreachable data; MOV X0,42; RET.
+        import struct
+        words=(0x10000801,0x52800022,0xb8a25823,0x10ffffa4,0x8b030083,0xd61f0060,
+               0xffffffff,0xffffffff,0xd2800540,0xd65f03c0)
+        code=struct.pack('<10I',*words)
+        im=Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                           Segment('ro',0x100,struct.pack('<ii',0,32),8,'r')])
+        g=discover(im)
+        self.assertEqual(g['recovered_indirect'],[dict(pc=20,target=32)])
+        self.assertEqual(g['unsupported'],0)
+        # Mutable table values must never become authoritative targets.
+        im.segments[1].flags='rw'
+        self.assertEqual(discover(im)['recovered_indirect'],[])
+    def test_native_recovered_branch(self):
+        import ctypes as C
+        from pathlib import Path
+        import shutil,subprocess,tempfile
+        from emit_c import generate
+        from test_emit_c import Context,U64
+        im=image([0x10000081,0xd61f0020,0xffffffff,0xffffffff,0xd2800540,0xd65f03c0])
+        source,g=generate(im)
+        self.assertEqual(g['recovered_indirect'],[dict(pc=4,target=16)])
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);(p/'image.c').write_text(source)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+            subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+            lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+            lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+            c=Context();c.pc=0x10000;c.x[30]=0x30000;c.pending_svc=2**64-1;c.chain_budget=4
+            lib.recomp_image_run_slice(C.byref(c))
+            self.assertEqual((c.x[0],c.pc,c.chain_budget,c.halted),(42,0x30000,0,0))
 if __name__=='__main__':unittest.main()

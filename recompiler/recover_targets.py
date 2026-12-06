@@ -80,9 +80,16 @@ def recover(image, instructions, executable):
             put(o['rd'],v if width==64 else ((v[0]&0xffffffff,0) if v and not v[1] else None));continue
         if op=='LDR_LITERAL':
             put(o['rt'],load((o['address'],1),o['bytes'],o['signed'],width));continue
-        if op=='LDR' and 'rm' not in o and o.get('mode',2) in (0,2):
+        if op=='LDR' and o.get('mode',2) in (0,2):
             a=get(o['rn']) if o['rn']!=31 else None
-            address=((a[0]+o['offset'])&MASK,a[1]) if a else None
+            offset=o['offset']
+            if 'rm' in o:
+                index=get(o['rm'])
+                if index is None or index[1]:put(o['rt'],None);continue
+                bits=8<<(o['option']&3);n=index[0]&((1<<bits)-1)
+                if o['option']>=4:n=signed(n,bits)
+                offset=n<<o['amount']
+            address=((a[0]+offset)&MASK,a[1]) if a else None
             put(o['rt'],load(address,o['bytes'],o.get('signed',False),width));continue
         # Unknown writes or memory side effects destroy all facts. This is
         # intentionally conservative; the graph remains incomplete.
