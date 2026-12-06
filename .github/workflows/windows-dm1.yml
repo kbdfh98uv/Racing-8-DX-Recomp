@@ -1,0 +1,25 @@
+name: Windows DM1 native faults
+on:
+  push:
+    branches: [low-spec-optimization-phase5-windows, low-spec-optimization]
+    paths:
+      - '.github/workflows/windows-dm1.yml'
+      - 'tests/windows/test_dm1_veh.cpp'
+      - 'runtime/kart_runtime/direct_memory.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dm1:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Compile and execute Windows VEH regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cl.exe /nologo /std:c++20 /EHsc /W4 /WX /O2 /I"runtime/kart_runtime" /Fo"$env:RUNNER_TEMP/dm1.obj" /Fe"$env:RUNNER_TEMP/dm1.exe" tests/windows/test_dm1_veh.cpp
+          & "$env:RUNNER_TEMP/dm1.exe"
