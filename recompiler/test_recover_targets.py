@@ -84,4 +84,62 @@ class RecoverTests(unittest.TestCase):
                                 key=lambda r:r['target'])
                 self.assertEqual(idx.overlap(va,n),expected,(va,n))
 
+    def switch_image(self, offsets=(32,40,48), flags='r', guard=0x54000128):
+        import struct
+        # cmp w0,#2; b.hi default(40); adr x1,0x100;
+        # ldrsw x3,[x1,w0,uxtw #2]; adr x4,0;
+        # add x3,x4,x3; br x3; data; three return blocks.
+        words=(0x7100081f,guard,0x100007c1,0xb8a05823,0x10ffff84,
+               0x8b030083,0xd61f0060,0xffffffff,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+               0xd2800060,0xd65f03c0)
+        code=struct.pack('<14I',*words)
+        data=struct.pack('<'+'i'*len(offsets),*offsets)
+        return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                               Segment('table',0x100,data,len(data),flags)])
+
+    def test_bounded_switch_recovery(self):
+        im=self.switch_image()
+        g=discover(im)
+        self.assertEqual(g['recovered_switches'],[dict(pc=24,targets=[32,40,48])])
+        self.assertEqual(g['unsupported'],0)
+        self.assertEqual(len(g['instructions']),13)
+        self.assertFalse(any(e['pc']==24 for e in g['unresolved']))
+        self.assertFalse(g['complete'])
+        self.assertEqual(g,discover(im))
+
+    def test_bounded_switch_rejects_unsafe_proofs(self):
+        for im in (self.switch_image(flags='rw'),self.switch_image(offsets=(32,40)),
+                   self.switch_image(offsets=(32,40,50)),self.switch_image(guard=0x54000122)):
+            self.assertEqual(discover(im)['recovered_switches'],[])
+        im=self.switch_image()
+        self.assertEqual(discover(im,extra_roots=(12,))['recovered_switches'],[])
+        im.relocations=[dict(target=0x104,type=1027,symbol_index=0,addend=40)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+        # Recovered table points into its own trace: revalidation must retract.
+        im=self.switch_image(offsets=(12,40,48))
+        self.assertEqual(discover(im)['recovered_switches'],[])
+
+    def test_bounded_switch_native_execution(self):
+        import ctypes as C
+        from pathlib import Path
+        import shutil,subprocess,tempfile
+        from emit_c import generate
+        from test_emit_c import Context,U64
+        im=self.switch_image();source,g=generate(im)
+        self.assertEqual(g['recovered_switches'],[dict(pc=24,targets=[32,40,48])])
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp);(p/'image.c').write_text(source)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+            subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+            lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+            lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+            data=C.create_string_buffer(im.segments[1].data)
+            for index,expected in ((0,1),(1,2),(2,3),(3,2),(0xffffffff,2),(1<<32,1)):
+                c=Context();c.pc=0x10000;c.x[0]=index;c.x[30]=0x30000
+                c.mem=C.addressof(data);c.mem_size=12;c.mem_base_vaddr=0x10100
+                c.pending_svc=2**64-1;c.chain_budget=16
+                lib.recomp_image_run_slice(C.byref(c))
+                self.assertEqual((c.x[0],c.pc,c.halted),(expected,0x30000,0))
+
 if __name__=='__main__':unittest.main()

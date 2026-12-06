@@ -112,3 +112,39 @@ def recover(image, instructions, executable, relocations=None):
         # intentionally conservative; the graph remains incomplete.
         if op!='NOP':values.clear()
     return None
+
+def recover_bounded_switch(image, trace, executable, relocations):
+    """Recognize a guarded 32-bit signed-offset switch table, fail closed.
+
+    Caller proves the seven instructions have no alternate known entry after
+    the initial compare. No speculative scan, writable table, or partial list.
+    """
+    if [i['op'] for i in trace]!=['SUBS','B.cond','ADR','LDR','ADR','ADD_REG','BR']:
+        return None
+    cmp,guard,table,load,base,add,branch=(i['operands'] for i in trace)
+    index=cmp['rn']
+    if cmp['width']!=32 or cmp['rd']!=31 or index==31 or cmp['imm']>=256:
+        return None
+    if guard['cond']!=8: # B.HI after CMP Windex,#last
+        return None
+    if (table['rd']==31 or table['rd']==index or load['rn']!=table['rd']
+            or load.get('rm')!=index or load.get('option')!=2
+            or load.get('amount')!=2 or load['bytes']!=4
+            or not load['signed'] or load['width']!=64 or load['rt']==31):
+        return None
+    if base['rd']==31 or base['rd']==load['rt']:
+        return None
+    if (add['rn']!=base['rd'] or add['rm']!=load['rt'] or add['width']!=64
+            or add['shift']!=0 or add['amount']!=0 or add['rd']==31
+            or branch['rn']!=add['rd']):
+        return None
+    va=table['address'];size=4*(cmp['imm']+1)
+    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags
+               and s.va<=va and va+size<=s.va+len(s.data) for s in image.segments):
+        return None
+    if relocations.overlap(va,size):return None
+    import struct
+    targets=sorted({(base['address']+off)&MASK
+                    for (off,) in struct.iter_unpack('<i',image.read(va,size))})
+    if not all(executable(t) for t in targets):return None
+    return targets

@@ -9,7 +9,7 @@ import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
-from recover_targets import recover, RelocationIndex
+from recover_targets import recover, RelocationIndex, recover_bounded_switch
 
 def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(max_instructions>0,'invalid instruction budget')
@@ -29,7 +29,15 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
         if kind!='fallthrough':leaders.add(dst)
         if kind=='call':functions.add(dst)
     # Repeat reachability as new proven indirect destinations appear.
-    recovered={}
+    recovered={}; recovered_tables={}
+    def switch_targets(pc, predecessors):
+        pcs=list(range(pc-24,pc+1,4))
+        if not all(p in seen for p in pcs):return None
+        for prev,cur in zip(pcs,pcs[1:]):
+            if cur in roots or predecessors.get(cur,set())!={prev}:return None
+            incoming=[e for e in edges[prev] if e['target']==cur]
+            if incoming!=[dict(target=cur,kind='fallthrough')]:return None
+        return recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
     while True:
         while queue:
             pc=queue.popleft()
@@ -52,7 +60,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
             for edge in targets:predecessors.setdefault(edge['target'],set()).add(src)
         added=False
         for pc,ins in sorted(seen.items()):
-            if ins['flow'] not in ('indirect','indirect_call') or pc in recovered:continue
+            if ins['flow'] not in ('indirect','indirect_call') or pc in recovered or pc in recovered_tables:continue
             trace=[pc];cur=pc
             while cur not in leaders and len(trace)<64:
                 parents=predecessors.get(cur,())
@@ -65,6 +73,12 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
                 recovered[pc]=dst
                 add(pc,dst,'call' if ins['flow']=='indirect_call' else 'branch')
                 added=True
+            elif ins['flow']=='indirect':
+                targets=switch_targets(pc,predecessors)
+                if targets is not None:
+                    recovered_tables[pc]=targets
+                    for target in targets:add(pc,target,'branch')
+                    added=True
         if not added:break
     # A newly discovered edge can add a predecessor in the middle of an
     # earlier trace. Revalidate every recovered fact on the final graph.
@@ -81,7 +95,12 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
         if recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc,relocations)!=dst:
             edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
             del recovered[pc]
-    unresolved=[u for u in unresolved if not (u['pc'] in recovered and u['kind'] in ('indirect','indirect_call'))]
+    for pc,targets in list(recovered_tables.items()):
+        if switch_targets(pc,predecessors)!=targets:
+            edges[pc]=[e for e in edges[pc] if e['kind']!='branch' or e['target'] not in targets]
+            del recovered_tables[pc]
+    resolved_pcs=recovered.keys()|recovered_tables.keys()
+    unresolved=[u for u in unresolved if not (u['pc'] in resolved_pcs and u['kind'] in ('indirect','indirect_call'))]
     # Split at every target, including a target into a previously scanned block.
     predecessors={}
     for src,targets in edges.items():
@@ -102,6 +121,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
                 instructions=[dict(pc=pc,**seen[pc]) for pc in sorted(seen)],
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
                 recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
+                recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['flow']=='unsupported' for i in seen.values()))
 

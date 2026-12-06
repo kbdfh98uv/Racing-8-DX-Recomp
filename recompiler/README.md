@@ -104,3 +104,7 @@ NEON EXT, ZIP1/2, UZP1/2 and TRN1/2 now lower to native byte/lane permutation he
 ## Explicit coverage accounting (phase 12 prerequisite)
 
 Run `python3 recompiler/cfg.py /private/exefs/main --summary` before export to obtain aligned executable slots, decoded/supported/unsupported slots, unclassified slots, opcode histogram, unresolved edge histogram and unsupported PC/word records. Unclassified slots may be code or embedded data; supported decoded slots are not proof of emitted or executed code. Successful bundles now include this report in each hashed `image.json`. Coverage remains explicitly incomplete; this is not production exporter integration.
+
+### Guarded switch table recovery
+
+The CFG recognizes the bounded `CMP Windex,#last; B.HI default; ADR table; LDRSW offset,[table,Windex,UXTW #2]; ADR base; ADD target,base,offset; BR target` pattern. Every table entry must be file-backed read-only non-executable data, relocation-free, and point to an aligned executable instruction. The bound is at most 256 entries. Known alternate entries invalidate the proof, including after discovery. `recovered_switches` records the proven local targets; native dispatch still checks actual computed PCs. Other switch shapes and whole-program reachability remain incomplete.

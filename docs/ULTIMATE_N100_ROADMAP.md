@@ -72,3 +72,7 @@ milestone, including commit/CI references and blockers.
 ### Coverage accounting follow-up
 
 Phase 09/12 prerequisite: the CFG summary command and per-module bundle metadata now distinguish decoded supported/unsupported slots from unclassified executable slots and report unresolved edges. No inferred percentage of title code or production compatibility. New CI pending at integration.
+
+### Phase 09 milestone: guarded switch tables
+
+Implemented bounded signed-offset jump-table recovery with strict guard, immutable data, no relocation overlaps, executable-target validation and final predecessor revalidation. Synthetic native execution and rejection tests added; CI pending. Phase remains partial until other required title patterns and full private-module analysis pass.
