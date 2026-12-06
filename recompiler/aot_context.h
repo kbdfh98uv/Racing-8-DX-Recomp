@@ -336,7 +336,34 @@ static inline int aot_cond(const GuestContext*c,unsigned cond) {
     }
     return (cond&1)?!yes:yes;
 }
+/* FM1: pinned 4 KiB pages, 32-byte entries, two attribute bits.
+ * The host owns the mapping and enables it only while its table/backing
+ * lifetime is valid. The pointer part is a biased host address, not a
+ * page-start pointer. Only ordinary mapped memory is eligible. */
+enum { AOT_FM_PAGE_BITS=12, AOT_FM_STRIDE_LOG2=5 };
+#define AOT_FM_PTR_MASK (UINT64_MAX-UINT64_C(3))
+#define AOT_FM_LIMIT (UINT64_C(1)<<39)
+_Static_assert(sizeof(uintptr_t)==8,"FM1 host pointer size");
+_Static_assert(offsetof(GuestContext,fm_table)==872,"FM1 table offset");
+_Static_assert(offsetof(GuestContext,fm_limit)==880,"FM1 limit offset");
+_Static_assert(__atomic_always_lock_free(8,0),"FM1 atomic entry load");
+static inline unsigned aot_fm_layout(uint32_t bits,uint32_t stride,uint64_t mask,uint32_t table,uint32_t limit) {
+    return bits==AOT_FM_PAGE_BITS&&stride==AOT_FM_STRIDE_LOG2&&mask==AOT_FM_PTR_MASK&&
+           table==offsetof(GuestContext,fm_table)&&limit==offsetof(GuestContext,fm_limit);
+}
+static inline const uint8_t* aot_fm_read_ptr(const GuestContext*c,uint64_t va,unsigned size) {
+    if(!c->host_mem||!c->fm_table||!c->fm_limit||c->fm_limit>AOT_FM_LIMIT||
+       (c->fm_limit&4095)||((uintptr_t)c->fm_table&7)||va>=c->fm_limit)return NULL;
+    if(!(size==1||size==2||size==4||size==8)||(va&4095)>4096u-size)return NULL;
+    const uint64_t offset=(va>>AOT_FM_PAGE_BITS)<<AOT_FM_STRIDE_LOG2;
+    const uint64_t raw=__atomic_load_n((const uint64_t*)(c->fm_table+offset),__ATOMIC_RELAXED);
+    const uintptr_t bias=(uintptr_t)(raw&AOT_FM_PTR_MASK);
+    if((raw&3)!=1||!bias)return NULL;
+    return (const uint8_t*)(bias+(uintptr_t)va);
+}
 static inline uint64_t aot_load(GuestContext*c,uint64_t addr,unsigned size) {
+    const uint8_t* direct=aot_fm_read_ptr(c,addr,size);
+    if(direct){uint64_t value=0;memcpy(&value,direct,size);return value;}
     if(c->host_mem){
         const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
         if(!h->load)abort();

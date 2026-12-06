@@ -134,3 +134,7 @@ Bound validated relocation input hashes to subsequent translation, reject output
 ### Phase 12: hosted ABI and translated-word verification
 
 [94/94 tests](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47715378871) certified preceding conversion and artifact changes. Added experimental layout negotiation and translated-word verification, validated by the runner before dispatch; new actual C-to-C++ host ABI fixture tests. Production loader audit confirms mandatory FM1 and other negotiated contracts remain outstanding. No production ABI export or false feature declaration. CI pending.
+
+### Phase 12: FM1 static read path and layout query
+
+Prior hosted ABI and translated-word check [95/95 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47716041985). Implemented FM1 exact layout query and conservative direct read helper; stores/exclusives remain callbacks pending guard/monitor contracts. Added isolated exhaustive page-offset and invalid layout tests; CI pending. Per development directive, defer live binary debugging and title/engine runtime acceptance until implementation phases are built. No production feature/ABI advertisement yet. Next static requirement: GG1/GW1 code guard contract.

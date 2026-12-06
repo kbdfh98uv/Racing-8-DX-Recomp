@@ -21,6 +21,7 @@ using KartRuntime::RecompHostMem;
 extern "C" {
     size_t kart_aot_experimental_layout_v1(const size_t**);
     unsigned kart_aot_experimental_verify_v1(const uint8_t*,uint64_t,uint64_t);
+    unsigned recomp_image_fastmem_v1(uint32_t,uint32_t,uint64_t,uint32_t,uint32_t);
     void recomp_image_set_base(uint64_t);
     void recomp_image_run_slice(void*);
 }
@@ -37,6 +38,8 @@ int main(){
         sizeof(GuestContextView),O(RecompHostMem,user),O(RecompHostMem,load),
         O(RecompHostMem,store),O(RecompHostMem,excl_load),O(RecompHostMem,excl_store),
         O(RecompHostMem,clear_excl),O(RecompHostMem,read_cntpct)};
+    assert(recomp_image_fastmem_v1(12,5,UINT64_MAX-3,872,880)==1);
+    assert(!recomp_image_fastmem_v1(13,5,UINT64_MAX-3,872,880));
     const size_t* actual=nullptr;
     assert(kart_aot_experimental_layout_v1(&actual)==std::size(expected));
     for(size_t i=0;i<std::size(expected);++i)assert(actual[i]==expected[i]);
