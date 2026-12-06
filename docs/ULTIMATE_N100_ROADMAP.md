@@ -142,3 +142,7 @@ Prior hosted ABI and translated-word check [95/95 tests passed](https://github.c
 ### Phase 13 contributor follow-up (separate from Block 2)
 
 Imported the NativeFs shared capacity portion of the supplied patch, added zero-capacity and rejected-directory tests and a static C++ test entry in independent CI. Remaining HandleTable/NativeKernel/GameKernel changes are not yet merged. Block 2 remains primary; FM1 previous CI [96/96 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47716469465). No live binary debugging.
+
+### Phase 12: static GG1/GW1 module contracts
+
+Added opt-in generation guard v2 negotiation, per-instruction verify-always/cached generation checks, explicit mapping validity, rebase cache reset, and exact whole-translated-image verification through the GW1 export. Added isolated GCC/Clang fixtures for invalid version, cache hit, generation bump, corruption, suffix entry, invalid mapping, concurrent-generation-change detection and rebasing. Host lifecycle/watch/invalidation parity and production ABI publication remain separate requirements. CI pending. No live game or engine debugging.

@@ -228,11 +228,15 @@ def generate(image, roots=()):
         require(e['target'] is None or e['kind'] in ('call','branch'),f'fallthrough outside executable range at {e["pc"]:#x}')
     code=['/* Generated deterministically. Do not edit. */','#include "aot_context.h"',
           '#if defined(_WIN32)','#define API __declspec(dllexport)','#else','#define API __attribute__((visibility("default")))','#endif',
-          'static uint64_t load_bias;']
+          'static uint64_t load_bias;',
+          'static uint32_t guard_generation=UINT32_MAX;',
+          'static unsigned guard_enabled, guard_host_v2;',
+          f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
     # Emit a compiled native function per basic block. An entry selector
     # admits every discovered PC without duplicating suffixes or decoding guest
     # instructions at runtime. The direct labels are ordinary native branches.
     instructions={i['pc']:i for i in graph['instructions']}
+    guard_indices={i['pc']:n for n,i in enumerate(graph['instructions'])}
     for block in graph['blocks']:
         pcs=block['pcs']; name=f'body_{block["start"]:016x}'
         code.append(f'static void {name}(GuestContext*c,unsigned entry) {{')
@@ -243,7 +247,9 @@ def generate(image, roots=()):
         else:code.append('    (void)entry;')
         for pc in pcs:
             if len(pcs)>1:code.append(f'L_{pc:x}:')
-            code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return; --c->chain_budget;')
+            code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
+            code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({instructions[pc]["word"]}),&guard_generation,&guard_seen[{guard_indices[pc]}],guard_host_v2))return;')
+            code.append('      --c->chain_budget;')
             code.append('      '+lower(instructions[pc])+' }')
         code.append('}')
         for j,pc in enumerate(pcs):
@@ -264,11 +270,25 @@ def generate(image, roots=()):
            '        memcpy(&word,bytes+(pc-start),4);if(word!=entries[i].word)return 0;',
            '    }return 1;',
            '}',
+           'API unsigned recomp_image_verify_code_v1(const uint8_t* code){',
+           '    if(!code)return 0;',
+           '    for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);++i){',
+           '        uint32_t word;memcpy(&word,code+entries[i].pc,4);if(word!=entries[i].word)return 0;',
+           '    }return 1;',
+           '}',
+           'API unsigned recomp_image_guard_v2(unsigned version){guard_host_v2=(version==2);return 2;}',
+           'API uint32_t* recomp_image_guard_gen_v1(uint32_t version,uint64_t* lo,uint64_t* end,const uint64_t** base){',
+           '    if(version!=2||!lo||!end||!base)return NULL;',
+           '    memset(guard_seen,0,sizeof(guard_seen));',
+           '    __atomic_store_n(&guard_generation,UINT32_MAX,__ATOMIC_RELEASE);',
+           '    *lo=entries[0].pc;*end=entries[sizeof(entries)/sizeof(entries[0])-1].pc+4;*base=&load_bias;',
+           '    guard_enabled=1;return &guard_generation;',
+           '}',
            'API unsigned recomp_image_fastmem_v1(uint32_t bits,uint32_t stride,uint64_t mask,uint32_t table,uint32_t limit){',
            '    return aot_fm_layout(bits,stride,mask,table,limit);',
            '}',
            f'API uint64_t recomp_image_entry(void){{return {u(image.entry)};}}',
-           'API void recomp_image_set_base(uint64_t bias){load_bias=bias;}',
+           'API void recomp_image_set_base(uint64_t bias){if(bias!=load_bias){memset(guard_seen,0,sizeof(guard_seen));__atomic_store_n(&guard_generation,UINT32_MAX,__ATOMIC_RELEASE);}load_bias=bias;}',
            'API Block recomp_image_lookup(uint64_t pc){',
            '    if(pc<load_bias||(pc&3))return NULL;',
            '    const uint64_t off=pc-load_bias;',
