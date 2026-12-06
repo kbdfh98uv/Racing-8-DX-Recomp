@@ -132,4 +132,52 @@ class NativeTests(unittest.TestCase):
                                              (expected,a,b,0x30000,0,0),
                                              (width,sub,immediate,cond,initial,a,b))
 
+    def test_extended_multiply_native(self):
+        import random
+        forms=[];words=[]
+        for op,word in (('SMADDL',0x9b220c20),('SMSUBL',0x9b228c20),
+                        ('UMADDL',0x9ba20c20),('UMSUBL',0x9ba28c20),
+                        ('SMULH',0x9b427c20),('UMULH',0x9bc27c20)):
+            for rd in (0,1,2,3,31):
+                forms.append((len(words)*4,op,rd,False))
+                words.extend(((word&~31)|rd,0xd65f03c0))
+            # Zero register inputs and zero accumulator aliases.
+            forms.append((len(words)*4,op,0,True))
+            words.extend((word|0x1f03e0|(0x7c00 if op.endswith('L') else 0),0xd65f03c0))
+        code,_=generate(image(words),roots=[f[0] for f in forms])
+        rng=random.Random(0x4e313030)
+        mask=(1<<64)-1
+        values=(0,1,0x7fffffff,0x80000000,0xffffffff,0x100000000,
+                (1<<63)-1,1<<63,mask)
+        cases=[(a,b,mask) for a in values for b in values]
+        cases.extend(tuple(rng.getrandbits(64) for _ in range(3)) for _ in range(128))
+        def signed(x,bits):
+            x&=(1<<bits)-1
+            return x-(1<<bits) if x>>(bits-1) else x
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            for fallback in (False,True):
+                with self.subTest(cc=cc,fallback=fallback),tempfile.TemporaryDirectory() as tmp:
+                    p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                    flags=['-U__SIZEOF_INT128__'] if fallback else []
+                    subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',*flags,'-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                    lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                    lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                    for pc,op,rd,zero in forms:
+                        for a,b,acc in cases:
+                            c=Context();c.pc=0x10000+pc;c.x[1]=a;c.x[2]=b;c.x[3]=acc;c.x[31]=0xabcdef
+                            c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=mask;c.n=1;c.z=0;c.c=1;c.v=1
+                            aa,bb,ccv=(0,0,0) if zero else (a,b,acc)
+                            if op.endswith('L'):
+                                aa=signed(aa,32) if op.startswith('S') else aa&0xffffffff
+                                bb=signed(bb,32) if op.startswith('S') else bb&0xffffffff
+                                expected=ccv-aa*bb if 'SUB' in op else ccv+aa*bb
+                            else:
+                                if op.startswith('S'):aa,bb=signed(aa,64),signed(bb,64)
+                                expected=(aa*bb)>>64
+                            before=list(c.x)
+                            if rd!=31:before[rd]=expected&mask
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual(list(c.x),before,(op,rd,zero,a,b,acc))
+                            self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v),(0x30000,0,0,1,0,1,1))
+
 if __name__=='__main__':unittest.main()

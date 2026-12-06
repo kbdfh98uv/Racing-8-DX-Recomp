@@ -87,6 +87,19 @@ static inline uint64_t aot_extend(uint64_t x,unsigned bits,int sign) {
     const uint64_t mask=(UINT64_C(1)<<bits)-1,top=UINT64_C(1)<<(bits-1);
     x&=mask;return sign&& (x&top)?x|~mask:x;
 }
+/* Native high-half multiplication; signed correction uses only unsigned
+ * arithmetic. GCC/Clang x86-64 lower the wide multiply to hardware MUL. */
+static inline uint64_t aot_mulhi(uint64_t a,uint64_t b,int sign) {
+#if defined(__SIZEOF_INT128__)
+    uint64_t hi=(uint64_t)(((__uint128_t)a*b)>>64);
+#else
+    uint64_t a0=(uint32_t)a,a1=a>>32,b0=(uint32_t)b,b1=b>>32;
+    uint64_t p=a0*b0,t=a1*b0+(p>>32),u=a0*b1+(uint32_t)t;
+    uint64_t hi=a1*b1+(t>>32)+(u>>32);
+#endif
+    if(sign){if(a>>63)hi-=b;if(b>>63)hi-=a;}
+    return hi;
+}
 static inline uint64_t aot_extreg(uint64_t x,unsigned option,unsigned shift) {
     return aot_extend(x,8u<<(option&3),option>=4)<<shift;
 }

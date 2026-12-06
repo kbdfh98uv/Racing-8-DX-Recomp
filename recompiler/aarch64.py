@@ -68,6 +68,15 @@ def decode(w, pc):
     # Multiply-add/subtract, including the MUL and MNEG aliases.
     if w&0x7fe00000==0x1b000000:
         return Instruction('MSUB' if w&(1<<15) else 'MADD',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31,'width':width})
+    # Widening 32x32 multiply and high half of 64x64 multiply.
+    key=w&0xffe00000
+    if key in (0x9b200000,0x9ba00000):
+        op=('U' if key==0x9ba00000 else 'S')+('MSUBL' if w&(1<<15) else 'MADDL')
+        return Instruction(op,{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31})
+    key=w&0xffe0fc00
+    if key in (0x9b407c00,0x9bc07c00):
+        return Instruction('SMULH' if key==0x9b407c00 else 'UMULH',
+                           {'rd':rd,'rn':rn,'rm':(w>>16)&31})
     # Logical immediate: bitmask is decoded at export, not at runtime.
     if w&0x1f800000==0x12000000:
         n=(w>>22)&1; immr=(w>>16)&63; imms=(w>>10)&63

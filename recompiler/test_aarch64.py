@@ -53,6 +53,19 @@ class DecoderTests(unittest.TestCase):
         for bit in (4,10,29):
             self.assertEqual(decode(0xfa420025^(1<<bit),0).op,'UNSUPPORTED')
 
+    def test_extended_multiply_encodings(self):
+        # Encodings assembled independently with clang --target=aarch64-linux-gnu.
+        for word,op in ((0x9b220c20,'SMADDL'),(0x9b228c20,'SMSUBL'),
+                        (0x9ba20c20,'UMADDL'),(0x9ba28c20,'UMSUBL'),
+                        (0x9b427c20,'SMULH'),(0x9bc27c20,'UMULH')):
+            d=decode(word,0)
+            self.assertEqual(d.op,op)
+            self.assertEqual((d.operands['rd'],d.operands['rn'],d.operands['rm']),(0,1,2))
+            if op.endswith('L'):self.assertEqual(d.operands['ra'],3)
+            self.assertEqual(decode(word^0x80000000,0).op,'UNSUPPORTED')
+        for word in (0x9b427820,0x9b42fc20,0x9bc27820):
+            self.assertEqual(decode(word,0).op,'UNSUPPORTED')
+
     def test_cfg_skips_metadata(self):
         image=parse(nso())
         graph=discover(image)

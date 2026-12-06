@@ -45,6 +45,13 @@ def lower(ins):
     elif op in ('MADD','MSUB'):
         w=o['width']; operator='-' if op=='MSUB' else '+'
         out.append(wr(o['rd'],f'({reg(o["ra"],w)}{operator}({reg(o["rn"],w)}*{reg(o["rm"],w)}))',w))
+    elif op in ('SMADDL','SMSUBL','UMADDL','UMSUBL'):
+        a=f'aot_extend({reg(o["rn"],32)},32,{int(op.startswith("S"))})'
+        b=f'aot_extend({reg(o["rm"],32)},32,{int(op.startswith("S"))})'
+        operator='-' if 'SUB' in op else '+'
+        out.append(wr(o['rd'],f'({reg(o["ra"])}{operator}({a}*{b}))'))
+    elif op in ('SMULH','UMULH'):
+        out.append(wr(o['rd'],f'aot_mulhi({reg(o["rn"])},{reg(o["rm"])},{int(op=="SMULH")})'))
     elif op in ('AND_IMM','ORR_IMM','EOR_IMM','ANDS_IMM'):
         w=o['width']; operator={'AND_IMM':'&','ORR_IMM':'|','EOR_IMM':'^','ANDS_IMM':'&'}[op]
         # AND/ORR/EOR immediate permit SP as destination, but not as source.
