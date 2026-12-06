@@ -75,7 +75,7 @@ class Tests(unittest.TestCase):
             symbol_index=1,symbol='foo',addend=0,source='rela')])
 
     def test_sectionless_dynamic_elf_rejects_invalid_metadata(self):
-        for off,fmt,value in ((0x200,'q',0x6ffffef5), # GNU-only hash
+        for off,fmt,value in ((0x200,'q',0x6ffffef5), # invalid GNU hash layout
                               (0x208,'Q',0x5fff), # unmapped hash
                               (0x2a0,'I',0), (0x2a4,'I',1000001),
                               (0x2a8,'I',2), # out-of-range bucket
@@ -117,5 +117,51 @@ class Tests(unittest.TestCase):
         self.assertEqual(rel['symbol_index'],3)
         self.assertEqual(im.symbols[rel['symbol_index']]['name'],'bar')
         self.assertEqual(im.symbols[rel['symbol_index']]['value'],0x4004)
+
+    def test_gnu_hash_sectionless_elf(self):
+        raw=dynamic_elf()
+        struct.pack_into('<qQ',raw,0x200,0x6ffffef5,0x50a0)
+        struct.pack_into('<IIIIQII',raw,0x2a0,1,1,1,5,0xffffffffffffffff,1,193491849)
+        im=parse(raw)
+        self.assertEqual(len(im.symbols),2)
+        self.assertEqual(im.relocations[0]['symbol'],'foo')
+        self.assertEqual(im.report()['function_entries'],[0x4000])
+
+    def test_gnu_hash_multiple_buckets_and_dual_hash(self):
+        raw=dynamic_elf()
+        # The original SysV table has three symbols, now stored at 0x380.
+        struct.pack_into('<IIIII',raw,0x2a0,1,3,1,0,2)
+        struct.pack_into('<I',raw,0x2b4,0)
+        struct.pack_into('<qQ',raw,0x220,6,0x5180)
+        struct.pack_into('<qQ',raw,0x230,10,9)
+        struct.pack_into('<qQ',raw,0x270,0x6ffffef5,0x5140)
+        raw[0x300:0x309]=b'\0foo\0bar\0'
+        struct.pack_into('<IBBHQQ',raw,0x398,1,0x12,0,1,0x4000,4)
+        struct.pack_into('<IBBHQQ',raw,0x3b0,5,0x12,0,1,0x4004,4)
+        struct.pack_into('<IIIIQIIII',raw,0x340,2,1,1,5,0xffffffffffffffff,
+                         2,1,193491849,193487035)
+        im=parse(raw)
+        self.assertEqual([s['name'] for s in im.symbols],['','foo','bar'])
+        self.assertEqual(im.report()['function_entries'],[0x4000,0x4004])
+        for off,value in ((0x344,2),(0x358,1),(0x360,193491848),(0x364,193487034),(0x2a4,2)):
+            bad=bytearray(raw);struct.pack_into('<I',bad,off,value)
+            with self.subTest(offset=off),self.assertRaises(ImageError):parse(bad)
+
+    def test_gnu_hash_invalid_metadata(self):
+        raw=dynamic_elf()
+        struct.pack_into('<qQ',raw,0x200,0x6ffffef5,0x50a0)
+        struct.pack_into('<IIIIQII',raw,0x2a0,1,1,1,5,0xffffffffffffffff,1,193491849)
+        for off,value in ((0x2a0,0),(0x2a4,0),(0x2a8,3),(0x2ac,32),
+                          (0x2b8,2),(0x2bc,193491848)):
+            bad=bytearray(raw);struct.pack_into('<I',bad,off,value)
+            with self.subTest(offset=off),self.assertRaises(ImageError):parse(bad)
+
+    def test_gnu_hash_empty_buckets(self):
+        raw=dynamic_elf()
+        struct.pack_into('<qQ',raw,0x200,0x6ffffef5,0x50a0)
+        struct.pack_into('<IIIIQII',raw,0x2a0,1,2,1,5,0,0,0)
+        im=parse(raw)
+        self.assertEqual(len(im.symbols),2)
+        self.assertEqual(im.relocations[0]['symbol'],'foo')
 
 if __name__=='__main__':unittest.main()

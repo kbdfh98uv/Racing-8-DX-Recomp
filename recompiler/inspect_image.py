@@ -162,27 +162,71 @@ def parse_nso(buf):
             require(tags.get(5,ro.va+stro)==ro.va+stro and tags.get(6,ro.va+symo)==ro.va+symo,'dynamic symbol metadata disagrees with NSO header')
             require(tags.get(10,strn)==strn and tags.get(11,24)==24,'invalid dynamic symbol metadata')
             im.symbols=im.symbol_table(syms,strings)
-        im.dynamic_relocations(tags,im.symbols)
+            im.dynamic_relocations(tags,im.symbols)
+        else:
+            sectionless_dynamic(im,tags)
     return im
 
+def sysv_symbol_count(im, addr):
+    nbucket,nchain=unpack('<II',im.read(addr,8))
+    require(0<nbucket<=MAX_RECORDS and 0<nchain<=MAX_RECORDS,
+            'invalid DT_HASH counts')
+    table=im.read(addr+8,4*(nbucket+nchain))
+    require(all(i<nchain for (i,) in struct.iter_unpack('<I',table)),
+            'DT_HASH index outside symbol table')
+    return nchain
+
+def gnu_symbol_count(im, tags):
+    """Count GNU-hashed symbols without scanning beyond mapped metadata."""
+    addr=tags[0x6ffffef5]
+    nbucket,first,bloom_size,shift=unpack('<IIII',im.read(addr,16))
+    require(0<nbucket<=MAX_RECORDS and 0<first<=MAX_RECORDS and
+            0<bloom_size<=MAX_RECORDS and bloom_size&(bloom_size-1)==0
+            and shift<32,'invalid GNU hash header')
+    # A known subsequent table is a hard upper bound on the hash data.
+    seg=next(s for s in im.segments if s.va<=addr and addr+16<=s.va+len(s.data))
+    end=min([seg.va+len(seg.data)]+[tags[t] for t in (4,5,6,7,23)
+                                   if t in tags and tags[t]>addr])
+    bucket_addr=addr+16+8*bloom_size
+    chain_addr=bucket_addr+4*nbucket
+    require(chain_addr<=end,'GNU hash arrays outside bounds')
+    buckets=im.read(bucket_addr,4*nbucket)
+    starts=sorted(i for (i,) in struct.iter_unpack('<I',buckets) if i)
+    if not starts:return first
+    require(starts[0]==first and starts[-1]<MAX_RECORDS and
+            len(set(starts))==len(starts),'invalid GNU hash bucket starts')
+    # GNU hash groups consecutive symbols by bucket. Each nonempty
+    # bucket ends exactly before the next group, with the low bit set.
+    limit=min(MAX_RECORDS-first,(end-chain_addr)//4)
+    require(starts[-1]-first<limit,'GNU hash bucket outside chains')
+    chains=im.read(chain_addr,4*limit)
+    group=0
+    for index in range(limit):
+        word,=unpack('<I',chains,4*index)
+        terminal=bool(word&1)
+        if group+1<len(starts):
+            boundary=first+index+1==starts[group+1]
+            require(terminal==boundary,'inconsistent GNU hash chain boundary')
+            if boundary:group+=1
+        elif terminal:return first+index+1
+    raise ImageError('unterminated GNU hash chain')
+
 def sectionless_dynamic(im, tags):
-    """Read dynamic symbols via the bounded SysV DT_HASH table (no sections)."""
+    """Read dynamic symbols from bounded SysV or GNU hash metadata."""
     require(tags.get(11,24)==24,'invalid DT_SYMENT')
     has_symbols=any(t in tags for t in (4,5,6,10,11,0x6ffffef5))
     if has_symbols:
-        require(all(t in tags for t in (4,5,6,10,11)),
-                'sectionless dynamic symbols require DT_HASH and complete metadata')
-        addr=tags[4]
-        nbucket,nchain=unpack('<II',im.read(addr,8))
-        require(0<nbucket<=MAX_RECORDS and 0<nchain<=MAX_RECORDS,
-                'invalid DT_HASH counts')
-        table=im.read(addr+8,4*(nbucket+nchain))
-        require(all(i<nchain for (i,) in struct.iter_unpack('<I',table)),
-                'DT_HASH index outside symbol table')
+        require(all(t in tags for t in (5,6,10,11)) and
+                any(t in tags for t in (4,0x6ffffef5)),
+                'sectionless dynamic symbols require hash and complete metadata')
+        counts=[]
+        if 4 in tags:counts.append(sysv_symbol_count(im,tags[4]))
+        if 0x6ffffef5 in tags:counts.append(gnu_symbol_count(im,tags))
+        require(len(set(counts))==1,'dynamic hash symbol counts disagree')
         require(0<tags[10]<=LIMIT,'invalid DT_STRSZ')
         strings=im.read(tags[5],tags[10])
         require(strings[0]==0 and strings[-1]==0,'invalid dynamic string table')
-        im.symbols=im.symbol_table(im.read(tags[6],24*nchain),strings)
+        im.symbols=im.symbol_table(im.read(tags[6],24*counts[0]),strings)
     im.dynamic_relocations(tags,im.symbols)
 
 def parse_elf(buf):
