@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import hashlib
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+from build_bundle import build
+from run_bundle import Bundle,compile_runner
+from relocate import prepare
+from inspect_image import parse,ImageError
+from test_inspect_image import nso
+
+def fixture(words,undefined=False):
+    raw=bytearray(nso())
+    assert len(words)==4
+    struct.pack_into('<4I',raw,256,*words)
+    raw[0xa0:0xc0]=hashlib.sha256(raw[256:272]).digest()
+    if undefined:
+        # rodata's second ELF64 symbol is foo: mark it undefined.
+        struct.pack_into('<HQQ',raw,272+0x38+6,0,0,0)
+        raw[0xc0:0xe0]=hashlib.sha256(raw[272:528]).digest()
+    return bytes(raw)
+
+class RunnerTests(unittest.TestCase):
+    def test_native_cross_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
+            # rtld: branch past MOD0, load relocated foo pointer, BR X1.
+            (exefs/'rtld').write_bytes(fixture((0x14000002,0x1000,0xf9400041,0xd61f0020),True))
+            (exefs/'main').write_bytes(nso())
+            build(exefs,root/'bundle')
+            compile_runner(root/'runner.so')
+            b=Bundle(exefs,root/'bundle',root/'runner.so')
+            rtld,main=b.maps
+            self.assertEqual(b.relocations,2)
+            self.assertEqual(struct.unpack_from('<Q',b.memory,0x20c0)[0],main.bias+8)
+            c=b.context(budget=10);c.x[2]=rtld.bias+0x20c0
+            self.assertEqual(b.run(c),1)
+            self.assertEqual((c.x[0],c.pc,c.chain_budget),(42,0x7ffffffffc,5))
+            self.assertFalse(c.host_mem)
+            c=b.context(entry=rtld.bias+4,budget=10)
+            self.assertEqual(b.run(c),4) # no native block for metadata
+            c=b.context(budget=1);c.x[2]=rtld.bias+0x20c0
+            self.assertEqual(b.run(c),0)
+            self.assertEqual((c.pc,c.chain_budget),(rtld.bias+8,0))
+            c.chain_budget=4;self.assertEqual(b.run(c),1)
+            c=b.context(budget=5);c.x[2]=rtld.bias+0x1800
+            self.assertEqual(b.run(c),3) # unmapped gap must fault
+            self.assertEqual(c.pc,rtld.bias+8)
+    def test_unresolved_import(self):
+        with self.assertRaises(ImageError):
+            prepare([('main',parse(fixture((0x14000002,0x1000,0xd2800540,0xd65f03c0),True)))])
+    def test_code_relocation_rejected(self):
+        im=parse(nso());im.relocations[0]['target']=8
+        with self.assertRaises(ImageError):prepare([('main',im)])
+
+if __name__=='__main__':unittest.main()

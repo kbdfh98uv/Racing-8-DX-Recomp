@@ -41,3 +41,13 @@ python3 recompiler/build_bundle.py --exefs /private/exefs --out /tmp/native-bund
 ```
 
 The builder compiles rtld, main, subsdk0..9 and sdk in canonical order, one module at a time to bound compiler concurrency. Each module has its generated C, context header, native shared library, metadata and unresolved-edge report. The experimental manifest records source/input/native hashes. Failed builds remove only the newly created output. It does not emit the production module.json or claim full ABI6 compatibility. On Linux and MinGW-targeted GCC/Clang it uses the x86-64 baseline; Windows runtime testing remains deferred. It does not apply module relocations itself.
+
+## Independent native runtime bridge
+
+Linux x86-64, from repository root:
+```sh
+c++ -std=c++20 -O2 -shared -fPIC runtime/kart_runtime/experimental_runner.cpp -o /tmp/kart-runner.so
+python3 recompiler/run_bundle.py --exefs /private/exefs --bundle /tmp/native-bundle --runner /tmp/kart-runner.so
+```
+
+The setup layer maps original NSO segments into a bounded flat address space, resolves ordinary ABS64/GLOB_DAT/JUMP_SLOT/RELATIVE relocations, rejects unsupported/strong unresolved imports and nonwritable targets, validates hashes and loads native libraries. The C++ runner uses the existing lock-free AotDispatch and ABI6 host-memory callbacks. It rejects unmapped and nonwritable accesses, missing native entry points and nonprogressing slices; all runtime dispatch stays native. SVC returns to the caller; no services, renderer, guest scheduler, TLS relocations or complete game support are claimed. Only load your own trusted locally compiled bundles. There is no runtime opcode decoding or JIT.

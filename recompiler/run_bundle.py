@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Load a locally built experimental bundle, relocate it, run native slices.
+Only load trusted local native libraries; hashes are identity, not authentication.
+Python handles setup only. All dispatch and memory accesses execute in C/C++.
+"""
+import argparse
+import ctypes as C
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from build_bundle import NAMES, digest
+from inspect_image import parse, require, LIMIT, ImageError, U64
+from relocate import prepare
+
+U64T=C.c_uint64
+P=C.c_void_p
+
+class Context(C.Structure):
+    _fields_=[('x',U64T*32),('pc',U64T),('n',C.c_uint8),('z',C.c_uint8),('c',C.c_uint8),('v',C.c_uint8),
+              ('mem',P),('mem_size',U64T),('mem_base_vaddr',U64T),('halted',C.c_int),
+              ('pending_svc',U64T),('vreg',(U64T*2)*32),('tpidr_el0',U64T),('host_mem',P),
+              ('tpidrro_el0',U64T),('fpcr',U64T),('fpsr',U64T),('chain_budget',C.c_int),
+              ('fm_reserved',C.c_uint32),('fm_table',P),('fm_limit',U64T)]
+
+class Module(C.Structure):
+    _fields_=[('slot',C.c_uint),('begin',U64T),('size',U64T),('lookup',P),('slice',P)]
+
+class Region(C.Structure):
+    _fields_=[('begin',U64T),('size',U64T),('permissions',C.c_uint)]
+
+assert C.sizeof(Context)==888 and Context.host_mem.offset==832
+
+def compile_runner(path,cxx='c++'):
+    source=Path(__file__).resolve().parents[1]/'runtime/kart_runtime/experimental_runner.cpp'
+    path=Path(path)
+    subprocess.run([cxx,'-std=c++20','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',
+                    str(source),'-o',str(path)],check=True,timeout=120)
+
+def bind(lib,name,restype,args):
+    f=getattr(lib,name);f.restype=restype;f.argtypes=args;return f
+
+class Bundle:
+    def __init__(self,exefs,bundle,runner,base=0x10000):
+        exefs=Path(exefs).resolve(strict=True);bundle=Path(bundle).resolve(strict=True)
+        manifest=json.loads((bundle/'bundle.experimental.json').read_text())
+        require(manifest['format']=='kart-experimental-aot-1' and manifest['guest_context_abi']==6
+                and manifest['engine_compatible'] is False,'wrong experimental manifest')
+        records=manifest['modules']; names=[m['name'] for m in records]
+        require(names==[n for n in NAMES if (exefs/n).is_file()] and 'main' in names,'module set/order mismatch')
+        images=[];paths=[]
+        for record in records:
+            name=record['name'];src=exefs/name
+            require(src.stat().st_size<=LIMIT and not src.is_symlink(),'invalid input')
+            raw=src.read_bytes();require(hashlib.sha256(raw).hexdigest()==record['input_sha256'],f'input changed: {name}')
+            im=parse(raw);require(record['entry']==im.entry,'entry mismatch')
+            filename='recompiled_'+('image' if name=='main' else name)+'.so'
+            require(record['filename']==filename,'unexpected library filename')
+            path=bundle/filename
+            require(path.is_file() and not path.is_symlink() and digest(path)==record['native_sha256'],f'library mismatch: {name}')
+            images.append((name,im));paths.append(path)
+        self.maps,self.memory,regions,self.relocations=prepare(images,base)
+        self.base=base
+        self.mem=(C.c_uint8*len(self.memory)).from_buffer(self.memory)
+        self.regions=(Region*len(regions))(*(Region(*row) for row in regions))
+        self.libs=[];modules=[];self.expected=0
+        for m,path in zip(self.maps,paths):
+            lib=C.CDLL(str(path));self.libs.append(lib)
+            require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
+            bind(lib,'recomp_image_set_base',None,[U64T])(m.bias)
+            require(bind(lib,'recomp_image_entry',U64T,[])()==m.image.entry,'native entry mismatch')
+            code=[s for s in m.image.segments if 'x' in s.flags]
+            require(len(code)==1,'expected one executable segment')
+            seg=code[0];slot=NAMES.index(m.name);self.expected|=1<<slot
+            modules.append(Module(slot,m.bias+seg.va,len(seg.data),
+                                  C.cast(lib.recomp_image_lookup,P),C.cast(lib.recomp_image_run_slice,P)))
+        self.modules=(Module*len(modules))(*modules)
+        self.runner=C.CDLL(str(Path(runner).resolve(strict=True)))
+        self.run_native=bind(self.runner,'kart_experimental_run',C.c_int,
+            [C.POINTER(Module),C.c_size_t,C.c_uint,C.POINTER(Region),C.c_size_t,
+             C.POINTER(Context),P,U64T,U64T,U64T])
+    def context(self,entry=None,budget=100000,return_pc=0x7ffffffffc):
+        require(0<=budget<=0x7fffffff,'invalid budget')
+        c=Context();m=self.maps[0]
+        c.pc=m.bias+m.image.entry if entry is None else entry
+        c.pending_svc=U64;c.chain_budget=budget;c.x[30]=return_pc
+        return c
+    def run(self,c,return_pc=0x7ffffffffc):
+        return self.run_native(self.modules,len(self.modules),self.expected,self.regions,len(self.regions),
+                               C.byref(c),C.addressof(self.mem),self.base,len(self.memory),return_pc)
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--exefs',type=Path,required=True);p.add_argument('--bundle',type=Path,required=True)
+    p.add_argument('--runner',type=Path,required=True);p.add_argument('--budget',type=int,default=100000)
+    a=p.parse_args()
+    try:
+        b=Bundle(a.exefs,a.bundle,a.runner);c=b.context(budget=a.budget);status=b.run(c)
+        print(json.dumps(dict(status=status,pc=c.pc,x0=c.x[0],remaining_budget=c.chain_budget,
+                              relocations=b.relocations,halted=c.halted,pending_svc=c.pending_svc),sort_keys=True))
+        return 0 if status in (0,1,2) else 1
+    except (OSError,ValueError,KeyError,AttributeError,TypeError) as exc:p.exit(2,f'run: {exc}\n')
+
+if __name__=='__main__':raise SystemExit(main())
