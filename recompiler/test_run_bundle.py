@@ -54,4 +54,25 @@ class RunnerTests(unittest.TestCase):
         im=parse(nso());im.relocations[0]['target']=8
         with self.assertRaises(ImageError):prepare([('main',im)])
 
+    def test_bundle_integrity_checked_before_loading_native_code(self):
+        import json
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
+            (exefs/'main').write_bytes(nso())
+            dest=root/'bundle';build(exefs,dest)
+            for name in ('image.c','aot_context.h','image.json'):
+                artifact=dest/'main'/name
+                original=artifact.read_bytes()
+                artifact.write_bytes(original+b' ')
+                with patch('run_bundle.C.CDLL',side_effect=AssertionError('loaded too early')):
+                    with self.assertRaisesRegex(ImageError,'artifact mismatch'):
+                        Bundle(exefs,dest,root/'runner.so')
+                artifact.write_bytes(original)
+            manifest=dest/'bundle.experimental.json'
+            data=json.loads(manifest.read_text());data['coverage_complete']=True
+            manifest.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ImageError,'wrong experimental manifest'):
+                Bundle(exefs,dest,root/'runner.so')
+
 if __name__=='__main__':unittest.main()

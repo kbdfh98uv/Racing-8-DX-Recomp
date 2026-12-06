@@ -126,3 +126,7 @@ Added SCVTF/UCVTF for W/X to S/D, exact nearest-even bit conversion and FPSR.IXC
 ### Phases 10–11: reverse scalar conversions
 
 Baseline [90/90 tests](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47714974685) certified compact switch recovery, build relocation gate and SCVTF/UCVTF. Implemented FCVTZS/FCVTZU with exact bit decomposition, saturating conversion and exception flags, plus differential tests. CI pending. No claim of full FP coverage.
+
+### Phase 12: preflight and bundle artifact integrity
+
+Bound validated relocation input hashes to subsequent translation, reject output aliases into source directories, and verify generated source/header/metadata hashes before native loading. Added negative tests for changed preflight input, output symlinks and altered artifacts. CI pending; experimental manifest remains explicitly incompatible with the production engine.

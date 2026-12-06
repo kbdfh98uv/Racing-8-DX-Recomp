@@ -10,7 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
-from build_bundle import NAMES, digest
+from build_bundle import NAMES, digest, read_module
 from inspect_image import parse, require, LIMIT, ImageError, U64
 from relocate import prepare
 
@@ -44,22 +44,35 @@ def bind(lib,name,restype,args):
 class Bundle:
     def __init__(self,exefs,bundle,runner,base=0x10000,heap_capacity=0,stack_size=0x10000,romfs=None):
         exefs=Path(exefs).resolve(strict=True);bundle=Path(bundle).resolve(strict=True)
-        manifest=json.loads((bundle/'bundle.experimental.json').read_text())
+        manifest_path=bundle/'bundle.experimental.json'
+        require(manifest_path.is_file() and not manifest_path.is_symlink() and
+                manifest_path.stat().st_size<=1024*1024,'invalid experimental manifest file')
+        manifest=json.loads(manifest_path.read_text())
         require(manifest['format']=='kart-experimental-aot-1' and manifest['guest_context_abi']==6
-                and manifest['engine_compatible'] is False,'wrong experimental manifest')
+                and manifest['engine_compatible'] is False and manifest['coverage_complete'] is False,
+                'wrong experimental manifest')
         records=manifest['modules']; names=[m['name'] for m in records]
-        require(names==[n for n in NAMES if (exefs/n).is_file()] and 'main' in names,'module set/order mismatch')
-        images=[];paths=[]
+        require(names==[n for n in NAMES if (exefs/n).exists() or (exefs/n).is_symlink()] and 'main' in names,'module set/order mismatch')
+        images=[];paths=[];mapped=0
         for record in records:
             name=record['name'];src=exefs/name
-            require(src.stat().st_size<=LIMIT and not src.is_symlink(),'invalid input')
-            raw=src.read_bytes();require(hashlib.sha256(raw).hexdigest()==record['input_sha256'],f'input changed: {name}')
-            im=parse(raw);require(record['entry']==im.entry,'entry mismatch')
+            raw=read_module(src)
+            require(hashlib.sha256(raw).hexdigest()==record['input_sha256'],f'input changed: {name}')
+            im=parse(raw);require(im.kind=='NSO0' and record['entry']==im.entry,'entry/format mismatch')
+            mapped+=sum(s.memsz for s in im.segments)
+            require(mapped<=LIMIT,'combined mapped images exceed limit')
             filename='recompiled_'+('image' if name=='main' else name)+'.so'
             require(record['filename']==filename,'unexpected library filename')
             path=bundle/filename
             require(path.is_file() and not path.is_symlink() and digest(path)==record['native_sha256'],f'library mismatch: {name}')
+            folder=bundle/name
+            require(folder.is_dir() and not folder.is_symlink(),f'invalid module metadata directory: {name}')
+            for filename,key in (('image.c','source_sha256'),('aot_context.h','context_sha256'),('image.json','metadata_sha256')):
+                artifact=folder/filename
+                require(artifact.is_file() and not artifact.is_symlink() and
+                        digest(artifact)==record[key],f'artifact mismatch: {name}/{filename}')
             images.append((name,im));paths.append(path)
+            del raw
         self.maps,self.memory,regions,self.relocations=prepare(images,base)
         self.base=base
         self.romfs=None if romfs is None else str(Path(romfs).resolve(strict=True)).encode()

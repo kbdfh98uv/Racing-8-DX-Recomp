@@ -21,8 +21,17 @@ def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
 
+def read_module(path):
+    require(path.is_file() and not path.is_symlink(),'invalid module file')
+    with path.open('rb') as stream:
+        raw=stream.read(LIMIT+1)
+    require(len(raw)<=LIMIT,'module too large')
+    return raw
+
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
-    exefs=Path(exefs).resolve(strict=True); output=Path(output).absolute()
+    exefs=Path(exefs).resolve(strict=True); output=Path(output)
+    require(not output.is_symlink(),'output is a symlink')
+    output=output.resolve()
     require(exefs.is_dir(),'expected ExeFS directory')
     require(not output.exists() and not output.is_symlink(),'output already exists')
     require(not output.is_relative_to(exefs),'output must be outside input directory')
@@ -39,11 +48,14 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
     require(set(roots).issubset({n for n,_ in sources}),'root supplied for absent module')
     # Optional phase-12 preflight: fail before invoking a compiler or publishing output.
     # Preserve the default experimental workflow for fixtures with unresolved imports.
-    relocation_report=None
+    relocation_report=None; validated_hashes={}
     if validate_relocations:
         images=[];mapped=0
         for name,src in sources:
-            im=parse(src.read_bytes())
+            raw=read_module(src)
+            validated_hashes[name]=hashlib.sha256(raw).hexdigest()
+            im=parse(raw)
+            del raw
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
             mapped+=sum(s.memsz for s in im.segments)
             require(mapped<=LIMIT,'combined mapped images exceed limit')
@@ -64,7 +76,10 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
     try:
         entries=[]
         for name,src in sources:
-            raw=src.read_bytes()
+            raw=read_module(src)
+            input_hash=hashlib.sha256(raw).hexdigest()
+            if validate_relocations:
+                require(input_hash==validated_hashes[name],f'input changed after relocation preflight: {name}')
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
             code,graph=generate(im,roots.get(name,()))
@@ -81,7 +96,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
             entries.append(dict(name=name,filename=native.name,entry=im.entry,
-                input_sha256=hashlib.sha256(raw).hexdigest(),source_sha256=digest(c),
+                input_sha256=input_hash,source_sha256=digest(c),
                 context_sha256=digest(header),native_sha256=digest(native),metadata_sha256=digest(report),
                 translated=len(graph['instructions']),blocks=len(graph['blocks'])))
             del raw,im,code,graph,metadata
