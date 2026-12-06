@@ -171,7 +171,12 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             memory.heap_size=requested;state.x[0]=0;state.x[1]=heap_base;
             state.pending_svc=UINT64_MAX;return S::Service::Resume;
         }
-        return scheduler.Dispatch(i,now(),valid_entry,valid_stack,init_tls);
+        const auto read_handles=[&](uint64_t address,uint32_t* out,unsigned n){
+            const uint64_t length=uint64_t(n)*sizeof(uint32_t);
+            if(!memory.contains(address,length,1))return false;
+            std::memcpy(out,bytes+(address-base),length);return true;
+        };
+        return scheduler.Dispatch(i,now(),valid_entry,valid_stack,init_tls,read_handles);
     };
     unsigned cursor=0,last=0;
     auto finish=[&](int code){
@@ -188,7 +193,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
         }
         if(!found){
             uint64_t wake=UINT64_MAX;bool sleeping=false;
-            for(const auto& t:scheduler.threads)if(t.state==S::State::Sleeping){sleeping=true;wake=std::min(wake,t.wake);}
+            for(const auto& t:scheduler.threads)if(t.state==S::State::Sleeping||t.state==S::State::Waiting){sleeping=true;wake=std::min(wake,t.wake);}
             if(!sleeping)return finish(8);
             // Cap idle wait by the real wall deadline. No busy spinning.
             const uint64_t deadline=timeout_ms*1000000;
@@ -210,7 +215,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
                 if(service==S::Service::Rejected)return finish(7);
                 if(service==S::Service::Reschedule)break;
             }
-            if(c.pc==return_pc&&i==0){t.state=S::State::Exited;break;}
+            if(c.pc==return_pc&&i==0){t.state=S::State::Exited;scheduler.Wake(now());break;}
             const auto target=dispatch.Resolve(c.pc);
             if(target.status!=AotDispatch::Status::Found)return finish(4);
             memory.ctx=&c;c.host_mem=&host;
