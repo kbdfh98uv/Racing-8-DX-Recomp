@@ -55,4 +55,24 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(result['modules_analyzed'],0)
             self.assertTrue(all(m['status']=='error' for m in result['modules']))
 
+    def test_relocation_preflight_across_modules(self):
+        from test_run_bundle import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'rtld').write_bytes(fixture((0x14000002,0x1000,0xf9400041,0xd61f0020),True))
+            (root/'main').write_bytes(nso())
+            report=audit(root,check_relocations=True)
+            self.assertEqual(report['relocation_preflight'],
+                             dict(status='validated',mapped_bytes=0x6000,writes=2))
+            self.assertFalse(report['production_ready'])
+            (root/'main').unlink()
+            (root/'main').write_bytes(fixture((0x14000002,0x1000,0xd2800540,0xd65f03c0),True))
+            report=audit(root,check_relocations=True)
+            self.assertEqual(report['relocation_preflight']['status'],'blocked')
+            self.assertIn('unresolved strong',report['relocation_preflight']['error'])
+            cmd=[sys.executable,str(Path(__file__).with_name('audit_exefs.py')),'--exefs',tmp,'--relocations']
+            run=subprocess.run(cmd,capture_output=True,text=True,check=False)
+            self.assertEqual(run.returncode,1)
+            self.assertEqual(json.loads(run.stdout),report)
+
 if __name__=='__main__':unittest.main()

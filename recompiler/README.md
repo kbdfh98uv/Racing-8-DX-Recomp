@@ -112,3 +112,7 @@ The CFG recognizes the bounded `CMP Windex,#last; B.HI default; ADR table; LDRSW
 ### Whole-ExeFS audit (phases 08–12)
 
 Run locally with your own decrypted modules: `python3 recompiler/audit_exefs.py --exefs /private/exefs > audit.json`. It scans rtld/main/subsdk0..9/sdk sequentially without compiling, reports aggregate coverage and unsupported raw instruction frequencies, and continues past malformed modules. Exit 0 means analyzed without the current explicit emitter blockers (not production-ready); 1 means unsupported reachable instructions or invalid fallthrough; 2 means analysis errors. Keep the report private unless you intentionally share redacted aggregate counts. Unclassified slots are not assumed to be code, and unknown indirect branches remain open. No commercial input is bundled.
+
+### Cross-module relocation preflight
+
+Use `python3 recompiler/audit_exefs.py --exefs /private/exefs --relocations` to additionally validate the experimental module layout, symbol resolution and relocation destinations before any guest memory allocation or native compilation. It retains parsed images for this optional check (bounded mapped-byte budget, not a bound on total Python RSS). Symbol resolution indexes eligible definitions once in the existing experimental lookup order; it does not claim exact title dynamic-linker semantics. A blocked relocation plan produces a nonzero exit. Neither a validated plan nor a successful audit certifies production compatibility.

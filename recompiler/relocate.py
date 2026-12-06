@@ -33,7 +33,16 @@ def symbol_address(m,s):
                 for seg in m.image.segments),'symbol outside module')
     return m.bias+s['value']
 
-def resolve(m,idx,mappings):
+def export_index(mappings):
+    """First eligible definition in the existing experimental lookup order."""
+    result={}
+    for candidate in mappings:
+        for s in candidate.image.symbols:
+            if s['name'] and s['defined'] and s['binding'] in (1,2) and s['visibility'] in (0,3):
+                result.setdefault(s['name'],(candidate,s))
+    return result
+
+def resolve(m,idx,mappings,exports=None):
     require(0<idx<len(m.image.symbols),'missing relocation symbol')
     s=m.image.symbols[idx]
     require(s['type'] in (0,1,2),'unsupported symbol type (TLS/IFUNC etc.)')
@@ -41,22 +50,23 @@ def resolve(m,idx,mappings):
     if s['defined'] and (s['binding']==0 or s['visibility']!=0):
         return symbol_address(m,s)
     if s['name']:
-        for candidate in mappings:
-            for other in candidate.image.symbols:
-                if other['name']==s['name'] and other['defined'] and other['binding'] in (1,2) and other['visibility'] in (0,3):
-                    require(other['type'] in (0,1,2),'unsupported exported symbol type')
-                    return symbol_address(candidate,other)
+        if exports is None:exports=export_index(mappings)
+        match=exports.get(s['name'])
+        if match is not None:
+            candidate,other=match
+            require(other['type'] in (0,1,2),'unsupported exported symbol type')
+            return symbol_address(candidate,other)
     if s['defined']:return symbol_address(m,s)
     require(s['binding']==2 and s['visibility']==0,f'unresolved strong/nondefault import {m.name}:{s["name"]}')
     return 0
 
-def prepare(images,start=0x10000):
+def plan(images,start=0x10000):
+    """Validate every relocation before allocating or writing guest memory."""
     mappings,size=layout(images,start)
-    memory=bytearray(size); regions=[]; writes={}
+    exports=export_index(mappings)
+    regions=[]; writes={}
     for m in mappings:
         for s in m.image.segments:
-            pos=m.bias+s.va-start
-            memory[pos:pos+len(s.data)]=s.data
             if s.memsz:regions.append((m.bias+s.va,s.memsz,('r' in s.flags)|(('w' in s.flags)<<1)))
         for rel in m.image.relocations:
             t,idx,addr,add=rel['type'],rel['symbol_index'],rel['target'],rel['addend']
@@ -65,11 +75,19 @@ def prepare(images,start=0x10000):
             if t==1027:
                 require(idx==0,'RELATIVE relocation with symbol');value=m.bias+add
             elif t in (257,1025,1026):
-                value=resolve(m,idx,mappings)+add
-            else:raise ValueError(f'unsupported relocation {t} in {m.name}')
+                value=resolve(m,idx,mappings,exports)+add
+            else:require(False,f'unsupported relocation {t} in {m.name}')
             pos=m.bias+addr-start
             require(pos not in writes,'duplicate relocation destination')
             writes[pos]=value&U64
-    # Commit only after every import and destination was validated.
+    return mappings,size,sorted(regions),writes
+
+def prepare(images,start=0x10000):
+    mappings,size,regions,writes=plan(images,start)
+    memory=bytearray(size)
+    for m in mappings:
+        for s in m.image.segments:
+            pos=m.bias+s.va-start
+            memory[pos:pos+len(s.data)]=s.data
     for pos,value in sorted(writes.items()):struct.pack_into('<Q',memory,pos,value)
-    return mappings,memory,sorted(regions),len(writes)
+    return mappings,memory,regions,len(writes)

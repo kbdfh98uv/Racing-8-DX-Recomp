@@ -84,3 +84,7 @@ A single offline command now analyzes every available module, reports per-module
 ### Block 3 / phase 13: bounded handle table contribution
 
 Imported the user-supplied standalone `runtime/kart_runtime/handle_table.h` and `tests/test_handle_table.cpp`. Fixed reserved-bit-29 validation and documented/tested finite generation wrap. Local standalone tests passed GCC, Clang ASan/UBSan and GCC TSan. NativeKernel still uses its original table; plain-handle compatibility, explicit exhaustion propagation, service rollback and kernel/FS integration tests remain prerequisites. Phase 13 remains partial; phase 14 unchanged. Block 2 baseline: 65/65 tests passed (CI [47708920685](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47708920685)).
+
+### Block 2 priority: relocation preflight (phases 08/12)
+
+Split relocation planning from guest-memory allocation; index exports once, preserve existing experimental scope ordering, and expose optional whole-ExeFS cross-module preflight with actionable failures. Invalid imports/destinations fail before guest memory allocation. Added regression tests for native memory equivalence, duplicate/unsupported relocations, scope ordering and full audit. CI pending; private real-title audit and exact dynamic-linker parity remain open. Block 2 is the primary development focus; block 3 contributions are reviewed separately.
