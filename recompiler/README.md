@@ -98,3 +98,5 @@ Conditional compare CCMP/CCMN (32/64-bit, register and immediate) now lowers dir
 Widening integer multiply-add/subtract (SMADDL/SMSUBL/UMADDL/UMSUBL) and high-half multiply (SMULH/UMULH) now emit native unsigned arithmetic with signed correction. The high-half helper uses compiler wide multiply where available and a portable 32-bit limb fallback otherwise. Tests cover both paths, register aliases, ZR and unchanged NZCV against Python big integers.
 
 Integer NEON register comparisons CMEQ/CMGT/CMGE/CMHI/CMHS/CMTST now lower to native lane masks, with signed comparisons using unsigned sign-bit bias. Valid 64/128-bit arrangements, alias-safe writes, upper-half clearing and unchanged NZCV/FPSR are tested against independent Python results. Reserved 1D encodings remain rejected.
+
+NEON EXT, ZIP1/2, UZP1/2 and TRN1/2 now lower to native byte/lane permutation helpers. All valid 64/128-bit vector arrangements and EXT offsets are covered by independent Python reference tests, including destination aliases, upper-half clearing and unchanged NZCV/FPSR. Reserved arrangements and offsets are rejected offline.

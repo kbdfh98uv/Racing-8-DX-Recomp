@@ -208,6 +208,20 @@ def decode(w, pc):
         if size!=8 or total==16:
             return Instruction('VCMP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                 'bytes':total,'lane':size,'kind':compare[key]})
+    # Vector byte extraction and interleaving/deinterleaving permutations.
+    if w&0xbfe08400==0x2e000000:
+        total=16 if w&(1<<30) else 8; offset=(w>>11)&15
+        if offset<total:
+            return Instruction('VEXT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'bytes':total,'offset':offset})
+    key=w&0xbf20fc00
+    permute={0x0e003800:'ZIP1',0x0e007800:'ZIP2',0x0e001800:'UZP1',
+             0x0e005800:'UZP2',0x0e002800:'TRN1',0x0e006800:'TRN2'}
+    if key in permute:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if size!=8 or total==16:
+            return Instruction('VPERM',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'bytes':total,'lane':size,'kind':permute[key]})
     # DUP from general register, UMOV and INS general register forms.
     key=w&0xbfe0fc00
     if key in (0x0e000c00,0x0e003c00,0x0e001c00):

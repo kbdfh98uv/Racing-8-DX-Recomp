@@ -78,6 +78,22 @@ class DecoderTests(unittest.TestCase):
         for key in (0x2e208c00,0x0e203400,0x0e203c00,0x2e203400,0x2e203c00,0x0e208c00):
             self.assertEqual(decode(key|0x00c20020,0).op,'UNSUPPORTED') # reserved 1D
 
+    def test_vector_permute_encodings(self):
+        for word,kind,total,lane in ((0x4e023820,'ZIP1',16,1),
+            (0x4e427820,'ZIP2',16,2),(0x4e821820,'UZP1',16,4),
+            (0x4ec25820,'UZP2',16,8),(0x0e022820,'TRN1',8,1),
+            (0x0e426820,'TRN2',8,2)):
+            d=decode(word,0)
+            self.assertEqual(d.op,'VPERM')
+            self.assertEqual(d.operands,dict(rd=0,rn=1,rm=2,bytes=total,lane=lane,kind=kind))
+        for key in (0x0e003800,0x0e007800,0x0e001800,0x0e005800,0x0e002800,0x0e006800):
+            self.assertEqual(decode(key|0x00c20020,0).op,'UNSUPPORTED')
+        self.assertEqual(decode(0x6e027820,0).operands,
+                         dict(rd=0,rn=1,rm=2,bytes=16,offset=15))
+        self.assertEqual(decode(0x2e023820,0).operands,
+                         dict(rd=0,rn=1,rm=2,bytes=8,offset=7))
+        self.assertEqual(decode(0x2e024020,0).op,'UNSUPPORTED')
+
     def test_cfg_skips_metadata(self):
         image=parse(nso())
         graph=discover(image)

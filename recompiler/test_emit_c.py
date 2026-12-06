@@ -226,4 +226,56 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_vector_permute_native(self):
+        import random
+        forms=[];words=[]
+        for kind,key in (('ZIP1',0x0e003800),('ZIP2',0x0e007800),
+                         ('UZP1',0x0e001800),('UZP2',0x0e005800),
+                         ('TRN1',0x0e002800),('TRN2',0x0e006800)):
+            for q in (0,1):
+                for s in range(4):
+                    if not q and s==3:continue
+                    for rd in (0,1,2):
+                        forms.append((len(words)*4,kind,8<<q,1<<s,0,rd))
+                        words.extend((key|(q<<30)|(s<<22)|0x20020|rd,0xd65f03c0))
+        for q in (0,1):
+            for offset in range(8<<q):
+                for rd in (0,1,2):
+                    forms.append((len(words)*4,'EXT',8<<q,1,offset,rd))
+                    words.extend((0x2e020020|(q<<30)|(offset<<11)|rd,0xd65f03c0))
+        code,_=generate(image(words),roots=[f[0] for f in forms])
+        rng=random.Random(0x5045524d)
+        cases=[(bytes(range(16)),bytes(range(16,32)))]
+        cases.extend((rng.randbytes(16),rng.randbytes(16)) for _ in range(24))
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,kind,total,lane,offset,rd in forms:
+                    for a,b in cases:
+                        c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=(1<<64)-1
+                        c.n=1;c.z=0;c.c=1;c.v=1;c.fpsr=0x08000010
+                        for r,data in ((0,bytes([255])*16),(1,a),(2,b)):
+                            c.vreg[r][0]=int.from_bytes(data[:8],'little');c.vreg[r][1]=int.from_bytes(data[8:],'little')
+                        if kind=='EXT':expected=(a[:total]+b[:total])[offset:offset+total]
+                        else:
+                            aa=[a[i:i+lane] for i in range(0,total,lane)]
+                            bb=[b[i:i+lane] for i in range(0,total,lane)]
+                            part=int(kind[-1])-1
+                            half=len(aa)//2
+                            if kind.startswith('ZIP'):
+                                out=[x for pair in zip(aa[part*half:(part+1)*half],bb[part*half:(part+1)*half]) for x in pair]
+                            elif kind.startswith('UZP'):out=aa[part::2]+bb[part::2]
+                            else:out=[x for pair in zip(aa[part::2],bb[part::2]) for x in pair]
+                            expected=b''.join(out)
+                        expected=expected.ljust(16,b'\0')
+                        before=[tuple(v) for v in c.vreg]
+                        before[rd]=(int.from_bytes(expected[:8],'little'),int.from_bytes(expected[8:],'little'))
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual([tuple(v) for v in c.vreg],before,(kind,total,lane,offset,rd,a,b))
+                        self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                         (0x30000,0,0,1,0,1,1,0x08000010))
+
 if __name__=='__main__':unittest.main()

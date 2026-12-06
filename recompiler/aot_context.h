@@ -151,6 +151,26 @@ static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsign
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+static inline void aot_vec_extract(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned offset) {
+    uint64_t result[2]={0,0};
+    for(unsigned i=0;i<total;++i){
+        unsigned j=i+offset;
+        aot_set_lane(result,1,i,aot_lane(c->vreg[j<total?rn:rm],1,j%total));
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline void aot_vec_permute(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    const unsigned count=total/bytes,half=count/2,part=op&1;
+    for(unsigned i=0;i<count;++i){
+        unsigned reg,index;
+        if(op<2){reg=(i&1)?rm:rn;index=i/2+part*half;}
+        else if(op<4){reg=i<half?rn:rm;index=2*(i%half)+part;}
+        else{reg=(i&1)?rm:rn;index=(i&~1u)+part;}
+        aot_set_lane(result,bytes,i,aot_lane(c->vreg[reg],bytes,index));
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned op) {
     uint64_t result[2]={0,0};
     for(unsigned i=0;i<total/8;++i){

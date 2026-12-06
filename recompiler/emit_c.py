@@ -110,6 +110,11 @@ def lower(ins):
     elif op=='VCMP':
         kind=('CMEQ','CMGT','CMGE','CMHI','CMHS','CMTST').index(o['kind'])
         out.append(f'aot_vec_compare(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VEXT':
+        out.append(f'aot_vec_extract(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["offset"]});')
+    elif op=='VPERM':
+        kind=('ZIP1','ZIP2','UZP1','UZP2','TRN1','TRN2').index(o['kind'])
+        out.append(f'aot_vec_permute(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
     elif op=='VDUP':
         rd=o['rd'];size=o['lane']
         out.append(f'uint64_t lane={reg(o["rn"],64 if size==8 else 32)}; c->vreg[{rd}][0]=0;c->vreg[{rd}][1]=0;')
