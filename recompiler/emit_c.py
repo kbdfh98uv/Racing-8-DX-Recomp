@@ -94,6 +94,8 @@ def lower(ins):
         out.append(f'if(!aot_fp_compare(c,{o["rn"]},{o["rm"]},{o["width"]},{int(o["zero"])},{int(o["signal"])})){{return;}}')
     elif op=='FP_SELECT':
         out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},aot_cond(c,{o["cond"]})?c->vreg[{o["rn"]}][0]:c->vreg[{o["rm"]}][0]);')
+    elif op=='INT_TO_FP':
+        out.append(f'if(!aot_int_to_fp(c,{o["rd"]},{reg(o["rn"],o["width"])},{o["width"]},{o["fp_width"]},{int(o["signed"])})){{return;}}')
     elif op=='FMOV_BITS':
         w=o['width'];rd=o['rd'];rn=o['rn']
         if o['direction']=='to_gpr':out.append(wr(rd,f'c->vreg[{rn}][0]',w))

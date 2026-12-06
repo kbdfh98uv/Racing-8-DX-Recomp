@@ -192,6 +192,34 @@ static inline int aot_fp_denormal(uint64_t x,uint64_t exp,uint64_t frac) {
 static inline void aot_fp_write(GuestContext*c,unsigned rd,unsigned width,uint64_t x) {
     c->vreg[rd][0]=width==32?(uint32_t)x:x;c->vreg[rd][1]=0;
 }
+/* Integer to IEEE binary32/binary64, default FPCR round-to-nearest-even.
+ * Compute the exact rounded bits from integer magnitude: no double rounding,
+ * signed overflow, host FP mode change, or host FP exception leakage. */
+static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned iw,unsigned fw,int is_signed) {
+    if(c->fpcr){c->halted=2;return 0;}
+    uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
+    x&=mask;
+    const int neg=is_signed&&((x>>(iw-1))&1);
+    uint64_t magnitude=neg?((UINT64_C(0)-x)&mask):x;
+    if(!magnitude){aot_fp_write(c,rd,fw,0);return 1;}
+    unsigned exponent=63u-(unsigned)__builtin_clzll(magnitude);
+    const unsigned frac=fw==32?23:52;
+    uint64_t significand;
+    if(exponent<=frac)significand=magnitude<<(frac-exponent);
+    else{
+        const unsigned shift=exponent-frac;
+        const uint64_t remainder=magnitude&((UINT64_C(1)<<shift)-1);
+        const uint64_t halfway=UINT64_C(1)<<(shift-1);
+        significand=magnitude>>shift;
+        if(remainder)c->fpsr|=UINT64_C(1)<<4; /* IXC */
+        if(remainder>halfway||(remainder==halfway&&(significand&1)))++significand;
+        if(significand==(UINT64_C(1)<<(frac+1))){significand>>=1;++exponent;}
+    }
+    const uint64_t bits=((uint64_t)neg<<(fw-1))|
+        ((uint64_t)(exponent+(fw==32?127:1023))<<frac)|
+        (significand&((UINT64_C(1)<<frac)-1));
+    aot_fp_write(c,rd,fw,bits);return 1;
+}
 static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,uint64_t fpcr,uint64_t* fpsr,uint64_t* output) {
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
     const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);

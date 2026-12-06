@@ -118,3 +118,7 @@ Phase 08 final synthetic suite [87/87 passed](https://github.com/kbdfh98uv/Racin
 ### Block 2 / phase 12: build-time relocation acceptance gate
 
 Added opt-in relocation validation before native bundle compilation/publication, including failure before compiler invocation and a manifest record for a validated experimental plan. Also tightened phase-09 compact-switch proof to reject intermediate ADRP register clobbers. CI pending; production exporter remains unchanged.
+
+### Block 2 / phases 10–11: scalar integer-to-FP conversion
+
+Added SCVTF/UCVTF for W/X to S/D, exact nearest-even bit conversion and FPSR.IXC handling, with GCC/Clang differential tests including boundary/halfway values, zero register and unsupported FPCR rejection. CI pending. Nondefault rounding modes and other conversion families remain open.

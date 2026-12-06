@@ -77,4 +77,63 @@ class FloatingTests(unittest.TestCase):
                 self.assertEqual(tuple(c.vreg[0]),(packed(2,3),packed(4,5)))
                 c=step(0,(packed(1,2),1),(packed(3,4),packed(5,6)))
                 self.assertEqual((tuple(c.vreg[0]),c.pc,c.halted,c.fpsr),((123,456),0x10000,2,0))
+    def test_integer_to_float_native(self):
+        import random
+        from fractions import Fraction
+        words=[];forms=[]
+        for iw in (32,64):
+            for fw in (32,64):
+                for signed in (True,False):
+                    for rn in (1,31):
+                        word=0x1e220000|((iw==64)<<31)|((fw==64)<<22)|((not signed)<<16)|(rn<<5)
+                        d=decode(word,0)
+                        self.assertEqual(d.op,'INT_TO_FP')
+                        self.assertEqual(d.operands,dict(rd=0,rn=rn,width=iw,fp_width=fw,signed=signed))
+                        forms.append((len(words)*4,iw,fw,signed,rn))
+                        words.extend((word,0xd65f03c0))
+        self.assertEqual(decode(0x1ee20020,0).op,'UNSUPPORTED') # FP16
+        code,_=generate(image(words),roots=[f[0] for f in forms])
+        rng=random.Random(0x4e313030)
+        values={0,1,(1<<64)-1}
+        for i in range(1,64):
+            values.update((1<<i)+delta for delta in (-2,-1,0,1,2))
+        # Halfway and near-halfway values expose accidental double rounding.
+        for frac in (23,52):
+            for exp in range(frac+1,64):
+                half=1<<(exp-frac-1)
+                values.update((1<<exp)+half+d for d in (-1,0,1))
+        values.update(rng.getrandbits(64) for _ in range(128))
+        def reference(n,width):
+            # Host double provides a nearby candidate only. Compare its
+            # neighbors against the exact integer using rational distances.
+            fmt='f' if width==32 else 'd';ufmt='I' if width==32 else 'Q'
+            mag=abs(n)
+            candidate=struct.unpack('<'+ufmt,struct.pack('<'+fmt,float(mag)))[0]
+            choices=[i for i in (candidate-1,candidate,candidate+1) if i>=0]
+            def val(i):return Fraction(struct.unpack('<'+fmt,struct.pack('<'+ufmt,i))[0])
+            chosen=min(choices,key=lambda i:(abs(val(i)-mag),i&1))
+            return chosen|((n<0)<<(width-1)),int(val(chosen)!=mag)<<4
+        for cc in (x for x in ('gcc','clang') if shutil.which(x)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for off,iw,fw,signed,rn in forms:
+                    for x in values:
+                        c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
+                        c.x[1]=x;c.x[31]=x;c.vreg[0][:]=(123,456);c.fpsr=0x08000002
+                        c.n=1;c.z=0;c.c=1;c.v=1
+                        n=x&((1<<iw)-1) if rn==1 else 0
+                        if signed and n>>(iw-1):n-=1<<iw
+                        expected,flags=reference(n,fw)
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((tuple(c.vreg[0]),c.fpsr,c.halted,c.pc,c.n,c.z,c.c,c.v),
+                                         ((expected,0),0x08000002|flags,0,0x10000+off+4,1,0,1,1))
+                    c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
+                    c.fpcr=1<<22;c.vreg[0][:]=(123,456);c.fpsr=2
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual((tuple(c.vreg[0]),c.fpsr,c.halted,c.pc),((123,456),2,2,0x10000+off))
+
 if __name__=='__main__':unittest.main()

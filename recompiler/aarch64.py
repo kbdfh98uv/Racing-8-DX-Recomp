@@ -183,6 +183,11 @@ def decode(w, pc):
             return Instruction('FP_COMPARE',{'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'zero':zero,'signal':bool(w&16)})
     if w&0xffa00c00==0x1e200c00:
         return Instruction('FP_SELECT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'cond':(w>>12)&15})
+    # Unscaled scalar integer-to-FP conversion, W/X to S/D.
+    key=w&0x7fbffc00
+    if key in (0x1e220000,0x1e230000):
+        return Instruction('INT_TO_FP',{'rd':rd,'rn':rn,'width':width,
+            'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e220000})
     # FMOV bit transfers and scalar register copies, not FP arithmetic.
     key=w&0xfffffc00
     if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):
