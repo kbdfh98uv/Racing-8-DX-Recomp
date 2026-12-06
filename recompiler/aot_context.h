@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <xmmintrin.h>
 typedef struct {
     uint64_t x[32], pc;
     uint8_t n,z,c,v;
@@ -132,6 +133,80 @@ static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsign
         result[i]=op==0?a&b:op==1?a|b:op==2?a^b:a&~b;
     }
     memcpy(c->vreg[rd],result,sizeof result);
+}
+/* Scalar default-FPCR arithmetic. SSE2 is part of x86-64 baseline.
+ * Explicit asm prevents optimization from changing exception/rounding behavior.
+ * Subnormal and underflow cases stop rather than assuming ARM tininess rules.
+ * MXCSR is saved/restored for every operation; the host environment is unchanged. */
+static inline int aot_fp_nan(uint64_t x,uint64_t exp,uint64_t frac) {
+    return (x&exp)==exp&&(x&frac)!=0;
+}
+static inline int aot_fp_denormal(uint64_t x,uint64_t exp,uint64_t frac) {
+    return !(x&exp)&&(x&frac)!=0;
+}
+static inline void aot_fp_write(GuestContext*c,unsigned rd,unsigned width,uint64_t x) {
+    c->vreg[rd][0]=width==32?(uint32_t)x:x;c->vreg[rd][1]=0;
+}
+static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned op) {
+    const uint64_t sign=UINT64_C(1)<<(width-1);
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    const uint64_t quiet=(frac+1)>>1,mask=width==32?UINT32_MAX:UINT64_MAX;
+    uint64_t a=c->vreg[rn][0]&mask,b=op==4?0:c->vreg[rm][0]&mask,result=0;
+    if(c->fpcr||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)){c->halted=2;return 0;}
+    int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
+    if(an||bn){
+        int as=an&&!(a&quiet),bs=bn&&!(b&quiet);
+        if(as||bs)c->fpsr|=1;
+        result=((as||(!bs&&an))?a:b)|quiet;
+        aot_fp_write(c,rd,width,result);return 1;
+    }
+    const unsigned saved=_mm_getcsr();_mm_setcsr(0x1f80);
+    if(width==32){
+        uint32_t aa=(uint32_t)a,bb=(uint32_t)b,rr;float x,y;
+        memcpy(&x,&aa,4);memcpy(&y,&bb,4);
+        switch(op){
+        case 0:__asm__ volatile("addss %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 1:__asm__ volatile("subss %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 2:__asm__ volatile("mulss %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 3:__asm__ volatile("divss %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 4:__asm__ volatile("sqrtss %0,%0":"+x"(x)::"memory");break;
+        default:abort();
+        }
+        memcpy(&rr,&x,4);result=rr;
+    }else{
+        double x,y;memcpy(&x,&a,8);memcpy(&y,&b,8);
+        switch(op){
+        case 0:__asm__ volatile("addsd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 1:__asm__ volatile("subsd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 2:__asm__ volatile("mulsd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 3:__asm__ volatile("divsd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 4:__asm__ volatile("sqrtsd %0,%0":"+x"(x)::"memory");break;
+        default:abort();
+        }
+        memcpy(&result,&x,8);
+    }
+    const unsigned exceptions=_mm_getcsr()&63;_mm_setcsr(saved);
+    if((exceptions&18)||aot_fp_denormal(result,exp,frac)){c->halted=2;return 0;}
+    if(aot_fp_nan(result,exp,frac))result=exp|quiet;
+    c->fpsr|=(exceptions&1)|((exceptions&60)>>1);
+    aot_fp_write(c,rd,width,result);(void)sign;return 1;
+}
+static inline int aot_fp_compare(GuestContext*c,unsigned rn,unsigned rm,unsigned width,int zero,int signal) {
+    const uint64_t sign=UINT64_C(1)<<(width-1),mask=width==32?UINT32_MAX:UINT64_MAX;
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff),quiet=(frac+1)>>1;
+    uint64_t a=c->vreg[rn][0]&mask,b=zero?0:c->vreg[rm][0]&mask;
+    if(c->fpcr||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)){c->halted=2;return 0;}
+    const int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
+    if(an||bn){
+        c->n=0;c->z=0;c->c=1;c->v=1;
+        if(signal||(an&&!(a&quiet))||(bn&&!(b&quiet)))c->fpsr|=1;
+        return 1;
+    }
+    const int equal=a==b||((a&~sign)==0&&(b&~sign)==0);
+    const int less=!equal&&((a^b)&sign?(a&sign)!=0:(a&sign)?a>b:a<b);
+    c->n=less;c->z=equal;c->c=!less;c->v=0;return 1;
 }
 static inline int aot_cond(const GuestContext*c,unsigned cond) {
     int yes;

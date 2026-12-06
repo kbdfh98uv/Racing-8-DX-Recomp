@@ -143,6 +143,21 @@ def decode(w, pc):
         opc=(w>>22)&3; size=1<<((w>>30)&3)
         if opc<2 or size<4 or (size==4 and opc==2):
             return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
+    # Scalar FP single/double. No half-precision or fused arithmetic yet.
+    key=w&0xffa0fc00
+    fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV'}
+    if key in fpbin:
+        return Instruction('FP_BINARY',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'kind':fpbin[key]})
+    key=w&0xffbffc00
+    fpun={0x1e21c000:'FSQRT',0x1e20c000:'FABS',0x1e214000:'FNEG'}
+    if key in fpun:
+        return Instruction('FP_UNARY',{'rd':rd,'rn':rn,'width':64 if w&(1<<22) else 32,'kind':fpun[key]})
+    if w&0xffa0fc07==0x1e202000:
+        zero=bool(w&8)
+        if not zero or (w>>16)&31==0:
+            return Instruction('FP_COMPARE',{'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'zero':zero,'signal':bool(w&16)})
+    if w&0xffa00c00==0x1e200c00:
+        return Instruction('FP_SELECT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'cond':(w>>12)&15})
     # FMOV bit transfers and scalar register copies, not FP arithmetic.
     key=w&0xfffffc00
     if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):

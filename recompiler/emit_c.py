@@ -65,6 +65,20 @@ def lower(ins):
     elif op=='SHIFT_VAR':
         w=o['width']
         out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
+    elif op=='FP_BINARY':
+        kind=('FADD','FSUB','FMUL','FDIV').index(o['kind'])
+        out.append(f'if(!aot_fp_binary(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},{kind}))return;')
+    elif op=='FP_UNARY':
+        w=o['width'];rd=o['rd'];rn=o['rn'];kind=o['kind']
+        if kind=='FSQRT':out.append(f'if(!aot_fp_binary(c,{rd},{rn},0,{w},4))return;')
+        else:
+            sign=u(1<<(w-1));value=f'c->vreg[{rn}][0]'
+            value=f'({value}&~{sign})' if kind=='FABS' else f'({value}^{sign})'
+            out.append(f'aot_fp_write(c,{rd},{w},{value});')
+    elif op=='FP_COMPARE':
+        out.append(f'if(!aot_fp_compare(c,{o["rn"]},{o["rm"]},{o["width"]},{int(o["zero"])},{int(o["signal"])}))return;')
+    elif op=='FP_SELECT':
+        out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},aot_cond(c,{o["cond"]})?c->vreg[{o["rn"]}][0]:c->vreg[{o["rm"]}][0]);')
     elif op=='FMOV_BITS':
         w=o['width'];rd=o['rd'];rn=o['rn']
         if o['direction']=='to_gpr':out.append(wr(rd,f'c->vreg[{rn}][0]',w))
