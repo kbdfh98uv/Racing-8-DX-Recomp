@@ -50,4 +50,27 @@ int main(){
             inc=Path(__file__).resolve().parents[1]/'runtime/kart_runtime'
             subprocess.run(['c++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-I',str(inc),str(p/'test.cpp'),'-o',str(p/'test')],check=True)
             subprocess.run([str(p/'test')],check=True)
+    def test_translated_event_syscalls(self):
+        import struct
+        from test_process import fixture
+        from build_bundle import build
+        from run_bundle import Bundle,compile_runner
+        # Assembled with clang --target=aarch64-linux-gnu:
+        # create event, save read handle to guest memory, signal, wait,
+        # clear event, wait with zero timeout, exit.
+        words=(0x14000002,0x1000,0xd40008a1,0xaa0103f4,0xaa0203f5,
+               0xb9000275,0xaa1403e0,0xd4000221,0xaa1303e1,0xd2800022,
+               0xd2800003,0xd4000301,0xf9000660,0xf9000a61,0xaa1503e0,
+               0xd4000241,0xaa1303e1,0xd2800022,0xd2800003,0xd4000301,
+               0xf9000e60,0xd40000e1,0xd65f03c0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
+            (exefs/'main').write_bytes(fixture(words))
+            build(exefs,root/'bundle');compile_runner(root/'runner.so')
+            b=Bundle(exefs,root/'bundle',root/'runner.so')
+            c=b.context(budget=100);c.x[19]=b.base+0x2100
+            self.assertEqual(b.process(c,quantum=4),1)
+            self.assertEqual(struct.unpack_from('<I',b.memory,0x2100)[0],3)
+            self.assertEqual(struct.unpack_from('<QQQ',b.memory,0x2108),(0,0,0xea01))
+            self.assertEqual(c.chain_budget,79)
 if __name__=='__main__':unittest.main()
