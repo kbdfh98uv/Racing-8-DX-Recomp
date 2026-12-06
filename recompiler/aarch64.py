@@ -39,6 +39,21 @@ def decode(w, pc):
         op='SUB' if w&(1<<30) else 'ADD'
         flags=bool(w&(1<<29))
         return Instruction(op+('S' if flags else ''),{'rd':rd,'rn':rn,'imm':((w>>10)&0xfff)<<(12 if w&(1<<22) else 0),'width':width,'set_flags':flags})
+    # Add/subtract shifted register: no SP, R31 denotes ZR.
+    if w&0x1f200000==0x0b000000:
+        shift=(w>>22)&3; amount=(w>>10)&63
+        if shift!=3 and amount<width:
+            op='SUB' if w&(1<<30) else 'ADD'
+            flags=bool(w&(1<<29))
+            return Instruction(op+('S' if flags else '')+'_REG',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'shift':shift,'amount':amount,'width':width,'set_flags':flags})
+    if w&0x1f000000==0x0a000000:
+        opc=(w>>29)&3; amount=(w>>10)&63
+        if amount<width:
+            op=('AND','ORR','EOR','ANDS')[opc]
+            return Instruction(op+'_REG',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'shift':(w>>22)&3,'amount':amount,'width':width,'invert':bool(w&(1<<21)),'set_flags':opc==3})
+    # Multiply-add/subtract, including the MUL and MNEG aliases.
+    if w&0x7fe00000==0x1b000000:
+        return Instruction('MSUB' if w&(1<<15) else 'MADD',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31,'width':width})
     if w&0x1f000000==0x10000000:
         imm=signed(((w>>5)&0x7ffff)*4+((w>>29)&3),21)
         page=bool(w>>31)

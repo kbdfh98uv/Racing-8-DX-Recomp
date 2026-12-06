@@ -32,6 +32,19 @@ def lower(ins):
     elif op in ('ADD','SUB','ADDS','SUBS'):
         w=o['width']; flags=o['set_flags']
         out.append(wr(o['rd'],f'aot_arithmetic(c,{reg(o["rn"],w,True)},{u(o["imm"])},{w},{int(op.startswith("SUB"))},{int(flags)})',w,not flags))
+    elif op in ('ADD_REG','SUB_REG','ADDS_REG','SUBS_REG'):
+        w=o['width']
+        b=f'aot_shift({reg(o["rm"],w)},{w},{o["shift"]},{o["amount"]})'
+        out.append(wr(o['rd'],f'aot_arithmetic(c,{reg(o["rn"],w)},{b},{w},{int(op.startswith("SUB"))},{int(o["set_flags"])})',w))
+    elif op in ('AND_REG','ORR_REG','EOR_REG','ANDS_REG'):
+        w=o['width']
+        b=f'aot_shift({reg(o["rm"],w)},{w},{o["shift"]},{o["amount"]})'
+        if o['invert']:b=f'(~{b})'
+        operator={'AND_REG':'&','ORR_REG':'|','EOR_REG':'^','ANDS_REG':'&'}[op]
+        out.append(wr(o['rd'],f'aot_logical(c,({reg(o["rn"],w)}{operator}{b}),{w},{int(o["set_flags"])})',w))
+    elif op in ('MADD','MSUB'):
+        w=o['width']; operator='-' if op=='MSUB' else '+'
+        out.append(wr(o['rd'],f'({reg(o["ra"],w)}{operator}({reg(o["rn"],w)}*{reg(o["rm"],w)}))',w))
     elif op in ('ADR','ADRP'):
         out.append(wr(o['rd'],pc_expr(o['address'])))
     elif op in ('LDR','STR'):

@@ -27,3 +27,5 @@ cc -std=c11 -O2 -shared -fPIC /tmp/aot-image/image.c -o /tmp/aot-image/image.so
 ```
 
 This initial translator emits real native functions for supported reachable instructions, with ABI6 context offsets, explicit flags and bounded memory access. It uses immutable sorted native lookup entries and a native-only slice runner. Unknown destinations leave the slice, and unsupported reachable instructions stop generation. Extra known entry addresses can be supplied with --root. The independent module deliberately exports an experimental ABI symbol, not the strict engine ABI handshake: GG1/FM1/FPX1/DM1, relocation integration, exact timing and full coverage remain unfinished. The existing game exporter is not replaced.
+
+The decoder and emitter also support shifted-register ADD/SUB and their flag-setting forms, logical register operations (including complemented operands), and integer multiply-add/subtract. Invalid 32-bit shift amounts and reserved encodings are rejected offline.

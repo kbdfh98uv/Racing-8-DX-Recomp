@@ -47,6 +47,25 @@ static inline uint64_t aot_arithmetic(GuestContext*c,uint64_t a,uint64_t b,unsig
     }
     return result;
 }
+/* Shift amounts are validated by the offline decoder. All intermediates
+ * are unsigned; no signed shift, signed overflow or shift by word width. */
+static inline uint64_t aot_shift(uint64_t x,unsigned width,unsigned kind,unsigned amount) {
+    uint64_t mask=width==32?UINT32_MAX:UINT64_MAX;
+    x&=mask;
+    if(!amount)return x;
+    switch(kind){
+    case 0:return (x<<amount)&mask;
+    case 1:return x>>amount;
+    case 2:return (x>>amount)|((x&(UINT64_C(1)<<(width-1)))?(mask^(mask>>amount)):0);
+    case 3:return ((x>>amount)|(x<<(width-amount)))&mask;
+    default:abort();
+    }
+}
+static inline uint64_t aot_logical(GuestContext*c,uint64_t result,unsigned width,int flags) {
+    result&=width==32?UINT32_MAX:UINT64_MAX;
+    if(flags){c->n=(result>>(width-1))!=0;c->z=result==0;c->c=0;c->v=0;}
+    return result;
+}
 static inline int aot_cond(const GuestContext*c,unsigned cond) {
     int yes;
     switch(cond>>1){
