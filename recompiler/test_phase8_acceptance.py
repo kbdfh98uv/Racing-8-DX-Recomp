@@ -24,7 +24,7 @@ class Phase8AcceptanceTests(unittest.TestCase):
         struct.pack_into('<Q',raw,0x380,0x4000)
         im=parse(raw)
         self.assertEqual(im.relocations[0]['addend'],0x4000)
-        for off,value in ((0x404,1),(0x428,0),(0x42c,0xffffffff)):
+        for off,value in ((0x404,1),(0x420,0),(0x424,1),(0x428,2),(0x42c,0xffffffff)):
             bad=bytearray(raw);struct.pack_into('<I',bad,off,value)
             with self.subTest(off=off),self.assertRaises(ImageError):parse(bad)
 
