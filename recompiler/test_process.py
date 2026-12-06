@@ -41,7 +41,9 @@ class ProcessTest(unittest.TestCase):
             c.x[4]=32;c.x[5]=0
             self.assertEqual(b.process(c,quantum=2),8)
             self.assertEqual(struct.unpack_from('<Q',b.memory,0x2100)[0],42)
-            self.assertEqual(c.chain_budget,89)
+            # Seven executed parent instructions and three child instructions;
+            # neither unreachable RET after ExitThread consumes budget.
+            self.assertEqual(c.chain_budget,90)
             self.assertFalse(c.host_mem)
             c=b.context(budget=20);c.x[1]=b.base+4 # metadata is not executable native code
             c.x[3]=b.base+0x2200
