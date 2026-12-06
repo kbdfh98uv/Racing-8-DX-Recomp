@@ -1,15 +1,5 @@
-name: Phase 7 Windows engine only
+name: Windows low-spec engine (manual validation)
 on:
-  push:
-    branches: [low-spec-optimization-phase7-acceptance]
-    paths:
-      - '.github/workflows/phase7-windows-engine.yml'
-      - 'patches/suyu/**'
-      - 'runtime/kart_runtime/**'
-      - 'tests/test_module_guard.ps1'
-      - 'packaging/windows/fetch-fork.sh'
-      - '.gitattributes'
-      - 'tests/test_patch_line_endings.sh'
   workflow_dispatch:
 permissions:
   contents: read

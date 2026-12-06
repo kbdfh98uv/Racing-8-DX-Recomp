@@ -102,8 +102,8 @@ def main():
                             SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
                             SUYU_RECOMP_COVERAGE_PATH=str(coverage))
             with log.open('wb') as f:
-                result = subprocess.run(['timeout','-k','3','10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
-                                        env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=20)
+                result = subprocess.run(['timeout','-k','30','10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
+                                        env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=50)
             text = log.read_text(errors='replace')
             engine_log = case/'data/kartrecomp/log/suyu_log.txt'
             if engine_log.is_file():

@@ -1,7 +1,7 @@
 name: Phase 6 exact frontend callbacks
 on:
   push:
-    branches: [low-spec-optimization-phase6-frontend, low-spec-optimization]
+    branches: [low-spec-optimization]
     paths:
       - '.github/workflows/phase6-frontend.yml'
       - 'tests/test_aot_frontend.py'
