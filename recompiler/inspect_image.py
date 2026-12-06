@@ -96,8 +96,50 @@ class Image:
         require(len(data)%24==0 and len(data)//24 <= MAX_RECORDS, 'invalid RELA length')
         for target, info, addend in struct.iter_unpack('<QQq',data):
             idx=info>>32
-            require(idx<len(syms) or idx==0, 'relocation symbol index outside table')
-            self.relocations.append(dict(target=target,type=info&0xffffffff,symbol_index=idx+symbol_base if idx else 0,symbol=syms[idx]['name'] if idx else '',addend=addend,source=source))
+            self.append_relocation(target,info&0xffffffff,idx,addend,syms,source,symbol_base)
+    def implicit_addend(self, target):
+        # The initial mapped word includes zero-filled BSS, not arbitrary file bytes.
+        require(target%8==0,'unaligned implicit relocation destination')
+        for s in self.segments:
+            if s.va<=target and target+8<=s.va+s.memsz:
+                off=target-s.va
+                return int.from_bytes(s.data[off:off+8].ljust(8,b'\0'),'little',signed=True)
+        raise ImageError('implicit relocation destination outside image')
+    def append_relocation(self,target,typ,idx,addend,syms,source,symbol_base=0):
+        require(len(self.relocations)<MAX_RECORDS,'too many image relocations')
+        require(idx<len(syms) or idx==0,'relocation symbol index outside table')
+        self.relocations.append(dict(target=target,type=typ,
+            symbol_index=idx+symbol_base if idx else 0,
+            symbol=syms[idx]['name'] if idx else '',addend=addend,source=source))
+    def rel_table(self,data,syms,source,symbol_base=0):
+        require(len(data)%16==0 and len(data)//16<=MAX_RECORDS,'invalid REL length')
+        for target,info in struct.iter_unpack('<QQ',data):
+            typ,idx=info&0xffffffff,info>>32
+            # Only full-word implicit addends. Instruction-field and other
+            # relocation classes need their own verified extraction semantics.
+            require(typ in (0,257,1025,1026,1027),f'unsupported implicit REL type {typ}')
+            require(typ!=1027 or idx==0,'RELATIVE relocation with symbol')
+            addend=self.implicit_addend(target) if typ else 0
+            self.append_relocation(target,typ,idx,addend,syms,source,symbol_base)
+    def relr_table(self,data,source):
+        require(len(data)%8==0 and len(data)//8<=MAX_RECORDS,'invalid RELR length')
+        cursor=None
+        for (word,) in struct.iter_unpack('<Q',data):
+            if not word&1:
+                require(word%8==0 and word<=U64-8,'invalid RELR address')
+                require(cursor is None or word>=cursor,'nonmonotonic RELR address')
+                self.append_relocation(word,1027,0,self.implicit_addend(word),[],source)
+                cursor=word+8
+            else:
+                require(cursor is not None,'RELR bitmap before address')
+                require(cursor<=U64-63*8,'RELR bitmap address overflow')
+                bitmap=word>>1
+                while bitmap:
+                    bit=(bitmap&-bitmap).bit_length()-1
+                    target=cursor+8*bit
+                    self.append_relocation(target,1027,0,self.implicit_addend(target),[],source)
+                    bitmap &= bitmap-1
+                cursor+=63*8
     def dynamic_table(self, va, max_bytes):
         require(max_bytes//16 <= MAX_RECORDS, 'dynamic table too large')
         tags={}
@@ -105,27 +147,38 @@ class Image:
             tag,value=unpack('<qQ',self.read(va+off,16))
             if tag==0: return tags
             self.dynamic.append(dict(tag=tag,value=value))
-            if tag in (2,4,5,6,7,8,9,10,11,20,23,35,36,37,0x6ffffef5):
+            if tag in (2,4,5,6,7,8,9,10,11,17,18,19,20,23,35,36,37,0x6ffffef5):
                 require(tag not in tags, 'duplicate dynamic table tag')
             tags[tag]=value
         raise ImageError('unterminated dynamic table')
     def dynamic_relocations(self,tags,syms):
-        require(not any(t in tags for t in (17,18,19,35,36,37)), 'REL/RELR not implemented')
-        require(tags.get(9,24)==24, 'invalid DT_RELAENT')
+        for tag,entry in ((9,24),(19,16),(37,8)):
+            require(tags.get(tag,entry)==entry,'invalid relocation entry size')
         ranges=[]
-        for addr,size,label in ((7,8,'rela'),(23,2,'jmprel')):
-            if tags.get(size,0):
-                require(addr in tags and tags[size]<=LIMIT,'missing relocation address/oversized table')
-                if label=='jmprel': require(tags.get(20)==7,'PLT relocations are not RELA')
-                start=tags[addr]; end=start+tags[size]
-                require(all(end<=a or start>=b for a,b in ranges),'overlapping relocation tables')
-                ranges.append((start,end));self.rela_table(self.read(start,tags[size]),syms,label)
+        for start,size,label,entry in relocation_ranges(tags):
+            require(all(start+size<=a or start>=b for a,b in ranges),'overlapping relocation tables')
+            ranges.append((start,start+size))
+            data=self.read(start,size)
+            if entry==24:self.rela_table(data,syms,label)
+            elif entry==16:self.rel_table(data,syms,label)
+            else:self.relr_table(data,label)
     def report(self):
         entries={self.entry}
         entries.update(s['value'] for s in self.symbols if s['defined'] and s['type']==2 and s['value']%4==0 and any('x' in seg.flags and seg.va<=s['value']<seg.va+len(seg.data) for seg in self.segments))
         return dict(function_entries=sorted(entries),format=self.kind, machine='aarch64', entry=self.entry,
                     segments=[dict(name=s.name,va=s.va,file_size=len(s.data),memory_size=s.memsz,flags=s.flags,sha256=hashlib.sha256(s.data).hexdigest()) for s in self.segments],
                     symbols=self.symbols,relocations=self.relocations,dynamic=self.dynamic)
+
+def relocation_ranges(tags):
+    for addr,size,label,entry in ((7,8,'rela',24),(17,18,'rel',16),(36,35,'relr',8),(23,2,'jmprel',0)):
+        if addr not in tags and size not in tags:continue
+        require(addr in tags and size in tags,'incomplete dynamic relocation metadata')
+        n=tags[size]
+        if label=='jmprel':
+            require(tags.get(20) in (7,17),'invalid DT_PLTREL')
+            entry=24 if tags[20]==7 else 16
+        require(n<=LIMIT and n%entry==0 and tags[addr]<=U64-n,'invalid dynamic relocation range')
+        if n:yield tags[addr],n,label,entry
 
 def parse_nso(buf):
     require(len(buf)>=0x100,'truncated NSO header')
@@ -245,11 +298,12 @@ def parse_elf(buf):
             require(dynamic is None,'duplicate PT_DYNAMIC');dynamic=(va,filesz)
     im=Image('ELF64',entry,segments)
     tags=im.dynamic_table(*dynamic) if dynamic else {}
-    require(not any(t in tags for t in (17,18,19,35,36,37)), 'ELF REL/RELR not implemented')
+    for tag,entry_size in ((9,24),(19,16),(37,8)):
+        require(tags.get(tag,entry_size)==entry_size,'invalid relocation entry size')
     if shoff or shnum:
         require(shoff and shnum and shsize==64 and shstr<shnum,'unsupported ELF section numbering')
         sections=[unpack('<IIQQQQIIQQ',buf,shoff+i*shsize) for i in range(shnum)]
-        tables={}; symbol_bases={}; rela_ranges=set()
+        tables={}; symbol_bases={}; section_ranges=set()
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
             if t in (2,11):
@@ -257,13 +311,23 @@ def parse_elf(buf):
                 strings=bytes(span(buf,sections[link][4],sections[link][5]));tables[i]=im.symbol_table(span(buf,off,n),strings);symbol_bases[i]=len(im.symbols);im.symbols.extend(tables[i])
         for i,s in enumerate(sections):
             _,t,_,_,off,n,link,_,_,entsize=s
-            if t==4:
-                require(entsize==24 and link in tables,'invalid ELF RELA link');im.rela_table(span(buf,off,n),tables[link],f'section{i}',symbol_bases[link])
-                rela_ranges.add((s[3],n))
-            elif t in (9,19): raise ImageError('ELF REL/RELR not implemented')
-        for addr,size in ((7,8),(23,2)):
-            if tags.get(size,0):
-                require((tags.get(addr),tags[size]) in rela_ranges,'dynamic ELF RELA lacks matching section')
+            if t in (4,9,19):
+                entry_size={4:24,9:16,19:8}[t]
+                require(entsize==entry_size,'invalid ELF relocation section entry size')
+                data=span(buf,off,n)
+                if t==19:
+                    require(link==0,'invalid ELF RELR section link')
+                    im.relr_table(data,f'section{i}')
+                else:
+                    require(link in tables,'invalid ELF relocation section link')
+                    fn=im.rela_table if t==4 else im.rel_table
+                    fn(data,tables[link],f'section{i}',symbol_bases[link])
+                section_ranges.add((s[3],n,entry_size))
+        ranges=[]
+        for addr,size,label,entry_size in relocation_ranges(tags):
+            require((addr,size,entry_size) in section_ranges,'dynamic ELF relocation lacks matching section')
+            require(all(addr+size<=a or addr>=b for a,b in ranges),'overlapping relocation tables')
+            ranges.append((addr,addr+size))
     elif dynamic:
         sectionless_dynamic(im,tags)
     return im
