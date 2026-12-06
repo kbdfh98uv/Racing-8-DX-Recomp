@@ -182,6 +182,13 @@ class RecoverTests(unittest.TestCase):
                     c.pending_svc=2**64-1;c.chain_budget=16
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.x[0],c.pc,c.halted),(expected,0x30000,0))
+            # ADRP temporary register must not overwrite the guarded W index.
+            import struct
+            changed=bytearray(im.segments[0].data)
+            struct.pack_into('<II',changed,8,0x90000000,0x91040001)
+            original=im.segments[0].data;im.segments[0].data=bytes(changed)
+            self.assertEqual(discover(im)['recovered_switches'],[])
+            im.segments[0].data=original
             im.segments[1].flags='rw'
             self.assertEqual(discover(im)['recovered_switches'],[])
 

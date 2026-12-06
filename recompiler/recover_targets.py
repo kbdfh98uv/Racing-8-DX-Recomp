@@ -132,21 +132,21 @@ def recover_bounded_switch(image, trace, executable, relocations):
         nonlocal pos
         if pos>=len(trace):return None
         ins=trace[pos];o=ins['operands'];pos+=1
-        if ins['op']=='ADR' and o['rd']!=31:return o['rd'],o['address']
+        if ins['op']=='ADR' and o['rd']!=31:return o['rd'],o['address'],{o['rd']}
         if ins['op']!='ADRP' or o['rd']==31 or pos>=len(trace):return None
         nxt=trace[pos];a=nxt['operands'];pos+=1
         if nxt['op']!='ADD' or a['width']!=64 or a['rn']!=o['rd'] or a['rd']==31:
             return None
-        return a['rd'],(o['address']+a['imm'])&MASK
+        return a['rd'],(o['address']+a['imm'])&MASK,{o['rd'],a['rd']}
     table=address()
-    if table is None or table[0]==index or pos>=len(trace) or trace[pos]['op']!='LDR':return None
+    if table is None or index in table[2] or pos>=len(trace) or trace[pos]['op']!='LDR':return None
     load=trace[pos]['operands'];pos+=1
     n=load['bytes']
     if (load['rn']!=table[0] or load.get('rm')!=index or load.get('option')!=2
             or n not in (1,2,4) or load.get('amount')!=n.bit_length()-1 or load['rt']==31):
         return None
     base=address()
-    if base is None or base[0]==load['rt'] or pos+2!=len(trace) or trace[pos+1]['op']!='BR':
+    if base is None or load['rt'] in base[2] or pos+2!=len(trace) or trace[pos+1]['op']!='BR':
         return None
     add=trace[pos]['operands'];branch=trace[pos+1]['operands'];op=trace[pos]['op']
     if add.get('rn')!=base[0] or add.get('rm')!=load['rt'] or add.get('width')!=64 or add.get('rd')==31 or branch['rn']!=add.get('rd'):

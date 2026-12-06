@@ -13,6 +13,7 @@ import subprocess
 from inspect_image import parse, ImageError, require, LIMIT
 from emit_c import generate
 from cfg import coverage_summary
+from relocate import plan
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
@@ -20,7 +21,7 @@ def digest(path):
     with path.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
 
-def build(exefs, output, cc='cc', roots=None):
+def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
     exefs=Path(exefs).resolve(strict=True); output=Path(output).absolute()
     require(exefs.is_dir(),'expected ExeFS directory')
     require(not output.exists() and not output.is_symlink(),'output already exists')
@@ -36,6 +37,20 @@ def build(exefs, output, cc='cc', roots=None):
             require(src.stat().st_size<=LIMIT,f'module too large: {name}')
             sources.append((name,src))
     require(set(roots).issubset({n for n,_ in sources}),'root supplied for absent module')
+    # Optional phase-12 preflight: fail before invoking a compiler or publishing output.
+    # Preserve the default experimental workflow for fixtures with unresolved imports.
+    relocation_report=None
+    if validate_relocations:
+        images=[];mapped=0
+        for name,src in sources:
+            im=parse(src.read_bytes())
+            require(im.kind=='NSO0',f'expected NSO0 for {name}')
+            mapped+=sum(s.memsz for s in im.segments)
+            require(mapped<=LIMIT,'combined mapped images exceed limit')
+            images.append((name,im))
+        _,size,_,writes=plan(images)
+        relocation_report=dict(mapped_bytes=size,writes=len(writes))
+        del images,im,writes,_
     # This tool targets the portable x86-64 baseline with GCC or Clang.
     compiler=shutil.which(cc)
     require(compiler is not None,'C compiler not found')
@@ -73,6 +88,7 @@ def build(exefs, output, cc='cc', roots=None):
         manifest=dict(format='kart-experimental-aot-1',guest_context_abi=6,
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,modules=entries)
+        if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         (output/'bundle.experimental.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n',encoding='utf-8')
         return manifest
     except BaseException:
@@ -85,6 +101,7 @@ def main():
     p.add_argument('--exefs',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--cc',default=os.environ.get('CC','cc'))
     p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
+    p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
     a=p.parse_args()
     try:
         roots={}
@@ -92,7 +109,7 @@ def main():
             name,sep,addr=item.partition('=')
             require(sep and name in NAMES,'invalid --root; expected module=address')
             roots.setdefault(name,[]).append(int(addr,0))
-        manifest=build(a.exefs,a.out,a.cc,roots)
+        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

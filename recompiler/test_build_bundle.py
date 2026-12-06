@@ -38,4 +38,17 @@ class BundleTest(unittest.TestCase):
             with self.assertRaises(ImageError):build(src,root/'bad')
             self.assertFalse((root/'bad').exists())
 
+    def test_relocation_gate_precedes_compiler_and_publication(self):
+        from test_run_bundle import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir()
+            (src/'main').write_bytes(fixture((0x14000002,0x1000,0xd2800540,0xd65f03c0),True))
+            with self.assertRaisesRegex(ImageError,'unresolved strong'):
+                build(src,root/'bad',cc='nonexistent-compiler',validate_relocations=True)
+            self.assertFalse((root/'bad').exists())
+            (src/'main').write_bytes(nso())
+            report=build(src,root/'good',validate_relocations=True)
+            self.assertEqual(report['relocation_preflight'],dict(mapped_bytes=0x3000,writes=1))
+            self.assertFalse(report['engine_compatible'])
+
 if __name__=='__main__':unittest.main()

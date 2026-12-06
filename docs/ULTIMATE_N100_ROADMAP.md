@@ -114,3 +114,7 @@ Sectioned ELF dynamic metadata now cross-checks the actual dynsym/dynstr section
 ### Block 2 resumption — phase 09
 
 Phase 08 final synthetic suite [87/87 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47714371638), no skips; private title inventory still pending. Work resumes on other block 2 phases without weakening that gate. Phase 09 now recognizes compact byte/halfword jump tables and ADRP+ADD address materialization, with native execution and rejection tests pending CI.
+
+### Block 2 / phase 12: build-time relocation acceptance gate
+
+Added opt-in relocation validation before native bundle compilation/publication, including failure before compiler invocation and a manifest record for a validated experimental plan. Also tightened phase-09 compact-switch proof to reject intermediate ADRP register clobbers. CI pending; production exporter remains unchanged.
