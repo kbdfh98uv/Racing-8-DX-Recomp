@@ -1,0 +1,12 @@
+# Independent AArch64 recompilation toolchain
+
+Phase 8: read-only NSO0/ELF64 input inspector. This component uses Python 3 standard library only. It does not link or invoke Suyu or SwitchRECOMP, and does not execute guest instructions. The production exporter is deliberately unchanged.
+
+```
+python3 recompiler/inspect_image.py /path/to/decrypted/main
+python3 -m unittest discover -s recompiler -v
+```
+
+JSON records contain segment virtual ranges, permissions, content digests, entry point, symbol identities, RELA records, dynamic tags and candidate function entry addresses (entry and defined executable function symbols). NSO LZ4 blocks and optional SHA-256 checks are supported. ELF support covers little-endian AArch64 executables/shared objects with ordinary program and section tables. Sectionless dynamic ELF, REL/RELR and extended numbering are explicitly unsupported. This is a metadata reader, not a loader; relocations are reported, not applied. Stripped NSO symbol discovery is limited to available header tables. Function entries are seeds, not a complete CFG. The input and mapped-image limits are 512 MiB; this is an offline tool, not a runtime memory budget.
+
+Next: independent AArch64 decoder, direct-branch and call graph discovery, deterministic C lowering. The final exporter must fail closed on unsupported reachable instructions. Commercial coverage and game execution remain unverified; phase 7's outstanding certification is deferred at the user's direction.

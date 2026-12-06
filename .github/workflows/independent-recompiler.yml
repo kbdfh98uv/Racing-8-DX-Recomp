@@ -1,0 +1,14 @@
+name: Independent AArch64 recompiler
+on:
+  push:
+    branches: [low-spec-optimization]
+    paths: ['recompiler/**', '.github/workflows/independent-recompiler.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s recompiler -v
