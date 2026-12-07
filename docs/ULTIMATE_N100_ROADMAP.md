@@ -170,3 +170,5 @@ Added ten vector instruction families (SMAX/SMIN/UMAX/UMIN/ABS/NEG/CNT/NOT/CLZ/C
 ### Phases 09–11: NEON saturating arithmetic and variable shifts
 
 Added SQADD/UQADD/SQSUB/UQSUB and SSHL/USHL vector forms, unsigned overflow-safe lowering and sticky QC, with differential edge/random fixtures. Verified representative instruction encodings with Clang AArch64 assembler; full synthetic CI pending. No live title execution.
+
+Phases 09–11 follow-up: added ten widening/narrowing NEON families including *2 variants and sticky QC. Representative encodings cross-checked with Clang AArch64 assembler; edge/random Python-reference native fixtures cover overlap, upper-half semantics and reserved arrangements. CI pending.

@@ -207,6 +207,22 @@ def decode(w, pc):
         size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
         if not (size==8 and (total==8 or integer[key]=='MUL')):
             return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # Widening arithmetic and narrowing, with Q selecting the upper variant.
+    key=w&0xbf20fc00
+    widen={0x0e200000:'SADDL',0x2e200000:'UADDL',0x0e202000:'SSUBL',
+           0x2e202000:'USUBL',0x0e20c000:'SMULL',0x2e20c000:'UMULL'}
+    if key in widen:
+        size=1<<((w>>22)&3)
+        if size<=4:
+            return Instruction('VWIDEN',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'lane':size,'upper':bool(w&(1<<30)),'kind':widen[key]})
+    key=w&0xbf3ffc00
+    narrow={0x0e212800:'XTN',0x0e214800:'SQXTN',0x2e214800:'UQXTN',0x2e212800:'SQXTUN'}
+    if key in narrow:
+        size=1<<((w>>22)&3)
+        if size<=4:
+            return Instruction('VNARROW',{'rd':rd,'rn':rn,'lane':size,
+                'upper':bool(w&(1<<30)),'kind':narrow[key]})
     # Saturating add/subtract and variable shift, AdvSIMD vector forms.
     key=w&0xbf20fc00
     sat={0x0e200c00:'SQADD',0x2e200c00:'UQADD',0x0e202c00:'SQSUB',0x2e202c00:'UQSUB'}

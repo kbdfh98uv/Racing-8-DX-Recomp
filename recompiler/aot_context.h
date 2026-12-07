@@ -139,6 +139,42 @@ static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* Widen from either 64-bit half; narrowing *2 preserves the destination's
+ * low 64 bits. Local result storage permits source/destination overlap. */
+static inline void aot_vec_widen(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned bytes,int upper,unsigned op) {
+    uint64_t result[2]={0,0};
+    const unsigned count=8/bytes,bits=bytes*8;
+    const uint64_t sign=UINT64_C(1)<<(bits-1);
+    for(unsigned i=0;i<count;++i){
+        unsigned j=i+(upper?count:0);
+        uint64_t a=aot_lane(c->vreg[rn],bytes,j),b=aot_lane(c->vreg[rm],bytes,j);
+        if(!(op&1)){a=(a^sign)-sign;b=(b^sign)-sign;}
+        uint64_t v=op<2?a+b:op<4?a-b:a*b;
+        aot_set_lane(result,bytes*2,i,v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline void aot_vec_narrow(GuestContext*c,unsigned rd,unsigned rn,unsigned bytes,int upper,unsigned op) {
+    uint64_t result[2]={upper?c->vreg[rd][0]:0,0};
+    const unsigned count=8/bytes,bits=bytes*8;
+    const uint64_t mask=UINT64_MAX>>(64-bits),sign=UINT64_C(1)<<(bits-1);
+    const uint64_t wide_mask=UINT64_MAX>>(64-2*bits),wide_sign=UINT64_C(1)<<(2*bits-1);
+    int qc=0;
+    for(unsigned i=0;i<count;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes*2,i),v=a;
+        if(op==1){
+            if(a&wide_sign){if(a<(wide_mask^(sign-1))){v=sign;qc=1;}}
+            else if(a>sign-1){v=sign-1;qc=1;}
+        }else if(op==2){if(a>mask){v=mask;qc=1;}}
+        else if(op==3){
+            if(a&wide_sign){v=0;qc=1;}
+            else if(a>mask){v=mask;qc=1;}
+        }
+        aot_set_lane(result,bytes,i+(upper?count:0),v&mask);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+    if(qc)c->fpsr|=UINT64_C(1)<<27;
+}
 /* Saturating vector arithmetic: no signed overflow or wide integer
  * extension. QC (FPSR bit 27) is sticky if any active lane saturates. */
 static inline void aot_vec_sat(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
