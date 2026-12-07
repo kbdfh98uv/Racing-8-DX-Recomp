@@ -4,6 +4,8 @@
 import argparse
 import csv
 from collections import Counter
+from array import array
+from bisect import bisect_left, bisect_right
 import json
 from pathlib import Path
 from inspect_image import ImageError, LIMIT, parse, require
@@ -12,12 +14,46 @@ from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
 
+def initial_plt_targets(mappings, writes, graphs):
+    """Relocated initial pointers only; GOT mutation and real loader parity
+    remain unproven. Never remove these sites from the strict missing list."""
+    if not mappings:return []
+    base=mappings[0].bias
+    ranges=sorted((m.bias+s.va,m.bias+s.va+len(s.data),m.name,m.bias)
+                  for m in mappings for s in m.image.segments
+                  if 'x' in s.flags and s.data)
+    starts=[v[0] for v in ranges]
+    result=[]
+    for m in mappings:
+        if m.name not in graphs:continue
+        _,sites=graphs[m.name]
+        for site in sites:
+            pointer=writes.get(m.bias+site['got']-base)
+            item=dict(module=m.name,pc=site['pc'],status='not-executable')
+            if pointer is None:
+                item['status']='missing-relocation'
+            elif pointer==0:
+                item['status']='null-initial-pointer'
+            elif pointer%4==0:
+                index=bisect_right(starts,pointer)-1
+                if index>=0:
+                    lo,hi,dest,bias=ranges[index]
+                    if lo<=pointer and pointer+4<=hi:
+                        pc=pointer-bias
+                        decoded=graphs[dest][0]
+                        i=bisect_left(decoded,pc)
+                        item.update(target_module=dest,target_pc=pc,
+                                    status='initial-decoded' if i<len(decoded) and decoded[i]==pc
+                                    else 'initial-not-decoded')
+            result.append(item)
+    return result
+
 def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
     require((exefs/'main').exists() or (exefs/'main').is_symlink(),'missing main NSO')
-    images=[]; mapped_bytes=0; relocation_error=None
+    images=[]; mapped_bytes=0; relocation_error=None; graphs={}
     modules=[]; totals=Counter(); opcodes=Counter(); unresolved=Counter(); words=Counter()
     for name in NAMES:
         path=exefs/name
@@ -32,13 +68,15 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             if check_relocations and relocation_error is None:
                 mapped_bytes+=sum(s.memsz for s in im.segments)
                 if mapped_bytes>LIMIT:
-                    relocation_error='combined mapped images exceed limit';images.clear()
+                    relocation_error='combined mapped images exceed limit';images.clear();graphs.clear()
                 else:images.append((name,im))
             roots=[]; root_info=None
             if root_index is not None:
                 roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
             graph=discover(im,max_instructions=max_instructions,extra_roots=roots)
             coverage=coverage_summary(im,graph)
+            if check_relocations and relocation_error is None:
+                graphs[name]=(array('Q',(i['pc'] for i in graph['instructions'])),graph['relocation_backed_plt'])
             bad_fallthrough=[e for e in graph['unresolved']
                              if e['target'] is not None and e['kind']=='fallthrough']
             # Returns are dynamic by design; do not count them as missing static
@@ -49,6 +87,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             modules.append(dict(name=name,status=status,
                                 missing_static_targets=len(missing),
                                 missing_target_locations=missing,
+                                relocation_backed_plt=graph['relocation_backed_plt'],
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
                                 root_index=root_info,
                                 input_sha256=hashlib.sha256(raw).hexdigest(),coverage=coverage,
@@ -74,8 +113,11 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
         try:
             require(not errors,'relocation preflight requires all modules to parse and analyze')
             require(relocation_error is None,relocation_error)
-            _,size,_,writes=plan(images)
+            mappings,size,_,writes=plan(images)
             report['relocation_preflight']=dict(status='validated',mapped_bytes=size,writes=len(writes))
+            targets=initial_plt_targets(mappings,writes,graphs)
+            report['initial_plt_targets']=targets
+            report['initial_plt_target_counts']=dict(Counter(t['status'] for t in targets))
         except ImageError as exc:
             report['relocation_preflight']=dict(status='blocked',error=str(exc))
     return report
