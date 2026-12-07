@@ -11,7 +11,8 @@ from aarch64 import MASK
 from flow_decode import decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
-                             closed_branch_region, indirect_origin)
+                             closed_branch_region, indirect_origin,
+                             prove_zero_extended_before, recover_shared_switch)
 
 def _predecessors(edges):
     # Edges from each source are contiguous. Single-parent tuples avoid a
@@ -64,6 +65,10 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
             if any(cur in roots or not _single_parent(predecessors,cur,prev)
                    or [e for e in edges[prev] if e['target']==cur]!=[dict(target=cur,kind='fallthrough')]
                    for prev,cur in zip(pcs,pcs[1:])):continue
+            if count in (6,7):
+                targets=recover_shared_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
+                    lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots))
+                if targets is not None:return targets
             if count in (5,6):
                 targets=recover_hoisted_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
                     lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots))
