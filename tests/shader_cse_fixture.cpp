@@ -6,13 +6,14 @@
 #include <vector>
 #include <list>
 #include <array>
-enum class Op { IAdd32,ISub32,IMul32,BitwiseAnd32,BitwiseOr32,BitwiseXor32,BitwiseNot32,BitCount32,IEqual,INotEqual,LogicalAnd,LogicalOr,LogicalXor,LogicalNot,FloatAdd,Load,Store,Identity,Nop,Phi,GetCbufU32,GetCbufF32,ImageSampleExplicitLod,ImageFetch,ImageSampleImplicitLod,Barrier };
+enum class Op { IAdd32,ISub32,IMul32,BitwiseAnd32,BitwiseOr32,BitwiseXor32,BitwiseNot32,BitCount32,IEqual,INotEqual,LogicalAnd,LogicalOr,LogicalXor,LogicalNot,FloatAdd,Load,Store,Identity,Nop,Phi,GetCbufU32,GetCbufF32,ImageSampleExplicitLod,ImageFetch,ImageSampleImplicitLod,Barrier,CompositeConstructU32x2,CompositeExtractU32x2,CompositeConstructF32x4,CompositeExtractF32x4,ConvertU32F32,ShiftLeftLogical32,SelectU32,SelectF32 };
 struct Inst;
 enum class Ty { Void, U1, U32, F32, Opaque };
 struct Value {
     uint32_t n=0; Inst* ptr=nullptr; Ty ty=Ty::Void;
     Value()=default; explicit Value(uint32_t x):n(x),ty(Ty::U32){}
     explicit Value(Inst* p):ptr(p),ty(Ty::Opaque){}
+    static Value Bool(bool x){Value v{uint32_t(x)};v.ty=Ty::U1;return v;}
     static Value FloatBits(uint32_t bits){Value v{bits};v.ty=Ty::F32;return v;}
     bool operator==(const Value&)const=default;
     Inst* TryInstRecursive()const;
@@ -22,7 +23,7 @@ struct Value {
     uint32_t U32()const{return n;}
     float F32()const{return std::bit_cast<float>(n);}
 };
-struct Inst {Op op;std::array<Value,5> a{};uint32_t flags=0;bool used=true,pseudo=false;Op GetOpcode()const{return op;}bool HasUses()const{return used;}bool HasAssociatedPseudoOperation()const{return pseudo;}bool MayHaveSideEffects()const{return op==Op::Store;}template<class T>T Flags()const{return static_cast<T>(flags);}size_t NumArgs()const{if(op==Op::ImageSampleExplicitLod||op==Op::ImageFetch||op==Op::ImageSampleImplicitLod)return 5;return op==Op::BitwiseNot32||op==Op::BitCount32||op==Op::LogicalNot||op==Op::Identity?1:2;} Value Arg(size_t i)const{return a[i];}void ReplaceUsesWith(Value v){op=Op::Identity;a={v,Value{}};}};
+struct Inst {Op op;std::array<Value,5> a{};uint32_t flags=0;bool used=true,pseudo=false;Op GetOpcode()const{return op;}bool HasUses()const{return used;}bool HasAssociatedPseudoOperation()const{return pseudo;}bool MayHaveSideEffects()const{return op==Op::Store;}template<class T>T Flags()const{return static_cast<T>(flags);}size_t NumArgs()const{if(op==Op::CompositeConstructF32x4)return 4;if(op==Op::ConvertU32F32)return 1;if(op==Op::SelectU32||op==Op::SelectF32)return 3;if(op==Op::ImageSampleExplicitLod||op==Op::ImageFetch||op==Op::ImageSampleImplicitLod)return 5;return op==Op::BitwiseNot32||op==Op::BitCount32||op==Op::LogicalNot||op==Op::Identity?1:2;} Value Arg(size_t i)const{return a[i];}void ReplaceUsesWith(Value v){op=Op::Identity;a={v,Value{}};}};
 Inst* Value::TryInstRecursive()const{return ptr&&ptr->op==Op::Identity?ptr->a[0].TryInstRecursive():ptr;}
 struct Block{std::list<Inst> inst;auto begin(){return inst.begin();}auto& Instructions(){return inst;}};
 struct Program{std::vector<Block*> blocks;};
@@ -98,7 +99,76 @@ void TestLifetimeGuard() {
     }
     std::cout<<"6 lifetime guard scenarios PASS\\n";
 }
-int main(){TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
+void TestShapes() {
+    using KartRecomp::LowSpec::SimplifyLocalShapes;
+    std::mt19937 rng(4831);
+    for (unsigned t=0;t<50000;++t) {
+        Block b;
+        const bool fp=(rng()&1)!=0;
+        const unsigned n=fp?4:2;
+        Inst vector{fp?Op::CompositeConstructF32x4:Op::CompositeConstructU32x2};
+        for(unsigned i=0;i<n;++i)
+            vector.a[i]=fp?Value::FloatBits(rng()):Value{uint32_t(rng())};
+        b.inst.push_back(vector);
+        auto* source=&b.inst.back();
+        unsigned index=rng()%(n+1),mode=rng()%5;
+        Inst extract{fp?Op::CompositeExtractF32x4:Op::CompositeExtractU32x2,
+                     {Value{source},Value{uint32_t(index)}}};
+        if(mode==1)extract.flags=1;
+        if(mode==2)extract.pseudo=true;
+        if(mode==3)source->flags=1;
+        if(mode==4)b.inst.push_back({Op::Store});
+        b.inst.push_back(extract);
+        Program p{{&b}};
+        const auto counts=SimplifyLocalShapes<Op,Program,Value>(p);
+        const bool want=index<n&&mode==0;
+        assert(counts.extract==unsigned(want));
+        if(want){
+            assert(b.inst.back().op==Op::Identity);
+            assert(b.inst.back().a[0]==vector.a[index]);
+        }
+    }
+    for(bool reorder:{false,true}){
+        Block b;
+        b.inst.push_back({Op::Load});
+        auto* source=&b.inst.back();
+        b.inst.push_back({Op::CompositeExtractU32x2,{Value{source},Value{uint32_t(reorder?1:0)}}});
+        auto* x=&b.inst.back();
+        b.inst.push_back({Op::CompositeExtractU32x2,{Value{source},Value{uint32_t(reorder?0:1)}}});
+        auto* y=&b.inst.back();
+        b.inst.push_back({Op::CompositeConstructU32x2,{Value{x},Value{y}}});
+        auto* dest=&b.inst.back();
+        b.inst.push_back({Op::Store,{Value{dest},Value{source}}});
+        Program p{{&b}};
+        const auto counts=SimplifyLocalShapes<Op,Program,Value>(p);
+        assert(counts.construct==unsigned(!reorder));
+        if(!reorder)assert(dest->a[0].ptr==source);
+    }
+    for(Op op:{Op::ConvertU32F32,Op::ShiftLeftLogical32}) {
+        for(bool mismatch:{false,true}){
+            Block b;
+            Inst a{op,{Value{5u},Value{2u}}},c=a;
+            if(mismatch)c.flags=1;
+            b.inst.push_back(a);auto* first=&b.inst.back();
+            b.inst.push_back(c);auto* last=&b.inst.back();
+            b.inst.push_back({Op::Store,{Value{first},Value{last}}});
+            Program p{{&b}};
+            const auto counts=SimplifyLocalShapes<Op,Program,Value>(p);
+            assert(counts.conversion+counts.address==unsigned(!mismatch));
+            if(!mismatch)assert(last->a[0].ptr==first);
+        }
+    }
+    for(bool cond:{false,true}){
+        Block b;
+        b.inst.push_back({Op::SelectU32,{Value::Bool(cond),Value{7u},Value{9u}}});
+        Program p{{&b}};
+        const auto counts=SimplifyLocalShapes<Op,Program,Value>(p);
+        assert(counts.select==1);
+        assert(b.inst.back().a[0].n==(cond?7u:9u));
+    }
+    std::cout<<"50000 randomized structural cases and directed scenarios PASS\\n";
+}
+int main(){TestShapes();TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
  for(unsigned t=0;t<100000;++t){Block b;Op op=static_cast<Op>(rng()%16);Inst a{op,{Value{uint32_t(rng())},Value{uint32_t(rng())}}};Inst c=a;unsigned gap=rng()%10;unsigned mode=rng()%7;
  if(mode==1)c.flags=1;
  if(mode==2)c.pseudo=true;
