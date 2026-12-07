@@ -5,6 +5,27 @@ from inspect_image import Image,Segment
 from test_emit_c import image
 
 class RecoverTests(unittest.TestCase):
+    def test_compact_predecessors_and_audit_equivalence(self):
+        from cfg import _predecessors, coverage_summary
+        # A source may have two edges to the same destination; this must
+        # not manufacture a second predecessor at a join.
+        edges={0:[dict(target=4,kind='branch'),dict(target=4,kind='fallthrough')],
+               8:[dict(target=4,kind='branch')],12:[dict(target=16,kind='fallthrough')]}
+        result=_predecessors(edges)
+        self.assertEqual(set(result[4]),{0,8})
+        self.assertEqual(result[16],(12,))
+        for im in (self.switch_image(),self.compact_switch_image(),
+                   image([0x10000081,0xd61f0020,0xffffffff,0xffffffff,0xd2800540,0xd65f03c0])):
+            full=discover(im)
+            audit=discover(im,build_blocks=False)
+            self.assertTrue(audit['blocks_omitted'])
+            self.assertEqual(audit['blocks'],[])
+            self.assertFalse(full['blocks_omitted'])
+            self.assertEqual(coverage_summary(im,full),coverage_summary(im,audit))
+            for key in full:
+                if key not in ('blocks','blocks_omitted'):
+                    self.assertEqual(full[key],audit[key],key)
+
     def test_adr_branch(self):
         # ADR X1,+16; BR X1; unreachable data; MOV X0,42; RET
         im=image([0x10000081,0xd61f0020,0xffffffff,0xffffffff,0xd2800540,0xd65f03c0])
