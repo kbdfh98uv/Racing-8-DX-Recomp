@@ -9,7 +9,8 @@ import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
-from recover_targets import recover, RelocationIndex, recover_bounded_switch, recognize_plt
+from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
+                             prove_address_before, recover_hoisted_switch)
 
 def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(max_instructions>0,'invalid instruction budget')
@@ -35,13 +36,17 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     recovered={}; recovered_tables={}
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
-        for count in (7,8,9):
+        for count in (5,6,7,8,9):
             pcs=list(range(pc-4*(count-1),pc+1,4))
             if not all(p in seen for p in pcs):continue
             if any(cur in roots or predecessors.get(cur,set())!={prev}
                    or [e for e in edges[prev] if e['target']==cur]!=[dict(target=cur,kind='fallthrough')]
                    for prev,cur in zip(pcs,pcs[1:])):continue
-            targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
+            if count in (5,6):
+                targets=recover_hoisted_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
+                    lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots))
+            else:
+                targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
             if targets is not None:return targets
         return None
     while True:
