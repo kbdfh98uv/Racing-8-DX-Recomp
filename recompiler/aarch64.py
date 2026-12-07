@@ -222,6 +222,32 @@ def decode(w, pc):
                 amount=imm-bits if kind in ('SHL','SLI') else 2*bits-imm
                 return Instruction('VSHIFT_IMM',{'rd':rd,'rn':rn,'lane':bits//8,
                     'bytes':total,'kind':kind,'amount':amount})
+    # Integer multiply-accumulate and pairwise reductions.
+    key=w&0xbf20fc00
+    mac={0x0e209400:'MLA',0x2e209400:'MLS',0x0e208000:'SMLAL',
+         0x2e208000:'UMLAL',0x0e20a000:'SMLSL',0x2e20a000:'UMLSL'}
+    if key in mac:
+        size=1<<((w>>22)&3);q=bool(w&(1<<30))
+        if size<=4:
+            kind=mac[key]
+            return Instruction('VMAC',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'lane':size,'upper':q,'kind':kind})
+    pair={0x0e20bc00:'ADDP',0x0e20a400:'SMAXP',0x0e20ac00:'SMINP',
+          0x2e20a400:'UMAXP',0x2e20ac00:'UMINP'}
+    if key in pair:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if size<=4 or (pair[key]=='ADDP' and total==16):
+            return Instruction('VPAIR',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'lane':size,'bytes':total,'kind':pair[key]})
+    key=w&0xbf3ffc00
+    across={0x0e31b800:'ADDV',0x0e30a800:'SMAXV',0x0e31a800:'SMINV',
+            0x2e30a800:'UMAXV',0x2e31a800:'UMINV',
+            0x0e303800:'SADDLV',0x2e303800:'UADDLV'}
+    if key in across:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if size<4 or (size==4 and total==16):
+            return Instruction('VACROSS',{'rd':rd,'rn':rn,'lane':size,
+                'bytes':total,'kind':across[key]})
     # Widening arithmetic and narrowing, with Q selecting the upper variant.
     key=w&0xbf20fc00
     widen={0x0e200000:'SADDL',0x2e200000:'UADDL',0x0e202000:'SSUBL',

@@ -185,3 +185,5 @@ Phases 09–11: vector SQADD/UQADD/SQSUB/UQSUB and SSHL/USHL now decode and lowe
 Phases 09–11: widening SADDL/UADDL/SSUBL/USUBL/SMULL/UMULL and narrowing XTN/SQXTN/UQXTN/SQXTUN, including upper-half *2 forms. Sticky QC, preserved low half for narrow *2, alias-safe results, bounded shifts and unsigned arithmetic. No scalar narrowing or other widening families claimed.
 
 Phases 09–11: immediate vector SHL/SSHR/USHR/SRSHR/URSHR/SSRA/USRA/SRSRA/URSRA/SLI/SRI. All valid immediate counts decoded; full-width shifts and rounded 64-bit lanes avoid undefined shifts and rounding overflow. Alias-safe, preserved flags. Representative encodings checked with Clang AArch64 assembler; differential native edge tests added.
+
+Phases 09–11: integer MLA/MLS, SMLAL/UMLAL/SMLSL/UMLSL and upper variants, ADDP/SMAXP/SMINP/UMAXP/UMINP, ADDV/SMAXV/SMINV/UMAXV/UMINV/SADDLV/UADDLV. Representative encodings verified with Clang AArch64 assembler. Differential fixtures cover legal arrangements, source/destination aliasing, wrapping arithmetic, widening and scalar upper-bit clearing. No floating-point reduction or indexed MAC variants claimed.

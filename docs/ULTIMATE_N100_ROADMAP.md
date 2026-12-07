@@ -176,3 +176,7 @@ Phases 09–11 follow-up: added ten widening/narrowing NEON families including *
 ### Phases 09–11: immediate NEON shifts
 
 [108/108 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47720282090) for prior saturating and widening/narrowing operations. Added eleven immediate shift families including rounded, accumulated and bit-insert forms; checked representative encodings with Clang AArch64 assembler. All legal immediate counts decoded in fixtures, with representative edge counts compiled and compared against Python integer semantics. CI pending. No title execution or renderer changes.
+
+### Phases 09–11: NEON multiply-accumulate and integer reductions
+
+Added eighteen vector instruction families for MAC, pairwise and across-vector reductions, including widening upper-half variants. Representative encodings assembled independently with Clang AArch64; native fixtures compare against Python integer references. CI pending. No live game execution or Block 3 changes.

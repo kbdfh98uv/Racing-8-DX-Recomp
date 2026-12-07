@@ -116,6 +116,15 @@ def lower(ins):
     elif op=='VSHIFT_IMM':
         kind=('SHL','SSHR','USHR','SRSHR','URSHR','SSRA','USRA','SRSRA','URSRA','SLI','SRI').index(o['kind'])
         out.append(f'aot_vec_shift_imm(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{o["amount"]},{kind});')
+    elif op=='VMAC':
+        kind=('MLA','MLS','SMLAL','UMLAL','SMLSL','UMLSL').index(o['kind'])
+        out.append(f'aot_vec_mac(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["lane"]},{int(o["upper"])},{kind});')
+    elif op=='VPAIR':
+        kind=('ADDP','SMAXP','SMINP','UMAXP','UMINP').index(o['kind'])
+        out.append(f'aot_vec_pair(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VACROSS':
+        kind=('ADDV','SMAXV','SMINV','UMAXV','UMINV','SADDLV','UADDLV').index(o['kind'])
+        out.append(f'aot_vec_across(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{kind});')
     elif op=='VWIDEN':
         kind=('SADDL','UADDL','SSUBL','USUBL','SMULL','UMULL').index(o['kind'])
         out.append(f'aot_vec_widen(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["lane"]},{int(o["upper"])},{kind});')

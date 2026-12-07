@@ -169,6 +169,53 @@ static inline void aot_vec_shift_imm(GuestContext*c,unsigned rd,unsigned rn,unsi
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* Integer multiply-accumulate. Widening *2 reads the upper source halves,
+ * while all widening forms accumulate into the full destination vector. */
+static inline void aot_vec_mac(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned bytes,int upper,unsigned op) {
+    uint64_t result[2]={0,0};
+    const int wide=op>=2;
+    const unsigned count=(wide?8:(upper?16:8))/bytes;
+    const unsigned dest_bytes=wide?bytes*2:bytes;
+    const uint64_t sign=UINT64_C(1)<<(bytes*8-1);
+    for(unsigned i=0;i<count;++i){
+        unsigned j=i+(wide&&upper?count:0);
+        uint64_t a=aot_lane(c->vreg[rn],bytes,j),b=aot_lane(c->vreg[rm],bytes,j);
+        uint64_t d=aot_lane(c->vreg[rd],dest_bytes,i);
+        if(wide&&!(op&1)){a=(a^sign)-sign;b=(b^sign)-sign;}
+        uint64_t product=a*b;
+        aot_set_lane(result,dest_bytes,i,(op==1||op>=4)?d-product:d+product);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline uint64_t aot_pair_value(uint64_t a,uint64_t b,unsigned bytes,unsigned op) {
+    if(!op)return a+b;
+    const uint64_t sign=op<=2?UINT64_C(1)<<(bytes*8-1):0;
+    const int less=(a^sign)<(b^sign);
+    return (op==2||op==4)?(less?a:b):(less?b:a);
+}
+static inline void aot_vec_pair(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    const unsigned half=total/(2*bytes);
+    for(unsigned i=0;i<2*half;++i){
+        unsigned r=i<half?rn:rm,j=(i%half)*2;
+        aot_set_lane(result,bytes,i,aot_pair_value(aot_lane(c->vreg[r],bytes,j),
+            aot_lane(c->vreg[r],bytes,j+1),bytes,op));
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline void aot_vec_across(GuestContext*c,unsigned rd,unsigned rn,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t value=0,result[2]={0,0};
+    const unsigned count=total/bytes;
+    const uint64_t sign=UINT64_C(1)<<(bytes*8-1);
+    for(unsigned i=0;i<count;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i);
+        if(op>=5)value+=op==5?(a^sign)-sign:a;
+        else if(!op)value+=a;
+        else value=i?aot_pair_value(value,a,bytes,op):a;
+    }
+    aot_set_lane(result,op>=5?2*bytes:bytes,0,value);
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 /* Widen from either 64-bit half; narrowing *2 preserves the destination's
  * low 64 bits. Local result storage permits source/destination overlap. */
 static inline void aot_vec_widen(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned bytes,int upper,unsigned op) {
