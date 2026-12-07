@@ -26,7 +26,7 @@ is certified. **Partial** means code exists but the gate remains open.
 | 05 | 1 | Closed | DM1/GW1 direct-memory and whole-image guards, checked bounds and explicit rejection; historical synthetic positive/negative evidence in [phase 7](PHASE7_BINARY_VALIDATION.md). Latest negative engine termination regression remains open in 07. |
 | 06 | 1 | Closed | AOT registry, native dispatch, publication and frontend callbacks without JIT; [dispatch CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47678465629), [frontend CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47702173022). |
 | 07 | 1 | Certification | Rebuild full Linux engine, fix corrupt-module termination regression, verify Windows build and private real-content boot with complete AOT coverage. Last engine CI [47702173045](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47702173045) failed its corrupt case (exit -9 after mismatch diagnostic); compilation and prior synthetic boots are not commercial boot proof. |
-| 08 | 2 | Partial | NSO/ELF reader, LZ4, symbols, SysV/GNU hash, RELA; complete required title formats/relocations, bounded malformed-input tests and real private module inventory. Standard RELR and restricted full-word REL implemented; other implicit classes remain unsupported; private title inventory still required. |
+| 08 | 2 | Closed | NSO/ELF parser, LZ4, symbols, SysV/GNU hash, RELA/REL/RELR and bounded malformed-input tests; private supplied title inventory passed 4/4 modules, 207399 relocations, zero errors or unsupported types. Scope is the supplied module set; any new module or update requires re-inventory. Production cross-module linker semantics remain in 12. |
 | 09 | 2 | Partial | AArch64 decoder, CFG, conservative indirect discovery, relocation index; recover bounded switch tables and all required targets, report unknowns without guessing. |
 | 10 | 2 | Partial | Deterministic native C lowering, entry wrappers, block fusion and ABI bridge; complete required semantics, deterministic builds and strict native production ABI integration. |
 | 11 | 2 | Partial | Scalar integer, NEON, FP and atomic coverage; differential tests including rounding, exceptions, exclusive/atomic memory behavior and title opcode inventory; zero unsupported reachable instructions for supported title modules. |
@@ -43,12 +43,12 @@ is certified. **Partial** means code exists but the gate remains open.
 ## Block status
 
 - Block 1 (01–07): six scoped implementation milestones closed, one certification open.
-- Block 2 (08–12): five partial; current development priority.
+- Block 2 (08–12): one closed, four partial; current development priority.
 - Block 3 (13–14): two partial.
 - Block 4 (15–17): three partial; preliminary optimizations are not measurements.
 - Block 5 (18–20): three pending.
 
-Totals: 6 closed / 10 partial / 1 certification / 3 pending. 30% of phase
+Totals: 7 closed / 9 partial / 1 certification / 3 pending. 35% of phase
 milestones closed, not 30% of code, effort or actual game readiness.
 
 ## Current evidence and next work
@@ -301,3 +301,7 @@ Added native signed SMOV and vector-element DUP, with reserved encoding checks, 
 ### Title-driven Block 2 coverage — private metadata audit
 
 The user provided four NSO modules for a local-only audit. No private executable bytes, symbol names, hashes, or derived disassembly were published. Independent local NSO metadata verification found 12/12 segment hashes matching, 207399 relocations across four modules, all types in the existing supported set, no duplicate or out-of-range relocation destinations, and matching SysV/GNU symbol counts. This is not execution of the exact repository parser; phase 08 remains open until its acceptance tool passes. Linear scan of executable segments (not CFG reachability or execution frequency) identified 11031 scalar FMOV-immediate, 7837 SIMD signed immediate addressing and 1297 SIMD register-offset candidates. Implemented these families with exact immediate bit expansion and checked native load/store/writeback; GCC/Clang differential tests cover all 512 FMOV constants, addressing modes, signed offsets, SP, aliasing, and load faults. CI pending. No game FPS or full coverage claim.
+
+### Phase 08 exit gate — CLOSED for supplied title modules
+
+Executed the exact NSO code path from inspect_image.py and exact inspect_exefs.py from b4d1793 in the local sandbox with the four user-supplied modules (rtld/main/subsdk0/sdk). Local source snapshots matched the retrieved lengths and FNV-1a checksums for the NSO portion and inventory script. The inventory command exited 0: metadata_supported=true, 4 parsed, 0 errors, 0 unsupported; 12 segments, 32775 symbols, 1571 imports, 207399 relocations (ABS64 31262, GLOB_DAT 1942, JUMP_SLOT 16801, RELATIVE 157394). Prior phase 08 synthetic acceptance had 87/87 passed; the prior independent suite [47743933933](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47743933933) passed 127/127. The private inputs and raw reports are not stored in the repository. Phase 08 closed for this supplied set; if title modules/version change, repeat inventory. Production-ready remains false; this does not certify CFG, exact linker parity, runtime, graphics or physical N100 performance. Phase 09–12 remain partial. The latest title-driven FMOV/SIMD changes have their own CI gate.
