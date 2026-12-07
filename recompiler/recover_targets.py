@@ -236,7 +236,7 @@ def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
     module-relative address definition. Calls, unknown writes, roots and
     excessive search work are barriers. No ABI callee-saved assumption.
     """
-    pending=[(pc,reg,0)]; visited=set(); answers=set()
+    pending=[(pc,reg,0)]; visited=set(); answers=set(); work=0
     while pending:
         at,r,delta=pending.pop()
         state=(at,r,delta)
@@ -246,6 +246,8 @@ def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
         parents=predecessors.get(at,())
         if not parents:return None
         for prev in parents:
+            work+=1
+            if work>budget:return None
             i=seen[prev]; op=i['op']; o=i['operands']
             if op in _ADDRESS_RD_OPS:
                 if o['rd']!=r:
