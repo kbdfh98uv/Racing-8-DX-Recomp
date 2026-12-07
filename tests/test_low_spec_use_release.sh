@@ -55,6 +55,7 @@ if bash "$bridge" "$app" "$build" "$profile" verify; then echo 'official profile
 export EXPECT_PROFILE="$tmp/candidate profile"
 [[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" setup --base private)" == $'--keep-originals\n--base\nprivate' ]]
 [[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" play)" == play ]]
+[[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" play-direct)" == play-direct ]]
 if KARTRECOMP_VALIDATED_ENGINE_DIR= bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" verify; then echo 'candidate profile used with official engine' >&2; exit 1; fi
 printf 'tampered\n' >> "$candidate/mk8d-engine"
 if bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" verify; then echo 'tampered engine accepted' >&2; exit 1; fi

@@ -47,6 +47,9 @@ grep -Fx -- '-march=x86-64' "$FAKE_CLANG_ARGS" >/dev/null
 grep -Fx -- '-mtune=gracemont' "$FAKE_CLANG_ARGS" >/dev/null
 "${run[@]}" play "$app" "$profile" | grep 'mode=play arch=auto tune=default batch=4'
 KARTRECOMP_NATIVE_TEX_BATCH=12 "${run[@]}" play-baseline "$app" "$profile" | grep 'mode=play arch=auto tune=default batch=unset'
+if "${run[@]}" play-direct "$app" "$profile"; then echo 'unvalidated direct launch accepted' >&2; exit 1; fi
+KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" play-direct "$app" "$profile" | grep 'mode=play-direct arch=auto tune=default batch=4'
+KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" play-direct-baseline "$app" "$profile" | grep 'mode=play-direct arch=auto tune=default batch=unset'
 printf 'KARTRECOMP_NATIVE_TEX_BATCH=16\n' > "$profile/config/kartrecomp/launch.env"
 if "${run[@]}" play "$app" "$profile"; then echo 'override accepted' >&2; exit 1; fi
 rm "$profile/config/kartrecomp/launch.env"

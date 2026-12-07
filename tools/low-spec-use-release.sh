@@ -4,7 +4,7 @@
 # No download, stamp override, replacement of official binaries or silent fallback.
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 2; }
-[[ $# -ge 4 ]] || die "usage: bash tools/low-spec-use-release.sh APPDIR BUILD_DIR PROFILE_DIR setup|verify|build|check|play [args...]"
+[[ $# -ge 4 ]] || die "usage: bash tools/low-spec-use-release.sh APPDIR BUILD_DIR PROFILE_DIR setup|verify|build|check|play|play-direct [args...]"
 app="$(realpath -e "$1")"
 build="$(realpath -e "$2")"
 profile="$(realpath -m "$3")"
@@ -16,7 +16,7 @@ case "$profile/" in
   "$app/"*|"$build/"*) die "Profile must be outside the AppDir and build tree";;
 esac
 case "$mode" in
-  setup|verify) tool="$build/app/kartrecomp-setup";;
+  setup|verify|play-direct) tool="$build/app/kartrecomp-setup";;
   build) tool="$build/app/kartrecomp-build";;
   check) tool="$build/app/kartrecomp-setup";;
   play) tool="$app/AppRun";;
@@ -136,4 +136,5 @@ case "$mode" in
   verify) [[ $# -eq 0 ]] || die "verify takes no additional arguments"; exec "${runner[@]}" verify;;
   build) exec "${runner[@]}" "$@";;
   play) [[ $# -eq 0 ]] || die "play takes no additional arguments"; exec "$tool" play;;
+  play-direct) [[ $# -eq 0 ]] || die "play-direct takes no additional arguments"; [[ -n "$candidate_identity" ]] || die "play-direct requires a validated fork engine"; exec "${runner[@]}" play-direct;;
 esac

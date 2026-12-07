@@ -115,6 +115,8 @@ jobs:
         run: bash tests/test_low_spec_use_release.sh
       - name: Ultimate N100 wrapper regression
         run: bash tests/test_ultimate_n100.sh
+      - name: Direct engine CLI exec replacement
+        run: bash tests/test_direct_engine_cli.sh build/app/kartrecomp-setup
       - name: Package validated Linux CLI
         run: bash tools/package-low-spec-cli.sh build dist-low-spec
       - uses: actions/upload-artifact@v4

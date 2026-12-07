@@ -17,6 +17,8 @@ Usage: bash tools/ultimate-n100.sh MODE APPDIR PROFILE [setup options]
   verify          mandatory static test boot on the same release
   play            candidate Intel ANV runtime profile
   play-baseline   clean baseline of the same runtime controls
+  play-direct     validated fork engine, no resident Qt launcher (clean single player)
+  play-direct-baseline  same direct engine, baseline runtime controls
 Optional KARTRECOMP_VALIDATED_ENGINE_DIR selects a matching, checksum-verified fork engine/exporter artifact.
 Use separate private profiles for build variants. No game data included.
 HELP
@@ -69,7 +71,7 @@ case "$mode" in
     # Keep original inputs, run the original strict verifier, and prepare GPU caches locally later.
     exec "${bridge[@]}" setup --skip-pipeline-precompile "$@"
     ;;
-  play|play-baseline)
+  play|play-baseline|play-direct|play-direct-baseline)
     [[ $# -eq 0 ]] || die "Unexpected extra arguments"
     # A launcher-file override can silently supersede the process-local profile.
     # Reject conflicting settings without editing the private profile.
@@ -89,8 +91,12 @@ if p.is_file():
         sys.exit("Conflicting launch.env keys; review manually: " + ", ".join(conflicts))
 PY
     variant=candidate
-    [[ "$mode" != play-baseline ]] || variant=baseline
-    exec python3 "$here/n100-anv-profile.py" "$variant" -- "${bridge[@]}" play
+    case "$mode" in *-baseline) variant=baseline;; esac
+    action=play
+    case "$mode" in
+      play-direct*) [[ -n "${KARTRECOMP_VALIDATED_ENGINE_DIR:-}" ]] || die "Direct launch requires KARTRECOMP_VALIDATED_ENGINE_DIR"; action=play-direct;;
+    esac
+    exec python3 "$here/n100-anv-profile.py" "$variant" -- "${bridge[@]}" "$action"
     ;;
   *) die "Unknown mode: $mode";;
 esac

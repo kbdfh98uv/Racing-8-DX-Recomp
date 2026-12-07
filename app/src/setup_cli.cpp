@@ -8,6 +8,15 @@
 #include <QFile>
 #include <QFileInfo>
 #include <cstdio>
+#ifdef Q_OS_LINUX
+#include <cerrno>
+#include <cstring>
+#include <vector>
+#include <unistd.h>
+#include <QDir>
+#include <QByteArray>
+#include "game_package.h"
+#endif
 
 #include "ctgp_convert.h"
 #include "menu_merge.h"
@@ -43,6 +52,61 @@ int main(int argc, char** argv) {
         std::printf("%d archive(s) written\n", n);
         return 0;
     }
+#ifdef Q_OS_LINUX
+    // Direct installed-game launch for a dedicated low-spec profile. Reuse the
+    // same package checks/arguments as the GUI; then replace this process so
+    // neither QtCore nor the launcher remains resident during gameplay.
+    if (a.value(0) == QLatin1String("play-direct")) {
+        if (a.size() != 1 || Storage::Missing()) {
+            std::fprintf(stderr, "usage: kartrecomp-setup play-direct (installed storage must be available)\n");
+            return 1;
+        }
+        const DataLayout layout = DataLayout::Default();
+        const BuilderPaths paths = BuilderPaths::Detect();
+        const auto package = GamePackage::Installed(layout, DataLayout::ConfigRoot(), paths.engine, paths.engineVersion);
+        const QString problems = package.problems();
+        if (!problems.isEmpty()) { std::fprintf(stderr, "%s\n", qPrintable(problems)); return 1; }
+        // This path does not prepare mods or merge UI archives; use the GUI
+        // for that work. The normal engine strict loader still runs.
+        auto env = package.launchEnvironment();
+        for (const char* key : {"XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+                                "KARTRECOMP_ENGINE", "KARTRECOMP_EXPORTER", "KARTRECOMP_APP_NAME"}) {
+            const QString name = QString::fromLatin1(key);
+            const QString expected = name == QLatin1String("KARTRECOMP_APP_NAME")
+                ? QStringLiteral("kartrecomp") : qEnvironmentVariable(key);
+            if (env.value(name) != expected) {
+                std::fprintf(stderr, "Refusing launch.env override of %s\n", key);
+                return 1;
+            }
+        }
+        if (layout.decrypted()) {
+            if (env.value("KARTRECOMP_DECRYPTED") != QLatin1String("1") ||
+                env.value("KARTRECOMP_ROMFS_DIR") != layout.decryptedRomfs()) {
+                std::fprintf(stderr, "Conflicting decrypted content settings\n"); return 1;
+            }
+        } else if (env.contains("KARTRECOMP_DECRYPTED") || env.contains("KARTRECOMP_ROMFS_DIR")) {
+            std::fprintf(stderr, "Unexpected decrypted content settings\n"); return 1;
+        }
+        // Store strings first, then construct stable pointer arrays.
+        std::vector<QByteArray> args, vars;
+        args.push_back(QFile::encodeName(package.executable()));
+        for (const auto& arg : package.launchArguments(false)) args.push_back(arg.toLocal8Bit());
+        for (const auto& var : env.toStringList()) vars.push_back(var.toLocal8Bit());
+        std::vector<char*> argv_exec, env_exec;
+        for (auto& arg : args) argv_exec.push_back(arg.data());
+        for (auto& var : vars) env_exec.push_back(var.data());
+        argv_exec.push_back(nullptr); env_exec.push_back(nullptr);
+        if (!QDir::setCurrent(package.workingDirectory())) {
+            std::fprintf(stderr, "Cannot enter selected engine directory\n"); return 1;
+        }
+        std::fprintf(stderr, "Direct engine: %s (ABI stamp %s)\n",
+                     qPrintable(package.executable()), qPrintable(paths.engineVersion));
+        std::fflush(stderr);
+        ::execve(argv_exec[0], argv_exec.data(), env_exec.data());
+        std::fprintf(stderr, "Cannot execute selected engine: %s\n", std::strerror(errno));
+        return 1;
+    }
+#endif
     // Re-run the normal test boot on an already built, transferred installation without exporting or compiling again.
     if (a.value(0) == QLatin1String("verify")) {
         if (a.size() != 1 || Storage::Missing()) {
