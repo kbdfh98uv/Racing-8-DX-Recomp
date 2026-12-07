@@ -3,6 +3,8 @@
 name: Windows engine
 on:
   workflow_dispatch:
+  push:
+    branches: [ab/windows-354e375]
 permissions:
   contents: read
 jobs:
