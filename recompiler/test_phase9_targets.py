@@ -79,10 +79,9 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
 
     def test_compact_predecessors_preserve_joins_and_address_zero(self):
-        edges={0:[dict(target=4,kind='fallthrough'),dict(target=8,kind='branch'),
-                  dict(target=4,kind='branch'),dict(target=16,kind='branch')],
-               12:[dict(target=4,kind='branch'),dict(target=4,kind='fallthrough')],
-               20:[dict(target=4,kind='branch'),dict(target=8,kind='call')]}
+        edges={0:[(4,'fallthrough'),(8,'branch'),(4,'branch'),(16,'branch')],
+               12:[(4,'branch'),(4,'fallthrough')],
+               20:[(4,'branch'),(8,'call')]}
         index=cfg._predecessors(edges)
         self.assertEqual(index.get(4),[0,12,20])
         self.assertEqual(index.get(8),[0,20])
@@ -91,6 +90,18 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertIsNone(index.only(4))
         self.assertIsNone(index.get(28))
         self.assertEqual(index.get(28,()),())
+
+    def test_compact_edges_keep_public_successor_order_and_kind(self):
+        # CBZ W0,+4 reaches the same address via two distinct edge kinds.
+        # The successor list keeps both in discovery order; RET has none.
+        im=fixture([0x34000020,0xd65f03c0])
+        full=discover(im)
+        self.assertEqual(full['blocks'],[
+            dict(start=0,pcs=[0],successors=[
+                dict(target=4,kind='branch'),dict(target=4,kind='fallthrough')]),
+            dict(start=4,pcs=[4],successors=[]),
+        ])
+        self.assertEqual(discover(im,build_blocks=False)['blocks'],[])
 
     def test_predecessors_reused_when_edges_stable(self):
         # ADR X3,+8; BR X3; RET.

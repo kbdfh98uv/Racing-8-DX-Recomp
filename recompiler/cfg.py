@@ -41,8 +41,8 @@ def _predecessors(edges):
     # source are contiguous, so repeated sources can be deduplicated in O(1).
     result={}
     for src,targets in edges.items():
-        for edge in targets:
-            dst=edge['target']; parents=result.get(dst)
+        for dst,_ in targets:
+            parents=result.get(dst)
             if parents is None:result[dst]=src
             elif isinstance(parents,int):
                 if parents!=src:result[dst]=[parents,src]
@@ -64,11 +64,13 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     require(all(executable_pc(pc) for pc in roots),'invalid executable root')
     queue=deque(sorted(roots)); queued=set(roots)
     functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]; indirect_pcs=[]
+    # Keep internal edges as compact (target, kind) pairs. Only block exits
+    # need the public dictionary form; coverage-only audits build no blocks.
     def add(src,dst,kind):
         if dst is None or not executable_pc(dst):
             unresolved.append(dict(pc=src,target=dst,kind=kind))
             return
-        edges[src].append(dict(target=dst,kind=kind))
+        edges[src].append((dst,kind))
         if dst not in seen and dst not in queued:
             queue.append(dst);queued.add(dst)
         if kind!='fallthrough':leaders.add(dst)
@@ -81,7 +83,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
             pcs=list(range(pc-4*(count-1),pc+1,4))
             if not all(p in seen for p in pcs):continue
             if any(cur in roots or predecessors.only(cur)!=prev
-                   or [e for e in edges[prev] if e['target']==cur]!=[dict(target=cur,kind='fallthrough')]
+                   or [e for e in edges[prev] if e[0]==cur]!=[(cur,'fallthrough')]
                    for prev,cur in zip(pcs,pcs[1:])):continue
             if count in (6,7):
                 targets=recover_shared_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
@@ -177,17 +179,17 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     retracted=False
     for pc,dst in list(recovered.items()):
         if indirect_target(pc,predecessors)!=dst:
-            edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
+            edges[pc]=[e for e in edges[pc] if e[1]=='fallthrough' or e[0]!=dst]
             del recovered[pc]
             retracted=True
     for pc,targets in list(recovered_tables.items()):
         if switch_targets(pc,predecessors)!=targets:
-            edges[pc]=[e for e in edges[pc] if e['kind']!='branch' or e['target'] not in targets]
+            edges[pc]=[e for e in edges[pc] if e[1]!='branch' or e[0] not in targets]
             del recovered_tables[pc]
             retracted=True
     for pc,targets in list(recovered_sets.items()):
         if indirect_set(pc,predecessors)!=targets:
-            edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target'] not in targets]
+            edges[pc]=[e for e in edges[pc] if e[1]=='fallthrough' or e[0] not in targets]
             del recovered_sets[pc]
             retracted=True
     resolved_pcs=recovered.keys()|recovered_tables.keys()|recovered_sets.keys()
@@ -205,7 +207,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         pc=u['pc']; start=pc-12
         if start<0 or not all(p in seen for p in range(start,pc+1,4)):continue
         if any(cur in roots or predecessors.only(cur)!=cur-4
-               or edges[cur-4]!=[dict(target=cur,kind='fallthrough')]
+               or edges[cur-4]!=[(cur,'fallthrough')]
                for cur in range(start+4,pc+1,4)):continue
         candidate=recognize_plt(image,start,relocations)
         if candidate is not None:plt.append(candidate)
@@ -233,7 +235,10 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 nxt=(pc+4)&MASK
                 if seen[pc]['flow']!='next' or nxt in leaders or nxt not in seen:break
                 pc=nxt
-            blocks.append(dict(start=start,pcs=pcs,successors=edges[pcs[-1]]))
+            # Each exit is emitted once; release its internal representation
+            # rather than retaining both forms until discovery returns.
+            successors=[dict(target=dst,kind=kind) for dst,kind in edges.pop(pcs[-1])]
+            blocks.append(dict(start=start,pcs=pcs,successors=successors))
         require(len(assigned)==len(seen),'unassigned reachable instruction')
     return dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
                 instructions=[seen[pc] for pc in sorted(seen)],

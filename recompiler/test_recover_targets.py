@@ -9,8 +9,8 @@ class RecoverTests(unittest.TestCase):
         from cfg import _predecessors, coverage_summary
         # A source may have two edges to the same destination; this must
         # not manufacture a second predecessor at a join.
-        edges={0:[dict(target=4,kind='branch'),dict(target=4,kind='fallthrough')],
-               8:[dict(target=4,kind='branch')],12:[dict(target=16,kind='fallthrough')]}
+        edges={0:[(4,'branch'),(4,'fallthrough')],
+               8:[(4,'branch')],12:[(16,'fallthrough')]}
         result=_predecessors(edges)
         self.assertEqual(set(result[4]),{0,8})
         self.assertEqual(result[16],(12,))

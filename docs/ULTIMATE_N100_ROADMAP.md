@@ -723,3 +723,15 @@ address zero remains a valid predecessor. A synthetic 280,001-slot offline
 audit had the same complete graph digest in six fresh processes. Median
 Linux peak RSS was 256,200 -> 243,064 KiB (12.8 MiB less). This does not
 measure private-title audit memory, game RAM or physical N100 performance.
+
+### Phase 09: compact offline CFG edges
+
+Use `(target, kind)` pairs internally and keep the public successor objects
+and their order unchanged. Materialize those objects only at block exits.
+In two synthetic 280,001-slot fixtures (three fresh Linux processes per
+version and fixture), graph digests matched across versions. Peak RSS
+medians for coverage-only discovery fell from 243,084 to 207,756 KiB
+(34.5 MiB, 14.5%). A branch-heavy fixture with public block output stayed
+within 120 KiB of baseline (398,624 vs 398,744 KiB). Another 500 seeded
+graph comparisons matched with and without block output. These are
+offline measurements, not title, race, or physical N100 results.
