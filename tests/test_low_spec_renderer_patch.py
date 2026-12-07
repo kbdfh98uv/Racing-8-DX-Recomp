@@ -58,7 +58,27 @@ def main():
         apply('texture-input-prefill.patch', (patches / '0036-low-spec-texture-input-prefill.patch').read_text())
         apply('pipeline-cache-io.patch', (patches / '0037-low-spec-pipeline-cache-io.patch').read_text())
         apply('prefetch-batch-reuse.patch', (patches / '0038-low-spec-prefetch-batch-reuse.patch').read_text())
+        apply('texture-id-bitmap.patch', (patches / '0039-low-spec-texture-id-bitmap.patch').read_text())
+        apply('vertex-layout-cache.patch', (patches / '0040-low-spec-vertex-layout-cache.patch').read_text())
+        apply('pipeline-prebuild-settle.patch', (patches / '0041-low-spec-pipeline-prebuild-settle.patch').read_text())
         source = (root / RENDERER).read_text()
+        layout_begin = source.index('    static constexpr u32 kZeroStream')
+        layout_end = source.index('    // ------------------------------------------------------------- programs', layout_begin)
+        bitmap_begin = source.index('    class TextureIdSet {')
+        bitmap_end = source.index('    /// Translates the frame', bitmap_begin)
+        settle_begin = source.index('    static u32 RemainingPrebuildFrames(')
+        settle_end = source.index('    bool PrebuildPipelines(', settle_begin)
+        fixture = (ROOT / 'tests/layout_prebuild_fixture.cpp').read_text()
+        fixture = fixture.replace('/* EXACT_LAYOUT */', source[layout_begin:layout_end])
+        fixture = fixture.replace('/* EXACT_BITMAP */', source[bitmap_begin:bitmap_end])
+        fixture = fixture.replace('/* EXACT_SETTLE */', source[settle_begin:settle_end])
+        layout_test = root / 'layout_prebuild.cpp'
+        layout_test.write_text(fixture)
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(layout_test), '-o', str(root / 'layout_prebuild_test')], check=True)
+        for enabled in ('0', '1'):
+            subprocess.run([str(root / 'layout_prebuild_test')],
+                           env=dict(os.environ, KARTRECOMP_NATIVE_LAYOUT_CACHE=enabled), check=True, timeout=120)
         start_prefetch = source.index('    void PrefetchTextures(')
         end_prefetch = source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'
@@ -734,7 +754,7 @@ int main() {
                         '-Werror', str(state_test), '-o', str(root / 'state_test')], check=True)
         subprocess.run([str(root / 'state_test')], check=True)
         assert 'ComputeVertexLayout(' not in source
-        assert 'ComputeVertexLayoutInto(it->second.stages.front(), st, layout);' in source
+        assert 'CachedVertexLayout(it->second.stages.front(), st);' in source
         assert 'results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);' in source
         assert 'cbs.attachmentCount = color_count;' in source
         assert 'prci.colorAttachmentCount = color_count;' in source
@@ -810,7 +830,7 @@ int main() {
                         '-Werror', str(key_test), '-o', str(root / 'key_test')], check=True)
         subprocess.run([str(root / 'key_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
-        assert 'std::unordered_set<u32> seen_ids;' in source
+        assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
         assert 'std::unordered_set<std::string> queued;' in source
         test = root / 'test.cpp'

@@ -1,0 +1,99 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -25,6 +25,7 @@
+ #include <array>
+ #include <atomic>
+ #include <bit>
++#include <bitset>
+ #if defined(__x86_64__) || defined(_M_X64)
+ #include <emmintrin.h>
+ #endif
+@@ -3432,6 +3433,52 @@
+         }
+     }
+ 
++    // Layouts depend only on shader input reads and the two vertex declarations.
++    // Bounded cache shared by pipeline prebuild and recording; no Vulkan handles
++    // or guest pointers are retained. A hash selects a slot, never proves equality.
++    struct VertexLayoutEntry {
++        bool valid = false;
++        std::bitset<512> loads;
++        std::vector<u32> attribs, streams;
++        VertexLayout layout;
++    };
++
++    const VertexLayout& CachedVertexLayout(const ProgramEntry::Stage& vs, const DrawState& st) {
++        static const bool enabled = [] {
++            const char* v = std::getenv("KARTRECOMP_NATIVE_LAYOUT_CACHE");
++            return v && *v == '1';
++        }();
++        if (!enabled || vs.stage != Shader::Stage::VertexB ||
++            st.attribs.size() > 32 || st.streams.size() > 32) {
++            ComputeVertexLayoutInto(vs, st, draw_layout);
++            return draw_layout;
++        }
++        // Mix a few declaration words and the shader address for distribution.
++        // Even shader-address reuse or arbitrary collisions cannot return stale data.
++        u64 hash = vs.data ^ (vs.data >> 17);
++        const auto mix = [&hash](const std::vector<u32>& words) {
++            hash = hash * 0x9e3779b185ebca87ULL + words.size();
++            if (!words.empty()) {
++                hash = hash * 0x9e3779b185ebca87ULL + words.front();
++                hash = hash * 0x9e3779b185ebca87ULL + words[words.size() / 2];
++                hash = hash * 0x9e3779b185ebca87ULL + words.back();
++            }
++        };
++        mix(st.attribs);
++        mix(st.streams);
++        auto& entry = vertex_layout_cache[(hash ^ (hash >> 32)) & (vertex_layout_cache.size() - 1)];
++        if (!entry.valid || entry.loads != vs.info.loads.mask ||
++            entry.attribs != st.attribs || entry.streams != st.streams) {
++            entry.valid = false;
++            entry.loads = vs.info.loads.mask;
++            entry.attribs.assign(st.attribs.begin(), st.attribs.end());
++            entry.streams.assign(st.streams.begin(), st.streams.end());
++            ComputeVertexLayoutInto(vs, st, entry.layout);
++            entry.valid = true;
++        }
++        return entry.layout;
++    }
++
+     // ------------------------------------------------------------- programs
+     /// Hardware cbuf 1 for an NVN shader: its data address plus the u32 at +0x700
+     /// of the shader's control section. Matches the emulated GPU's cbuf 1 binds
+@@ -3740,7 +3787,6 @@
+         // Reuse lookup storage across draws; only new jobs own copies.
+         std::vector<u64> program_key;
+         std::string key;
+-        VertexLayout layout;
+         DrawState st = persistent_state;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -3783,7 +3829,7 @@
+                 if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) break;
+                 const auto topology = MapTopology(static_cast<u32>(c.args[0]));
+                 if (!topology) break;
+-                ComputeVertexLayoutInto(it->second.stages.front(), st, layout);
++                const auto& layout = CachedVertexLayout(it->second.stages.front(), st);
+                 PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+                 if (pipelines.contains(key) || !queued.insert(key).second) break;
+                 // Only misses own vertex descriptions. Stream indices are needed
+@@ -4913,8 +4959,7 @@
+         }
+ 
+         // Vertex input: the attributes the vertex shader reads, one upload per stream.
+-        ComputeVertexLayoutInto(prog->stages.front(), st, draw_layout);
+-        const VertexLayout& layout = draw_layout;
++        const VertexLayout& layout = CachedVertexLayout(prog->stages.front(), st);
+         const auto& attrs = layout.attrs;
+         const auto& binds = layout.binds;
+         auto& vb_buffers = draw_vb_buffers;
+@@ -11015,6 +11060,7 @@
+         u64 offset;
+     };
+     VertexLayout draw_layout;
++    std::array<VertexLayoutEntry, 64> vertex_layout_cache;
+     std::vector<VkBuffer> draw_vb_buffers;
+     std::vector<VkDeviceSize> draw_vb_offsets;
+     std::vector<VkWriteDescriptorSet> draw_writes;

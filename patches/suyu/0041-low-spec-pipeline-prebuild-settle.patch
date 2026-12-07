@@ -1,0 +1,52 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3796,7 +3796,13 @@
+     /// course's first frame needs a few hundred, which serially cost several
+     /// hundred ms in the driver. Walks the frame with the same state handling as
+     /// the recording loop, so the keys are the ones Draw will look up.
+-    void PrebuildPipelines(const Frame& frame) {
++    // A quiet prebuild walk can retire its speculative warmup early. Draw's
++    // existing on-demand pipeline creation remains authoritative on every miss.
++    static u32 RemainingPrebuildFrames(u32 remaining, bool found_new, bool always, bool fast_settle) {
++        return fast_settle && !always && !found_new ? std::min(remaining, 1u) : remaining;
++    }
++
++    bool PrebuildPipelines(const Frame& frame) {
+         struct Job {
+             std::string key;
+             const ProgramEntry* prog;
+@@ -3866,7 +3872,7 @@
+         }
+         static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
+         if (jobs.size() < 2 || no_parallel) {
+-            return;
++            return !jobs.empty();
+         }
+         std::vector<VkPipeline> results(jobs.size());
+         const u32 count = BoundedMemorySetting(
+@@ -3880,6 +3886,7 @@
+             if (!results[i]) ++pipeline_failures;
+             pipelines.emplace(std::move(jobs[i].key), results[i]);
+         }
++        return true;
+     }
+ 
+     /// A texture the frame binds that is neither uploaded yet nor a native render
+@@ -9753,9 +9760,15 @@
+                 prebuild_frames_left = 30;
+             }
+             pipeline_missed = false;
++            static const bool fast_settle = [] {
++                const char* v = std::getenv("KARTRECOMP_NATIVE_PREBUILD_SETTLE");
++                return v && *v == '1';
++            }();
+             if (prebuild_frames_left > 0) {
+                 --prebuild_frames_left;
+-                PrebuildPipelines(frame);
++                const bool found_new = PrebuildPipelines(frame);
++                prebuild_frames_left = RemainingPrebuildFrames(prebuild_frames_left, found_new,
++                                                               always_prebuild, fast_settle);
+             }
+         }
+         // The prebuild walked the whole frame (creating the targets in their classes): the real pass starts over.
