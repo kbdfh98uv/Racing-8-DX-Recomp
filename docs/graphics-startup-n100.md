@@ -36,19 +36,28 @@ The existing nvnWindowInitialize log reports the actual image count.
 One RGBA8 image is 7.91 MiB at 1920x1080 or 3.52 MiB at 1280x720, before
 alignment, tiling, or other storage overhead.
 
-KARTRECOMP_LOW_SPEC_RT_TRACE=1 records up to 128 full-HD Size2D callsites.
-KARTRECOMP_LOW_SPEC_RT=720 or =540 enables an additional experiment with both
-KARTRECOMP_NATIVE_DEVICE_CONTEXT=1 and KARTRECOMP_LOW_SPEC=1. It changes
-actual guest NVN setter arguments, not merely host descriptors, only at the
-listed GBuffer/PrevFrameBuffer dimension addresses if the live caller is a
-BLR and the tracked builder is unbound, 2D, single-level and non-MSAA.
-No match means no change. This is intentionally not a blanket texture resize.
-The supplied offsets describe dimension sites; the original NSO instructions
-and whether these are direct Size2D callsites are not independently available.
-If no eligible call is observed, use the trace to locate the true callsites
-and dimension producers. Existing storage sizing/alignment is left to NVN;
-preallocated upstream pools might not shrink. Bloom, shadow maps, UI/fonts,
-and other sites are not selected. No automatic scaling of viewport/scissor,
-copy extents, shader constants or temporal history is asserted; verify these
-before treating the experimental flag as safe for production. The default
-internal render target mode is off. No real title or N100 savings certified.
+Internal RT mode (720 or 540) now uses the five supplied callers of
+main+0x680c04, not presentation SetSize2D. The runtime signature requires
+each BL to target the helper, two direct LDRH W1 loads from descriptor
+offsets 8 and 10 into the respective setter calls, and a MOV from an
+argument register into their shared preserved base register.
+A mismatch does not modify guest memory. TRACE=1 logs signature status
+and recognized descriptor extents; no original instruction dump was supplied.
+Only native exclusive mode with the experimental bridge and low-spec enabled
+can modify descriptors. Half-size targets scale by the same ratio (960x540
+to 640x360 or 480x270). Probes 128x128 are never selected. A scoped record
+correlates both setters; only successfully initialized, decoded matching
+2D textures are tagged. The original NVN sizing/alignment is unchanged.
+A descriptor changed at helper entry cannot shrink a pool allocated before
+that entry; actual allocation order and size need a title trace. Pool bytes
+are logged, not represented as individual texture storage size.
+
+The four viewport/scissor handlers use per-command-buffer attachment
+provenance. Mixed, unknown or nontrivial views disable scaling. Begin/end
+recording and nested command calls invalidate the bound state. Full original
+rectangles are transformed, already reduced full rectangles are untouched.
+Partial rectangles are ambiguous and require
+KARTRECOMP_LOW_SPEC_RT_PARTIAL_RECTS=1 for endpoint-based scaling.
+No guest array pointers are modified; rect handling is native exclusive only.
+Copy regions, temporal shader constants, viewport order before target binding,
+and actual allocation savings still need title testing. No N100 certification.

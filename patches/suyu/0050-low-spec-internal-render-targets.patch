@@ -1,50 +1,296 @@
 diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
 --- a/src/core/nvn_host/nvn_host.cpp
 +++ b/src/core/nvn_host/nvn_host.cpp
-@@ -30,4 +30,6 @@
+@@ -28,7 +28,8 @@
+ #include "common/kart_re_log.h"
+ #include <fmt/format.h>
  #include "common/logging/log.h"
- #include "core/arm/recomp/host_hooks.h"
-+#include "core/arm/recomp/kart_hook_trace.h"
-+#include "core/arm/recomp/graphics/RenderTargetBudget.h"
+-#include "core/arm/recomp/host_hooks.h"
++#include "core/arm/recomp/host_hooks.h"
++#include "core/arm/recomp/graphics/DeviceContextBridge.h"
  #include "core/core.h"
  #include "core/memory.h"
-@@ -624,5 +626,39 @@
-     h["nvnTextureBuilderSetSize2D"] = [](HookContext& ctx, State& s) {
-         auto& b = s.texture_builders[ctx.x[0]];
-+        // Experimental and separately opt-in: do not resize arbitrary 1080p textures.
-+        // Modify the actual guest setter arguments before NVN computes storage.
-+        namespace RT = Core::NativeGameFns::RenderTargetBudget;
-+        static const unsigned mode = [] {
-+            const char* low = std::getenv("KARTRECOMP_LOW_SPEC");
-+            const char* bridge = std::getenv("KARTRECOMP_NATIVE_DEVICE_CONTEXT");
-+            const char* scale = std::getenv("KARTRECOMP_LOW_SPEC_RT");
-+            return low && std::strcmp(low, "1") == 0 && bridge &&
-+                   std::strcmp(bridge, "1") == 0 && scale ? RT::Mode(scale) : 0u;
-+        }();
-+        static const bool trace = [] {
-+            const char* value = std::getenv("KARTRECOMP_LOW_SPEC_RT_TRACE");
-+            return value && std::strcmp(value, "1") == 0;
-+        }();
-+        if ((mode || trace) && Arg32(ctx, 1) == 1920 && Arg32(ctx, 2) == 1080) {
-+            const u64 base = Core::KartHookTrace::MainBase();
-+            const u64 lr = ctx.x[30];
-+            const u64 site = base && lr >= base && lr - base >= 4 ? lr - base - 4 : 0;
-+            const bool unbound = b.pool == 0 && b.offset == 0 && b.target == 1 &&
-+                                 b.depth == 1 && b.levels == 1 && b.samples <= 1;
-+            u32 instruction = 0;
-+            if (RT::Candidate(site) && Mem(ctx).IsValidVirtualAddressRange(lr - 4, 4))
-+                instruction = Mem(ctx).Read32(lr - 4);
-+            RT::Extent extent{Arg32(ctx, 1), Arg32(ctx, 2)};
-+            const bool scaled = RT::Scale(mode, site, instruction, unbound, extent);
-+            if (scaled) {
-+                ctx.x[1] = extent.width;
-+                ctx.x[2] = extent.height;
+ #include "core/nvn_host/shader_translate.h"
+@@ -36,7 +37,9 @@
+ namespace Core::NvnHost {
+ namespace {
+ 
+-using RecompHooks::HookContext;
++using RecompHooks::HookContext;
++namespace RT = Core::NativeGameFns::RenderTargetBudget;
++using Core::NativeGameFns::InternalTargetMode;
+ 
+ // ---- Reconstructed state ----------------------------------------------------
+ 
+@@ -71,7 +74,11 @@
+     std::shared_mutex range_lock;
+     std::atomic<Core::System*> system_ptr{nullptr};
+     std::unordered_map<u64, TextureDesc> texture_builders;
+-    std::unordered_map<u64, TextureDesc> textures;
++    std::unordered_map<u64, TextureDesc> textures;
++    struct RtBuilder { RT::Change change{}; bool width{}, height{}; };
++    std::unordered_map<u64, RtBuilder> rt_builders;
++    std::unordered_map<u64, RT::Change> rt_textures;
++    std::unordered_map<u64, RT::Change> rt_bound;
+     std::unordered_map<u64, MemoryPool> pool_builders;
+     std::unordered_map<u64, MemoryPool> pools;
+     /// Pools the game has finalized, kept readable for a moment (see the nvnMemoryPoolFinalize hook): key in `pools`, time of the finalize.
+@@ -610,24 +617,42 @@
+     };
+ 
+     // Texture builders and textures
+-    h["nvnTextureBuilderSetDefaults"] = [](HookContext& ctx, State& s) {
+-        s.texture_builders[ctx.x[0]] = {};
++    h["nvnTextureBuilderSetDefaults"] = [](HookContext& ctx, State& s) {
++        s.texture_builders[ctx.x[0]] = {};
++        if (InternalTargetMode()) s.rt_builders.erase(ctx.x[0]);
+     };
+     TextureBuilderField(h, "nvnTextureBuilderSetTarget", &TextureDesc::target);
+     TextureBuilderField(h, "nvnTextureBuilderSetFormat", &TextureDesc::format);
+-    TextureBuilderField(h, "nvnTextureBuilderSetWidth", &TextureDesc::width);
+-    TextureBuilderField(h, "nvnTextureBuilderSetHeight", &TextureDesc::height);
++    const auto dimension = [](bool width) {
++        return [width](HookContext& ctx, State& s) {
++            auto& b = s.texture_builders[ctx.x[0]];
++            (width ? b.width : b.height) = Arg32(ctx, 1);
++            if (!InternalTargetMode()) return;
++            const auto change = Core::NativeGameFns::ScaledSetter(ctx, width);
++            if (!RT::Active(change)) {
++                s.rt_builders.erase(ctx.x[0]);
++                return;
 +            }
-+            static std::atomic<unsigned> reported{0};
-+            if (scaled || ((trace || mode) && reported.fetch_add(1, std::memory_order_relaxed) < 128))
-+                LOG_INFO(Core_ARM, "N100 RT Size2D main+{:#x}, instruction {:#x}, target {}, format {}, unbound {}, {}x{}, scaled {}",
-+                         site, instruction, b.target, b.format, unbound, extent.width, extent.height, scaled);
-+        }
++            auto& tracked = s.rt_builders[ctx.x[0]];
++            if (tracked.change != change) tracked = {change, false, false};
++            (width ? tracked.width : tracked.height) = true;
++        };
++    };
++    h["nvnTextureBuilderSetWidth"] = dimension(true);
++    h["nvnTextureBuilderSetHeight"] = dimension(false);
+     TextureBuilderField(h, "nvnTextureBuilderSetDepth", &TextureDesc::depth);
+     TextureBuilderField(h, "nvnTextureBuilderSetLevels", &TextureDesc::levels);
+     TextureBuilderField(h, "nvnTextureBuilderSetSamples", &TextureDesc::samples);
+     TextureBuilderField(h, "nvnTextureBuilderSetFlags", &TextureDesc::flags);
+-    h["nvnTextureBuilderSetSize2D"] = [](HookContext& ctx, State& s) {
+-        auto& b = s.texture_builders[ctx.x[0]];
++    h["nvnTextureBuilderSetSize2D"] = [](HookContext& ctx, State& s) {
++        if (InternalTargetMode()) s.rt_builders.erase(ctx.x[0]);
++        auto& b = s.texture_builders[ctx.x[0]];
          b.width = Arg32(ctx, 1);
          b.height = Arg32(ctx, 2);
      };
+-    h["nvnTextureBuilderSetSize3D"] = [](HookContext& ctx, State& s) {
+-        auto& b = s.texture_builders[ctx.x[0]];
++    h["nvnTextureBuilderSetSize3D"] = [](HookContext& ctx, State& s) {
++        if (InternalTargetMode()) s.rt_builders.erase(ctx.x[0]);
++        auto& b = s.texture_builders[ctx.x[0]];
+         b.width = Arg32(ctx, 1);
+         b.height = Arg32(ctx, 2);
+         b.depth = Arg32(ctx, 3);
+@@ -640,17 +665,32 @@
+     h["nvnTextureInitialize"] = [](HookContext& ctx, State& s) {
+         TextureDesc d = s.texture_builders[ctx.x[1]];
+         d.valid = true;
+-        s.textures[ctx.x[0]] = d;
+-        // Calibrate the struct decoder against what the builder said.
+-        RecompHooks::TrapReturn(ctx, [tex = ctx.x[0], d](HookContext& ret) {
++        s.textures[ctx.x[0]] = d;
++        RT::Change change{};
++        if (InternalTargetMode()) {
++            s.rt_textures.erase(ctx.x[0]);
++            if (const auto it = s.rt_builders.find(ctx.x[1]); it != s.rt_builders.end() &&
++                it->second.width && it->second.height && d.target == 1 && d.depth == 1 &&
++                d.levels == 1 && d.samples <= 1 && d.width == it->second.change.to.width &&
++                d.height == it->second.change.to.height) change = it->second.change;
++        }
++        // Calibrate the struct decoder against what the builder said.
++        RecompHooks::TrapReturn(ctx, [tex = ctx.x[0], d, change](HookContext& ret) {
+             const TextureDesc decoded = DecodeTextureStruct(Mem(ret), tex);
+             auto& st = S();
+             (decoded == d ? st.decode_matches : st.decode_mismatches)++;
+             // The struct also carries the storage's GPU address, which gives the
+             // pool's GPU base: what GPU-address -> guest-memory translation needs.
+             const u64 gpu = Mem(ret).Read64(tex + kTextureGpuAddress);
+-            std::scoped_lock lock{st.lock};
+-            if (const auto it = st.pools.find(d.pool); it != st.pools.end() && gpu > d.offset) {
++            std::scoped_lock lock{st.lock};
++            if (RT::Active(change) && ret.x[0] && decoded == d) {
++                st.rt_textures[tex] = change;
++                const auto pool = st.pools.find(d.pool);
++                LOG_INFO(Core_ARM, "N100 RT: initialized {:#x} {}x{} -> {}x{}, pool bytes {:#x}",
++                         tex, change.from.width, change.from.height, change.to.width, change.to.height,
++                         pool == st.pools.end() ? 0 : pool->second.size);
++            }
++            if (const auto it = st.pools.find(d.pool); it != st.pools.end() && gpu > d.offset) {
+                 auto& bases = it->second.gpu_bases;
+                 const u64 derived = gpu - d.offset;
+                 const bool agree = std::find(bases.begin(), bases.end(), derived) != bases.end();
+@@ -662,7 +702,10 @@
+             }
+         });
+     };
+-    h["nvnTextureFinalize"] = [](HookContext& ctx, State& s) { s.textures.erase(ctx.x[0]); };
++    h["nvnTextureFinalize"] = [](HookContext& ctx, State& s) {
++        s.textures.erase(ctx.x[0]);
++        if (InternalTargetMode()) s.rt_textures.erase(ctx.x[0]);
++    };
+ 
+     // Window
+     h["nvnWindowBuilderSetTextures"] = [](HookContext& ctx, State& s) {
+@@ -687,15 +730,24 @@
+     };
+ 
+     // Command recording
+-    h["nvnCommandBufferBeginRecording"] = [](HookContext& ctx, State& s) {
+-        auto& list = s.recording[ctx.x[0]];
++    h["nvnCommandBufferBeginRecording"] = [](HookContext& ctx, State& s) {
++        if (InternalTargetMode()) s.rt_bound.erase(ctx.x[0]);
++        auto& list = s.recording[ctx.x[0]];
+         list.clear();
+         s.recording_generation.fetch_add(1, std::memory_order_release);
+         if (const auto it = s.recorded_size.find(ctx.x[0]); it != s.recorded_size.end()) list.reserve(it->second + it->second / 8);
+     };
+-    h["nvnCommandBufferSetRenderTargets"] = [](HookContext& ctx, State& s) {
+-        Command c{.op = Op::SetRenderTargets};
+-        const u32 count = Arg32(ctx, 1);
++    h["nvnCommandBufferSetRenderTargets"] = [](HookContext& ctx, State& s) {
++        Command c{.op = Op::SetRenderTargets};
++        const u32 count = Arg32(ctx, 1);
++        RT::Binding binding;
++        const bool track = InternalTargetMode() != 0;
++        const auto add = [&](u64 texture, bool plain) {
++            if (!track || !texture) return;
++            const auto it = s.rt_textures.find(texture);
++            binding.Add(plain && it != s.rt_textures.end() ? it->second : RT::Change{});
++        };
++        if (count > 8) binding.Add({});
+         for (u32 i = 0; i < count && i < 8; ++i) {
+             c.MutableEx().colors.push_back(ResolveTexture(ctx, s, Mem(ctx).Read64(ctx.x[2] + i * 8)));
+             // NVNtextureView (learned from its setters): word0 = flags (bit0 levels,
+@@ -712,7 +764,8 @@
+             }
+             c.MutableEx().color_levels.push_back(level);
+             c.MutableEx().color_view_formats.push_back(view_format);
+-            c.MutableEx().color_layers.push_back(layer);
++            c.MutableEx().color_layers.push_back(layer);
++            if (track) add(Mem(ctx).Read64(ctx.x[2] + i * 8), level == 0 && layer == 0 && view_format == 0);
+             if (KartRe::Enabled() && ctx.x[3]) {
+                 static std::atomic<int> shown{0};
+                 const u64 view = Mem(ctx).Read64(ctx.x[3] + i * 8);
+@@ -728,15 +781,21 @@
+                 }
+             }
+         }
+-        if (ctx.x[4] != 0) {
+-            c.MutableEx().depth = ResolveTexture(ctx, s, ctx.x[4]);
++        if (ctx.x[4] != 0) {
++            if (track) add(ctx.x[4], ctx.x[5] == 0);
++            c.MutableEx().depth = ResolveTexture(ctx, s, ctx.x[4]);
+             if (ctx.x[5] != 0 && (Mem(ctx).Read32(ctx.x[5]) & 2)) {
+                 c.MutableEx().depth_layer = Mem(ctx).Read32(ctx.x[5] + 4) & 0xFFFF;
+             }
+-        }
+-        Append(s, ctx.x[0], std::move(c));
+-    };
+-    h["nvnCommandBufferClearColor"] = [](HookContext& ctx, State& s) {
++        }
++        if (track) {
++            const auto change = binding.Get();
++            if (RT::Active(change)) s.rt_bound[ctx.x[0]] = change;
++            else s.rt_bound.erase(ctx.x[0]);
++        }
++        Append(s, ctx.x[0], std::move(c));
++    };
++    h["nvnCommandBufferClearColor"] = [](HookContext& ctx, State& s) {
+         Command c{.op = Op::ClearColor};
+         c.index = Arg32(ctx, 1);
+         for (int i = 0; i < 4; ++i) {
+@@ -754,8 +813,9 @@
+         Append(s, ctx.x[0], std::move(c));
+     };
+     // CallCommands is expanded at record time: the nested lists exist already.
+-    h["nvnCommandBufferCallCommands"] = [](HookContext& ctx, State& s) {
+-        const auto it = s.recording.find(ctx.x[0]);
++    h["nvnCommandBufferCallCommands"] = [](HookContext& ctx, State& s) {
++        if (InternalTargetMode()) s.rt_bound.erase(ctx.x[0]);
++        const auto it = s.recording.find(ctx.x[0]);
+         if (it == s.recording.end()) {
+             return;
+         }
+@@ -1158,31 +1218,44 @@
+         }
+         Append(s, ctx.x[0], std::move(c));
+     };
+-    const auto rect = [](Op op) {
++    const auto scale_rect = [](State& s, u64 cb, s32 (&r)[4]) {
++        if (!InternalTargetMode()) return;
++        const auto it = s.rt_bound.find(cb);
++        if (it == s.rt_bound.end()) return;
++        static const bool partial = [] {
++            const char* v = std::getenv("KARTRECOMP_LOW_SPEC_RT_PARTIAL_RECTS");
++            return v && std::strcmp(v, "1") == 0;
++        }();
++        RT::Rect(it->second, r, partial);
++    };
++    const auto rect = [scale_rect](Op op) {
+-        return [op](HookContext& ctx, State& s) {
+-            Command c{.op = op};
+-            for (int i = 0; i < 4; ++i) {
+-                c.rect[i] = static_cast<s32>(ctx.x[1 + i]);
+-            }
+-            Append(s, ctx.x[0], std::move(c));
++        return [op, scale_rect](HookContext& ctx, State& s) {
++            Command c{.op = op};
++            for (int i = 0; i < 4; ++i) {
++                c.rect[i] = static_cast<s32>(ctx.x[1 + i]);
++            }
++            scale_rect(s, ctx.x[0], c.rect);
++            Append(s, ctx.x[0], std::move(c));
+         };
+     };
+     h["nvnCommandBufferSetViewport"] = rect(Op::Viewport);
+     // Array forms: (cb, first, count, const float* xywh) / (cb, first, count, const int* xywh).
+     // Only index 0 matters to the single-viewport backend.
+-    h["nvnCommandBufferSetViewports"] = [](HookContext& ctx, State& s) {
++    h["nvnCommandBufferSetViewports"] = [scale_rect](HookContext& ctx, State& s) {
+         if (Arg32(ctx, 1) != 0 || Arg32(ctx, 2) == 0) return;
+         float f[4]{};
+         Mem(ctx).ReadBlock(ctx.x[3], f, sizeof(f));
+         Command c{.op = Op::Viewport};
+-        for (int i = 0; i < 4; ++i) c.rect[i] = static_cast<s32>(f[i]);
++        for (int i = 0; i < 4; ++i) c.rect[i] = static_cast<s32>(f[i]);
++        scale_rect(s, ctx.x[0], c.rect);
+         KartRe::Log("set-viewports {} {} {} {}", f[0], f[1], f[2], f[3]);
+         Append(s, ctx.x[0], std::move(c));
+     };
+-    h["nvnCommandBufferSetScissors"] = [](HookContext& ctx, State& s) {
++    h["nvnCommandBufferSetScissors"] = [scale_rect](HookContext& ctx, State& s) {
+         if (Arg32(ctx, 1) != 0 || Arg32(ctx, 2) == 0) return;
+         Command c{.op = Op::Scissor};
+-        Mem(ctx).ReadBlock(ctx.x[3], c.rect, sizeof(c.rect));
++        Mem(ctx).ReadBlock(ctx.x[3], c.rect, sizeof(c.rect));
++        scale_rect(s, ctx.x[0], c.rect);
+         Append(s, ctx.x[0], std::move(c));
+     };
+     h["nvnDeviceSetWindowOriginMode"] = [](HookContext& ctx, State& s) {
+@@ -1294,7 +1367,8 @@
+             RecompHooks::TrapReturn(ctx, [cmdbuf](HookContext& ret) {
+                 auto& s = S();
+                 std::scoped_lock lock{s.lock};
+-                auto node = s.recording.extract(cmdbuf);
++                if (InternalTargetMode()) s.rt_bound.erase(cmdbuf);
++                auto node = s.recording.extract(cmdbuf);
+                 s.recording_generation.fetch_add(1, std::memory_order_release);
+                 if (!node.empty()) {
+                     s.recorded_size[cmdbuf] = node.mapped().size();
+@@ -1549,7 +1623,10 @@
+     const Handler& handler = it->second;
+     const bool present = name == "nvnQueuePresentTexture";
+     const bool replaced = Replaced(name);
+-    if (RecordsOnly(name) && !KartRe::Enabled()) {
++    const bool rt_rect = InternalTargetMode() && (name == "nvnCommandBufferSetViewport" ||
++        name == "nvnCommandBufferSetViewports" || name == "nvnCommandBufferSetScissor" ||
++        name == "nvnCommandBufferSetScissors");
++    if (RecordsOnly(name) && !KartRe::Enabled() && !rt_rect) {
+         RecompHooks::Install(address, [&handler, replaced](HookContext& ctx) {
+             t_unlocked = true;
+             handler(ctx, S());

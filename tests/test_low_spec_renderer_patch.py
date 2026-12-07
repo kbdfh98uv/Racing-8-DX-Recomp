@@ -87,7 +87,13 @@ def main():
                         '-fsanitize=address,undefined', '-I', str(root / 'src'),
                         str(ROOT / 'tests/test_graphics_budget.cpp'), '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-        print('Graphics budget PASS (GCC, Clang, ASan/UBSan; no real NVN workload)')
+        for cxx, flags in (('g++', []), ('clang++', []), ('clang++', ['-fsanitize=address,undefined'])):
+            exe = root / 'rt-budget-test'
+            subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', *flags,
+                            '-I', str(root / 'src'), str(ROOT / 'tests/test_render_target_budget.cpp'),
+                            '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+        print('Graphics and RT budget PASS (GCC, Clang, ASan/UBSan; no real NVN workload)')
         hook = 'src/core/nvn_host/nvn_host.cpp'
         apply('nvn-hook-base.patch', section(second, hook))
         apply('clear-aspects.patch', (patches / '0048-low-spec-clear-aspects.patch').read_text())
