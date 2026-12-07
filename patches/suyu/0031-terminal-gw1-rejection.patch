@@ -1,0 +1,17 @@
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -751,5 +751,5 @@
+                     [&](u64 at, u64 size) { return memory.IsValidVirtualAddressRange(at, size); })) {
+                 LOG_CRITICAL(Core_ARM, "GW1 range or base mismatch for {}", m.name);
+-                std::abort();
++                std::_Exit(86); // Do not invoke crash handlers or thread teardown on rejection.
+             }
+         }
+@@ -766,6 +766,6 @@
+             std::fprintf(stderr, "kart-recomp: recompiled module '%s' does not match the game's code; run Setup again.\n",
+                          m.name.c_str());
+-            std::abort();
++            std::_Exit(86); // Terminal GW1 rejection; no guest dispatch can follow.
+         }
+     }
+     LOG_INFO(Core_ARM, "whole-image code guard: {} module(s) verified", g_verify_modules.size());

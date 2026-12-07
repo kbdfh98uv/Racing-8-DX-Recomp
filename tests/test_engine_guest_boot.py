@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import resource
 import shutil
-import signal
 import struct
 import subprocess
 import tempfile
@@ -102,7 +101,7 @@ def main():
                             SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
                             SUYU_RECOMP_COVERAGE_PATH=str(coverage))
             with log.open('wb') as f:
-                result = subprocess.run(['timeout','-k','30','10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
+                result = subprocess.run(['timeout','-k','2' if bad else '30','5' if bad else '10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
                                         env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=50)
             text = log.read_text(errors='replace')
             engine_log = case/'data/kartrecomp/log/suyu_log.txt'
@@ -115,7 +114,7 @@ def main():
                 if coverage.is_file():
                     shutil.copyfile(coverage,args.evidence_dir/(label+'-coverage.txt'))
             if bad:
-                assert result.returncode in (-signal.SIGABRT,128+signal.SIGABRT), (label,result.returncode,text[-4000:])
+                assert result.returncode == 86, (label,result.returncode,text[-4000:])
                 assert "recompiled module 'main' does not match the game's code" in text or "not the code the recompiled module 'main'" in text
                 assert 'Early static dispatch #0:' not in text
                 print('PASS GW1 rejected modified NSO before native dispatch',flush=True)
