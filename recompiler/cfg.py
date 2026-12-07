@@ -9,7 +9,7 @@ from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
-                             prove_address_before, recover_hoisted_switch)
+                             prove_address_before, recover_hoisted_switch, prove_inline_link_literal)
 
 def _predecessors(edges):
     # Edges from each source are contiguous. Single-parent tuples avoid a
@@ -50,7 +50,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if kind!='fallthrough':leaders.add(dst)
         if kind=='call':functions.add(dst)
     # Repeat reachability as new proven indirect destinations appear.
-    recovered={}; recovered_tables={}
+    recovered={}; recovered_tables={}; inline_link=[]
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
         for count in (5,6,7,8,9):
@@ -79,9 +79,13 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
             edges[pc]=[]
             if ins.flow in ('indirect','indirect_call'):indirect_pcs.append(pc)
             after=(pc+4)&MASK
+            inline=None
+            if ins.op=='BL' and ins.target==pc+8:
+                inline=prove_inline_link_literal(image,pc,ins.target,executable_pc,relocations)
+                if inline is not None:inline_link.append(inline)
             if ins.flow in ('branch','conditional','call'):
-                add(pc,ins.target,'call' if ins.flow=='call' else 'branch')
-            if ins.flow in ('next','conditional','call','indirect_call','trap'):
+                add(pc,ins.target,'call' if ins.flow=='call' and inline is None else 'branch')
+            if ins.flow in ('next','conditional','call','indirect_call','trap') and inline is None:
                 add(pc,after,'fallthrough')
                 if ins.flow!='next' and executable_pc(after):leaders.add(after)
             if ins.flow in ('indirect','indirect_call','return','unsupported','trap'):
@@ -169,6 +173,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
                 recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
                 relocation_backed_plt=sorted(plt,key=lambda x:x['pc']),
+                inline_link_literals=sorted(inline_link,key=lambda x:x['pc']),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['flow']=='unsupported' for i in seen.values()))
 
