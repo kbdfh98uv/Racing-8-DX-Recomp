@@ -407,36 +407,52 @@ static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned i
         (significand&((UINT64_C(1)<<frac)-1));
     aot_fp_write(c,rd,fw,bits);return 1;
 }
-/* FCVTZS/FCVTZU: truncate first, then saturate; invalid takes precedence
- * over inexact. Default FPCR, normal inputs (and zeros/NaN/infinity). */
-static inline int aot_fp_to_int(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,int is_signed,uint64_t*out) {
+/* Scalar FCVT to integer. Round the magnitude exactly from IEEE bits,
+ * then saturate; IOC takes precedence over IXC. Modes: nearest-even,
+ * nearest-away, plus infinity, minus infinity, zero. As before, default
+ * FPCR only and non-subnormal operands; fail closed for other states. */
+static inline int aot_fp_to_int_round(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,int is_signed,unsigned rounding,uint64_t*out) {
     const unsigned frac=fw==32?23:52,ebits=fw==32?8:11;
     const uint64_t fmask=(UINT64_C(1)<<frac)-1,emask=(UINT64_C(1)<<ebits)-1;
     const uint64_t mant=x&fmask,ef=(x>>frac)&emask;
     const int neg=(x>>(fw-1))&1;
-    if(c->fpcr||(!ef&&mant)){c->halted=2;return 0;}
+    if(c->fpcr||(!ef&&mant)||rounding>4){c->halted=2;return 0;}
     const uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
     const uint64_t sign=UINT64_C(1)<<(iw-1);
     const uint64_t limit=is_signed?(neg?sign:sign-1):(neg?0:mask);
-    uint64_t mag=0;int inexact=0,invalid=0;
+    uint64_t mag=0;int inexact=0,invalid=0,half_cmp=-1;
     if(ef==emask){
         c->fpsr|=1;
         *out=mant?0:((neg?UINT64_C(0)-limit:limit)&mask);return 1;
     }
     if(ef){
-        int exponent=(int)ef-(fw==32?127:1023);
-        uint64_t sig=(UINT64_C(1)<<frac)|mant;
-        if(exponent<0)inexact=1;
-        else if(exponent>=64)invalid=1;
+        const int exponent=(int)ef-(fw==32?127:1023);
+        const uint64_t sig=(UINT64_C(1)<<frac)|mant;
+        if(exponent<0){
+            inexact=1;
+            if(exponent==-1)half_cmp=mant?1:0;
+        }else if(exponent>=64)invalid=1;
         else if((unsigned)exponent>=frac)mag=sig<<((unsigned)exponent-frac);
         else{
-            unsigned shift=frac-(unsigned)exponent;
-            mag=sig>>shift;inexact=(sig&((UINT64_C(1)<<shift)-1))!=0;
+            const unsigned shift=frac-(unsigned)exponent;
+            const uint64_t rem=sig&((UINT64_C(1)<<shift)-1),half=UINT64_C(1)<<(shift-1);
+            mag=sig>>shift;inexact=rem!=0;
+            half_cmp=rem<half?-1:rem>half?1:0;
+        }
+    }
+    if(inexact&&!invalid){
+        const int increment=rounding==0?(half_cmp>0||(half_cmp==0&&(mag&1))):
+            rounding==1?half_cmp>=0:rounding==2?!neg:rounding==3?neg:0;
+        if(increment){
+            if(mag==UINT64_MAX)invalid=1;else ++mag;
         }
     }
     if(invalid||mag>limit){c->fpsr|=1;mag=limit;}
     else if(inexact)c->fpsr|=UINT64_C(1)<<4;
     *out=(neg?UINT64_C(0)-mag:mag)&mask;return 1;
+}
+static inline int aot_fp_to_int(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,int is_signed,uint64_t*out) {
+    return aot_fp_to_int_round(c,x,iw,fw,is_signed,4,out);
 }
 static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,uint64_t fpcr,uint64_t* fpsr,uint64_t* output) {
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);

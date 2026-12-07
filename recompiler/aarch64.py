@@ -200,6 +200,12 @@ def decode(w, pc):
     if key in (0x1e220000,0x1e230000):
         return Instruction('INT_TO_FP',{'rd':rd,'rn':rn,'width':width,
             'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e220000})
+    rounding={0x1e200000:0,0x1e210000:0,0x1e240000:1,0x1e250000:1,
+              0x1e280000:2,0x1e290000:2,0x1e300000:3,0x1e310000:3}
+    if key in rounding:
+        return Instruction('FP_TO_INT_ROUND',{'rd':rd,'rn':rn,'width':width,
+            'fp_width':64 if w&(1<<22) else 32,'signed':not bool(key&(1<<16)),
+            'rounding':rounding[key]})
     if key in (0x1e380000,0x1e390000):
         return Instruction('FP_TO_INT',{'rd':rd,'rn':rn,'width':width,
             'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e380000})

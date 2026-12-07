@@ -96,6 +96,10 @@ def lower(ins):
         out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},aot_cond(c,{o["cond"]})?c->vreg[{o["rn"]}][0]:c->vreg[{o["rm"]}][0]);')
     elif op=='INT_TO_FP':
         out.append(f'if(!aot_int_to_fp(c,{o["rd"]},{reg(o["rn"],o["width"])},{o["width"]},{o["fp_width"]},{int(o["signed"])})){{return;}}')
+    elif op=='FP_TO_INT_ROUND':
+        w=o['width']
+        out.append(f'uint64_t value;if(!aot_fp_to_int_round(c,c->vreg[{o["rn"]}][0],{w},{o["fp_width"]},{int(o["signed"])},{o["rounding"]},&value)){{return;}}')
+        out.append(wr(o['rd'],'value',w))
     elif op=='FP_TO_INT':
         w=o['width']
         out.append(f'uint64_t value;if(!aot_fp_to_int(c,c->vreg[{o["rn"]}][0],{w},{o["fp_width"]},{int(o["signed"])},&value)){{return;}}')

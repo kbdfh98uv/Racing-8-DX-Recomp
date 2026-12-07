@@ -190,3 +190,7 @@ Phases 09–11 follow-up: wired exclusive-pair callbacks to the isolated experim
 ### Phases 09–11: experimental LSE atomics
 
 [112/112 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47722191870) for exclusive pairs and runner wiring. Added ten LSE single-register families, independently assembled representative encodings, and explicit versioned callback negotiation without ABI6 changes. Cooperative runner uses complete permission checks and one RMW/CAS operation; production candidates fail closed on LSE because no production atomic callback exists. Added decoder/callback and native memory differential fixtures. CI pending; CASP and concurrent production runtime semantics remain open. No Block 3 renderer changes.
+
+### Phases 09–11: scalar FP conversion rounding
+
+Added eight scalar FCVT families with nearest-even, nearest-away and directed rounding. Unified exact bit-level rounding with existing truncation helper, preserving default-FPCR and non-subnormal scope. Added independent rational-arithmetic reference tests and verified representative instruction encodings with Clang AArch64. CI pending; LSE previous CI also pending. No live title execution or Block 3 changes.
