@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "main_window.h"
+#include "low_spec_profile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -415,6 +416,13 @@ QWidget* MainWindow::buildPlayTab() {
     connect(malloc_check, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("use_tcmalloc"), on); });
     adv_form->addRow(malloc_check);
 #endif
+    auto* low_spec_check = new QCheckBox(tr("Low-Spec / Intel N100 profile (60 FPS target)"));
+    low_spec_check->setToolTip(tr("Enables the low-memory renderer and internal target budget. 60 FPS is a target."));
+    low_spec_check->setChecked(QSettings().value(QStringLiteral("low_spec_profile"), LowSpecProfile::Detect()).toBool());
+    connect(low_spec_check, &QCheckBox::toggled, this, [](bool on) {
+        QSettings().setValue(QStringLiteral("low_spec_profile"), on);
+    });
+    adv_form->addRow(low_spec_check);
     nvn_capture_check = new QCheckBox(tr("Record graphics trace (developer, slower)"));
     nvn_capture_check->setToolTip(tr("Logs the game's NVN graphics calls to user/log (nvn_trace.txt, nvn_frames.csv and two-frame captures "
                                      "every 30 s)."));
@@ -652,6 +660,7 @@ void MainWindow::refreshControllers() {
 
 QProcessEnvironment MainWindow::launchEnvironment() const {
     auto env = package.launchEnvironment();
+    LowSpecProfile::Apply(env, QSettings().value(QStringLiteral("low_spec_profile"), LowSpecProfile::Detect()).toBool());
     {
         env.insert(QStringLiteral("KARTRECOMP_NATIVE_GPU"), QStringLiteral("native")); // the only renderer
         static const int kHeights[] = {720, 1080, 1440, 2160};

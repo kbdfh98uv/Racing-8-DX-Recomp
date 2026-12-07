@@ -10,7 +10,8 @@
 #include <span>
 #include <vector>
 using u8=std::uint8_t; using u32=std::uint32_t; using u64=std::uint64_t;
-template<class... Args> void TestLog(Args&&...) {}
+static unsigned log_calls = 0;
+template<class... Args> void TestLog(Args&&...) { ++log_calls; }
 #define LOG_INFO(channel, ...) TestLog(__VA_ARGS__)
 namespace Core {
 struct Memory {
@@ -45,7 +46,7 @@ namespace R=Core::NativeGameFns::RenderTargetBudget;
 namespace H=Core::RecompHooks;
 int main(int argc,char** argv){
     assert(argc==2);
-    const unsigned mode=R::Mode(argv[1]);
+    const unsigned mode=std::strcmp(argv[1],"default")==0 ? 540u : R::Mode(argv[1]);
     const bool bad=std::strcmp(argv[1],"bad")==0;
     std::vector<u8> image(R::RequiredImageSize);
     const auto put=[&](u64 at,u32 w){std::memcpy(image.data()+at,&w,4);};
@@ -59,6 +60,7 @@ int main(int argc,char** argv){
     constexpr u64 base=0x100000000ULL;
     Core::NativeGameFns::InstallInternalTargetHooks(image,base);
     assert(Core::NativeGameFns::InternalTargetMode()==mode);
+    assert(log_calls == 0);
     if(!mode){assert(H::hooks.empty());return 0;}
     assert(H::hooks.size()==5&&H::hooks.contains(base+R::SizingEntry)&&!H::hooks.contains(base+R::StrideSite));
     Core::System system;u64 regs[32]{};u64 pc{};H::HookContext ctx{regs,pc,system};
@@ -95,4 +97,5 @@ int main(int argc,char** argv){
     // Unrelated wrapper caller must never open a scope.
     regs[0]=0x1100;mem.Write32(0x1108,initial);regs[30]=base+0x9000;
     H::Hit(base+0x64a59c,ctx);H::Hit(base+R::SizingEntry,ctx);assert(mem.Read32(0x1108)==initial&&H::traps.empty());
+    assert(log_calls == 0);
 }

@@ -1,0 +1,98 @@
+diff --git a/src/suyu_cmd/kr_platform.h b/src/suyu_cmd/kr_platform.h
+--- a/src/suyu_cmd/kr_platform.h
++++ b/src/suyu_cmd/kr_platform.h
+@@ -155,12 +155,22 @@
+ // normal-priority helper threads, and Windows schedules strictly by priority, so on a PC with few spare cores the render thread
+ // waited behind them (4 cores, no hyper-threading: on-time frames 65-70% -> 77%, record time 11 -> 8 ms with this).
+-// Linux's scheduler shares the CPU fairly and needs no change. KARTRECOMP_RENDER_PRIORITY=0 keeps the old normal priority.
+-inline void CurrentThreadRenderPriority() {
+-#ifdef _WIN32
+-    const char* v = std::getenv("KARTRECOMP_RENDER_PRIORITY");
+-    if (v && std::string_view{v} == "0") return;
+-    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+-#endif
+-}
++// Linux low-spec: best-effort per-thread nice, no real-time scheduling.
++inline bool LowSpecEnabled() {
++    static const bool enabled = [] { const char* v = std::getenv("KARTRECOMP_LOW_SPEC"); return v && std::string_view{v} == "1"; }();
++    return enabled;
++}
++inline void CurrentThreadRenderPriority() {
++    const char* v = std::getenv("KARTRECOMP_RENDER_PRIORITY");
++    if (v && std::string_view{v} == "0") return;
++#ifdef _WIN32
++    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
++#elif defined(__linux__) && !defined(__ANDROID__)
++    if (LowSpecEnabled()) {
++        const auto tid = static_cast<id_t>(syscall(SYS_gettid));
++        const int current = getpriority(PRIO_PROCESS, tid);
++        if (current > -5) (void)setpriority(PRIO_PROCESS, tid, -5);
++    }
++#endif
++}
+ 
+ // Start `argv` as a fresh detached process (no inherited handles). Returns 0 on success, else an errno-style code.
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2383,13 +2383,19 @@
+         std::vector<VkPresentModeKHR> modes(nmodes);
+         vk.vkGetPhysicalDeviceSurfacePresentModesKHR(physical, surface, &nmodes, modes.data());
+-        // Mailbox when available (the default), or the overlay's choice: FIFO, immediate.
+-        const int want_mode = overlay ? overlay->Settings().present_mode : 0;
+-        VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
+-        for (auto m : modes) {
+-            if ((want_mode == 0 && m == VK_PRESENT_MODE_MAILBOX_KHR) ||
+-                (want_mode == 2 && m == VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+-                mode = m;
+-            }
+-        }
++        // Low-spec prefers MAILBOX, then IMMEDIATE, then mandatory FIFO.
++        const int want_mode = overlay ? overlay->Settings().present_mode : 0;
++        VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
++        if (KrPlatform::LowSpecEnabled()) {
++            const auto supported = [&](VkPresentModeKHR candidate) {
++                return std::find(modes.begin(), modes.end(), candidate) != modes.end();
++            };
++            if (supported(VK_PRESENT_MODE_MAILBOX_KHR)) mode = VK_PRESENT_MODE_MAILBOX_KHR;
++            else if (supported(VK_PRESENT_MODE_IMMEDIATE_KHR)) mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
++        } else {
++            for (auto m : modes) {
++                if ((want_mode == 0 && m == VK_PRESENT_MODE_MAILBOX_KHR) ||
++                    (want_mode == 2 && m == VK_PRESENT_MODE_IMMEDIATE_KHR)) mode = m;
++            }
++        }
+         swap_format = chosen.format;
+         for (auto& [image, view] : swap_views) {
+@@ -8108,5 +8114,6 @@
+     void FsrRun(const FsrPipes& pipes, VkImageView src_view, u32 sw, u32 sh, VkImageView dst_view, u32 ow, u32 oh,
+                 VkFormat fmt, Image& mid, VkDescriptorSet set_a, VkDescriptorSet set_b) {
+-        const float sharp = overlay->SharpnessStops();
++        // Avoid the full-resolution RCAS intermediate and second draw in low-spec.
++        const float sharp = KrPlatform::LowSpecEnabled() ? -1.0f : overlay->SharpnessStops();
+         const auto write = [&](VkDescriptorSet set, VkImageView view) {
+             const VkDescriptorImageInfo info{fsr_sampler, view, VK_IMAGE_LAYOUT_GENERAL};
+@@ -8146,6 +8153,8 @@
+     /// FSR 1 at the upscale point: tonemapped 3D image (scene scale) -> output-size image.
+     bool FsrUpscale(Image* low, Image* up) {
+-        const FsrPipes* pipes = InitFsr(up->info.format);
+-        if (!pipes) return false;
++        // A 1:1 copy does not need EASU; the caller falls back to BlitUp.
++        if (KrPlatform::LowSpecEnabled() && low->width == up->width && low->height == up->height) return false;
++        const FsrPipes* pipes = InitFsr(up->info.format);
++        if (!pipes) return false;
+         FsrRun(*pipes, low->sample_view, low->width, low->height, up->sample_view, up->width, up->height, up->info.format,
+                fsr_bmid, fsr_set_c, fsr_set_d);
+@@ -8156,7 +8165,9 @@
+     /// image is in TRANSFER_DST. Returns false to fall back to the blit.
+     bool DrawFsr(Image* src, VkImage target, int dx, int dy, int dw, int dh) {
+-        const FsrPipes* pipes = InitFsr(swap_format);
+-        if (!pipes || dw <= 0 || dh <= 0) return false;
+-        const u32 ow = static_cast<u32>(dw), oh = static_cast<u32>(dh);
++        if (dw <= 0 || dh <= 0) return false;
++        const u32 ow = static_cast<u32>(dw), oh = static_cast<u32>(dh);
++        if (KrPlatform::LowSpecEnabled() && src->width == ow && src->height == oh) return false;
++        const FsrPipes* pipes = InitFsr(swap_format);
++        if (!pipes) return false;
+         if (fsr_w != ow || fsr_h != oh) {
+             vk.vkDeviceWaitIdle(device);

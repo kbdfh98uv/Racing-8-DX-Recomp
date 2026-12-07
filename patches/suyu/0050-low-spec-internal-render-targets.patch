@@ -117,8 +117,8 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
 +            std::scoped_lock lock{st.lock};
 +            if (RT::Active(change) && ret.x[0] && decoded == d) {
 +                st.rt_textures[tex] = change;
-+                const auto pool = st.pools.find(d.pool);
-+                LOG_INFO(Core_ARM, "N100 RT: initialized {:#x} {}x{} -> {}x{}, pool bytes {:#x}",
++                static const bool trace = [] { const char* v = std::getenv("KARTRECOMP_LOW_SPEC_RT_TRACE"); return v && std::strcmp(v, "1") == 0; }();
++                if (const auto pool = st.pools.find(d.pool); trace) LOG_INFO(Core_ARM, "N100 RT: initialized {:#x} {}x{} -> {}x{}, pool bytes {:#x}",
 +                         tex, change.from.width, change.from.height, change.to.width, change.to.height,
 +                         pool == st.pools.end() ? 0 : pool->second.size);
 +            }

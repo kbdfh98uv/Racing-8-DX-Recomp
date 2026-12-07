@@ -374,8 +374,8 @@ new file mode 100644
 +    static const unsigned mode = [] {
 +        const char* scale = std::getenv("KARTRECOMP_LOW_SPEC_RT");
 +        return Flag("KARTRECOMP_LOW_SPEC") && Flag("KARTRECOMP_NATIVE_DEVICE_CONTEXT") &&
-+               scale && NvnHost::Exclusive() && !std::getenv("KARTRECOMP_NATIVE_KEEP_NVN")
-+                   ? RT::Mode(scale) : 0u;
++               NvnHost::Exclusive() && !std::getenv("KARTRECOMP_NATIVE_KEEP_NVN")
++                   ? RT::Mode(scale ? scale : "540") : 0u;
 +    }();
 +    return mode;
 +}
@@ -412,7 +412,7 @@ new file mode 100644
 +        return w;
 +    };
 +    if (!RT::MatchesSignatures(read)) {
-+        LOG_INFO(Core_ARM, "N100 RT: NSO signature mismatch; no guest writes");
++        if (trace) LOG_INFO(Core_ARM, "N100 RT: NSO signature mismatch; no guest writes");
 +        return;
 +    }
 +    // Install once per wrapper address; select the exact caller by LR.
@@ -475,7 +475,7 @@ new file mode 100644
 +            // Both halfwords are updated together before the guest prologue.
 +            const auto to = decision.change.to;
 +            mem.Write32(desc + 8, to.width | (to.height << 16));
-+            LOG_INFO(Core_ARM, "N100 RT: pre-stride scaled {:#x} {}x{} -> {}x{}", desc,
++            if (trace) LOG_INFO(Core_ARM, "N100 RT: pre-stride scaled {:#x} {}x{} -> {}x{}", desc,
 +                     before.width, before.height, to.width, to.height);
 +        }
 +        return false;
@@ -499,7 +499,7 @@ new file mode 100644
 +        return false;
 +    });
 +    rt_mode.store(requested, std::memory_order_release);
-+    LOG_INFO(Core_ARM, "N100 RT: NSO signatures accepted; early sizing hook installed, mode {}", requested);
++    if (trace) LOG_INFO(Core_ARM, "N100 RT: NSO signatures accepted; early sizing hook installed, mode {}", requested);
 +}
 +
 +RT::Change ScaledSetter(HookContext& ctx, bool width) {

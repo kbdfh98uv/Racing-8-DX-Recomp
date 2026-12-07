@@ -66,6 +66,8 @@ def main():
         apply('image-init-and-cache.patch', (patches / '0044-low-spec-image-init-and-cache.patch').read_text())
         apply('full-present-write.patch', (patches / '0045-low-spec-full-present-write.patch').read_text())
         apply('shader-module-reuse.patch', (patches / '0047-low-spec-shader-module-reuse.patch').read_text())
+        apply('phase18-platform-base.patch', section((patches / '0001-static-explicit-content-and-dlc.patch').read_text(), 'src/suyu_cmd/kr_platform.h'))
+        apply('phase18.patch', (patches / '0051-low-spec-phase18-n100-lock60.patch').read_text())
         # Compile the actual patched member declaration from a const owner,
         # matching BuildProgram's qualifier instead of testing only a bare cache.
         cache_members = [line.strip() for line in (root / RENDERER).read_text().splitlines()
@@ -117,11 +119,13 @@ def main():
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', *flags,
                             '-I', str(root / 'src'), '-I', str(root),
                             str(ROOT / 'tests/rt_bridge_fixture.cpp'), '-o', str(exe)], check=True)
-            for mode in ('720', '540', 'off', 'bad'):
+            for mode in ('720', '540', 'off', 'bad', 'default'):
                 env = dict(os.environ, KARTRECOMP_LOW_SPEC='1', KARTRECOMP_NATIVE_DEVICE_CONTEXT='1',
                            KARTRECOMP_LOW_SPEC_RT='720' if mode == 'bad' else mode)
                 for key in ('KARTRECOMP_LOW_SPEC_RT_TRACE', 'KARTRECOMP_NATIVE_KEEP_NVN'):
                     env.pop(key, None)
+                if mode == 'default':
+                    env.pop('KARTRECOMP_LOW_SPEC_RT')
                 subprocess.run([str(exe), mode], env=env, check=True)
         print('Graphics and RT budget/ABI6 bridge PASS (GCC, Clang, ASan/UBSan; mocked memory/NVN)')
         hook = 'src/core/nvn_host/nvn_host.cpp'
