@@ -126,6 +126,17 @@ class AuditTests(unittest.TestCase):
                 with self.assertRaises(ImageError):
                     read_root_index(index.parent,'main',raw,im)
 
+    def test_candidate_entry_coverage(self):
+        from audit_exefs import candidate_coverage
+        graph={'instructions':[dict(pc=0,op='RET',operands={}),
+                               dict(pc=4,op='UNSUPPORTED',operands={'encoding_class':'SHA1M'}),
+                               dict(pc=8,op='UNSUPPORTED',operands={'word':0xffffffff}),
+                               dict(pc=16,op='NOP',operands={})]}
+        self.assertEqual(candidate_coverage(graph,[0,0,4,8,12]),
+                         dict(candidates=4,supported=1,unlowered=1,unknown=1,not_decoded=1))
+        self.assertEqual(candidate_coverage(graph,[]),
+                         dict(candidates=0,supported=0,unlowered=0,unknown=0,not_decoded=0))
+
     def test_initial_plt_targets_are_diagnostic_only(self):
         from array import array
         from audit_exefs import initial_plt_targets
