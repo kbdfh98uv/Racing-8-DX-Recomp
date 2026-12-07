@@ -2,7 +2,7 @@ diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.h b/src/core/arm/r
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/DeviceContextBridge.h
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,18 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +
@@ -17,15 +17,21 @@ new file mode 100644
 +inline constexpr u64 DeviceContextCtorOffset = 0xA83C10;
 +bool MatchesDeviceContextCtor(std::span<const u8> image);
 +bool DeviceContextCtorHook(RecompHooks::HookContext& ctx);
++bool GraphicsSystemCtorHook(RecompHooks::HookContext& ctx);
++bool DeviceContextInitHook(RecompHooks::HookContext& ctx);
++void InstallGraphicsStartupHooks(std::span<const u8> image, u64 main_base);
 +} // namespace Core::NativeGameFns
 diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.cpp b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,326 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "core/arm/recomp/graphics/DeviceContextBridge.h"
 +
++#include "core/arm/recomp/graphics/GraphicsBudget.h"
++#include "common/logging/log.h"
++#include <cstdlib>
 +#include <array>
 +#include <cstring>
 +#include <limits>
@@ -218,6 +224,181 @@ new file mode 100644
 +    return true;
 +}
 +} // namespace Core::NativeGameFns
++
++// Graphics startup is initially an ABI6 interposition, not a replacement of
++// the 90-call init routine. Let the original AOT body resolve NVN slots, build
++// allocators, create the thread and preserve all guest error paths.
++namespace Core::NativeGameFns {
++namespace {
++constexpr u64 kGraphicsCtor = 0x7E35E8;
++constexpr u64 kDerivedCtor = 0x7E4360;
++constexpr u64 kDeviceInit = 0xA83D24;
++constexpr u64 kResolver = 0x582C94;
++
++bool Flag(const char* key) {
++    const char* value = std::getenv(key);
++    return value && std::strcmp(value, "1") == 0;
++}
++
++u64 DirectCall(u64 at, u32 w) {
++    if ((w & 0xFC000000) != 0x94000000) return 0;
++    const s64 target = static_cast<s64>(at) +
++        4 * SignedImmediate(w & 0x03FFFFFF, 26);
++    return target > 0 ? static_cast<u64>(target) : 0;
++}
++
++struct StartupSites {
++    u64 derived_return{};
++    u64 init_return{};
++};
++
++bool FindStartup(std::span<const u8> image, StartupSites& sites) {
++    if (image.size() < 0xA8463C) return false;
++    const auto read = [&](u64 at) {
++        u32 w;
++        std::memcpy(&w, image.data() + at, sizeof w);
++        return w;
++    };
++    // Match the ordered direct calls from the supplied GraphicsSystem lift.
++    // No offsets from the separately compiled object are used.
++    constexpr std::array<u64, 8> expected{
++        0x5FA960, 0x87DE00, 0x87DE00, 0x5FABA8,
++        kDerivedCtor, 0x8946C4, 0x605128, kDeviceInit};
++    unsigned n = 0;
++    bool terminal = false;
++    for (u64 at = kGraphicsCtor; at < kGraphicsCtor + 0x300; at += 4) {
++        const u32 w = read(at);
++        const u64 target = DirectCall(at, w);
++        if (target) {
++            if (n >= expected.size() || target != expected[n++]) return false;
++            if (target == kDerivedCtor) sites.derived_return = at + 4;
++            if (target == kDeviceInit) sites.init_return = at + 4;
++        }
++        // RET or tail-call BR (heap virtual slot +0x28).
++        if (w == 0xD65F03C0 || (w & 0xFFFFFC1F) == 0xD61F0000) {
++            terminal = true;
++            break;
++        }
++    }
++    if (!terminal || n != expected.size() || !sites.derived_return || !sites.init_return)
++        return false;
++    // Original init frame is 0xc0, not the lifted object's 0xe0.
++    if (read(kDeviceInit) != 0xD10303FF) return false;
++    unsigned resolver_calls = 0;
++    for (u64 at = kDeviceInit; at < 0xA8463C; at += 4)
++        if (DirectCall(at, read(at)) == kResolver) ++resolver_calls;
++    return resolver_calls == 2;
++}
++
++bool ObserveStartupReturn(RecompHooks::HookContext& ctx, const char* name) {
++    const u64 lr = ctx.x[30];
++    auto& mem = ctx.system.ApplicationMemory();
++    // A second block-hook check sees the synthetic LR. Do not arm twice.
++    if (!lr || !mem.IsValidVirtualAddressRange(lr, 4)) return false;
++    const u64 self = ctx.x[0];
++    RecompHooks::TrapReturn(ctx, [lr, self, name](RecompHooks::HookContext& ret) {
++        ret.x[30] = lr;
++        LOG_INFO(Core_ARM, "native graphics: {} returned (guest object {:#x})", name, self);
++    });
++    return false; // preserve original guest execution and NVN resolver hooks
++}
++
++bool ApplyGraphicsConfig(RecompHooks::HookContext& ctx, u64 expected_lr) {
++    if (!Flag("KARTRECOMP_LOW_SPEC") || ctx.x[30] != expected_lr) return false;
++    auto& mem = ctx.system.ApplicationMemory();
++    const u64 cfg = ctx.x[1];
++    if (!cfg || cfg > std::numeric_limits<u64>::max() - 0x4c ||
++        !mem.IsValidVirtualAddressRange(cfg, 0x4c)) return false;
++    GraphicsBudget::Words original{};
++    for (unsigned i = 0; i < original.size(); ++i)
++        original[i] = mem.Read32(cfg + 4 * i);
++    auto reduced = original;
++    if (!GraphicsBudget::Apply(reduced, Flag("KARTRECOMP_LOW_SPEC_QUEUE"))) return false;
++    // The guest's temporary config is edited BEFORE the derived constructor
++    // invokes DeviceContext_ctor; all other fields and original alignment
++    // arguments remain untouched. Repeated block checks are idempotent.
++    for (unsigned i = 0; i < reduced.size(); ++i)
++        if (reduced[i] != original[i]) mem.Write32(cfg + 4 * i, reduced[i]);
++    LOG_INFO(Core_ARM, "N100 graphics config: {}x{}, staging {:#x}, scratch {:#x}, units {}, queue {:#x}/{:#x}",
++        reduced[GraphicsBudget::Width], reduced[GraphicsBudget::Height],
++        reduced[GraphicsBudget::Staging], reduced[GraphicsBudget::Scratch],
++        reduced[GraphicsBudget::PoolUnits], reduced[GraphicsBudget::QueueCommand],
++        reduced[GraphicsBudget::QueueControl]);
++    return false;
++}
++} // namespace
++
++bool GraphicsSystemCtorHook(RecompHooks::HookContext& ctx) {
++    return ObserveStartupReturn(ctx, "GraphicsSystem_ctor");
++}
++
++bool DeviceContextInitHook(RecompHooks::HookContext& ctx) {
++    return ObserveStartupReturn(ctx, "DeviceContext_init");
++}
++
++void InstallGraphicsStartupHooks(std::span<const u8> image, u64 main_base) {
++    StartupSites sites{};
++    if (!FindStartup(image, sites)) {
++        LOG_INFO(Core_ARM, "native graphics: startup signature mismatch; guest defaults preserved");
++        return;
++    }
++    RecompHooks::Install(main_base + kGraphicsCtor, GraphicsSystemCtorHook);
++    RecompHooks::Install(main_base + kDeviceInit, [lr = main_base + sites.init_return](RecompHooks::HookContext& ctx) {
++        return ctx.x[30] == lr ? DeviceContextInitHook(ctx) : false;
++    });
++    RecompHooks::Install(main_base + kDerivedCtor, [lr = main_base + sites.derived_return](RecompHooks::HookContext& ctx) {
++        return ApplyGraphicsConfig(ctx, lr);
++    });
++    LOG_INFO(Core_ARM, "native graphics: ABI6 startup interposition installed");
++}
++} // namespace Core::NativeGameFns
+diff --git a/src/core/arm/recomp/graphics/GraphicsBudget.h b/src/core/arm/recomp/graphics/GraphicsBudget.h
+new file mode 100644
+--- /dev/null
++++ b/src/core/arm/recomp/graphics/GraphicsBudget.h
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <array>
++#include <cstdint>
++
++namespace Core::NativeGameFns::GraphicsBudget {
++// DeviceContextConfig is 19 little-endian words (0x4c bytes), not a host struct.
++using Words = std::array<std::uint32_t, 19>;
++inline constexpr unsigned Width = 0x14 / 4, Height = 0x18 / 4;
++inline constexpr unsigned Staging = 0x20 / 4, Scratch = 0x24 / 4;
++inline constexpr unsigned PoolUnits = 0x28 / 4, QueueCommand = 0x38 / 4, QueueControl = 0x3c / 4;
++inline constexpr std::uint32_t MainPoolBytes(std::uint32_t capacity) {
++    return (capacity + 0x20 + 0xfff) & ~0xfffu;
++}
++static_assert(MainPoolBytes(0x280000) == 0x281000);
++static_assert(MainPoolBytes(0x140000) == 0x141000);
++
++// Exact observed config only. Never resize arbitrary contexts or change flags.
++// The queue minima are device-dependent; require a separate opt-in for them.
++inline bool Apply(Words& w, bool queue) {
++    const bool full_hd = w[Width] == 1920 && w[Height] == 1080;
++    const bool hd = w[Width] == 1280 && w[Height] == 720;
++    if ((!full_hd && !hd) || w[0] != 1 ||
++        w[1] != 0x3f000000 || w[2] != 0x3f000000 ||
++        w[3] != 0x3f000000 || w[4] != 0x3f800000 ||
++        w[7] != 0x00000100 || w[Staging] != 0x280000 ||
++        w[Scratch] != 0x80000 || w[PoolUnits] != 0x1000 ||
++        w[11] != 0x1000000 || w[12] != 0 || w[13] != 0xffffffff ||
++        w[QueueCommand] != 0x40000 || w[QueueControl] != 0x10000 ||
++        w[16] != 0 || w[17] != 0x212c || w[18] != 2) return false;
++    w[Width] = 1280;
++    w[Height] = 720;
++    w[Staging] = 0x140000;
++    w[Scratch] = 0x40000;
++    w[PoolUnits] = 0x800;
++    if (queue) {
++        w[QueueCommand] = 0x20000;
++        w[QueueControl] = 0x8000;
++    }
++    return true;
++}
++} // namespace Core::NativeGameFns::GraphicsBudget
 diff --git a/src/core/arm/recomp/native_game_fns.cpp b/src/core/arm/recomp/native_game_fns.cpp
 --- a/src/core/arm/recomp/native_game_fns.cpp
 +++ b/src/core/arm/recomp/native_game_fns.cpp
@@ -227,25 +408,28 @@ diff --git a/src/core/arm/recomp/native_game_fns.cpp b/src/core/arm/recomp/nativ
  #include "core/arm/recomp/host_hooks.h"
  #include "core/core.h"
  #include "core/memory.h"
-@@ -497,4 +498,11 @@
+@@ -497,4 +498,13 @@
  void NoteModule(Core::System& system, std::span<const u8> image, u64 load_base, std::string_view name) {
      if (name != "main" || GetMode() == Mode::Off) return;
 +    // Independent of sphere detection. Keep the bridge opt-in until runtime QA.
 +    const char* dc = std::getenv("KARTRECOMP_NATIVE_DEVICE_CONTEXT");
-+    if (GetMode() == Mode::On && dc && std::string_view{dc} == "1" &&
-+        MatchesDeviceContextCtor(image)) {
++    if (GetMode() == Mode::On && dc && std::string_view{dc} == "1") {
 +        const u64 main_base = load_base;
-+        RecompHooks::Install(main_base + DeviceContextCtorOffset, DeviceContextCtorHook);
++        if (MatchesDeviceContextCtor(image)) {
++            RecompHooks::Install(main_base + DeviceContextCtorOffset, DeviceContextCtorHook);
++        }
++        InstallGraphicsStartupHooks(image, main_base);
 +    }
      const std::vector<size_t> hits = KartNativeFns::Find(image.data(), image.size());
      if (hits.size() != 1) {
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
-@@ -26,4 +26,6 @@
+@@ -26,4 +26,7 @@
      arm/recomp/native_hid.h
 +    arm/recomp/graphics/DeviceContextBridge.cpp
 +    arm/recomp/graphics/DeviceContextBridge.h
++    arm/recomp/graphics/GraphicsBudget.h
      arm/recomp/native_game_fns.cpp
      arm/recomp/native_game_fns.h
      arm/recomp/native_libc.cpp
