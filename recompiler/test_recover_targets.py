@@ -110,7 +110,7 @@ class RecoverTests(unittest.TestCase):
 
     def test_bounded_switch_rejects_unsafe_proofs(self):
         for im in (self.switch_image(flags='rw'),self.switch_image(offsets=(32,40)),
-                   self.switch_image(offsets=(32,40,50)),self.switch_image(guard=0x54000122)):
+                   self.switch_image(offsets=(32,40,50)),self.switch_image(guard=0x54000123)):
             self.assertEqual(discover(im)['recovered_switches'],[])
         im=self.switch_image()
         self.assertEqual(discover(im,extra_roots=(12,))['recovered_switches'],[])
@@ -119,6 +119,28 @@ class RecoverTests(unittest.TestCase):
         # Recovered table points into its own trace: revalidation must retract.
         im=self.switch_image(offsets=(12,40,48))
         self.assertEqual(discover(im)['recovered_switches'],[])
+
+    def test_guard_width_and_bound_variants(self):
+        import struct
+        # CMP X0,#3; B.HS default; LDRSW [X1,X0,LSL #2].
+        # Register offset and extended ADD encodings independently assembled.
+        for cmp,guard,load,add,expected in (
+            (0xf1000c1f,0x54000122,0xb8a07823,0x8b23e083,True),
+            (0xf100081f,0x54000128,0xb8a0f823,0x8b030083,True),
+            (0x71000c1f,0x54000122,0xb8a0d823,0x8b030083,True),
+            (0x71000c1f,0x54000122,0xb8a07823,0x8b030083,False),
+            (0xf100001f,0x54000122,0xb8a07823,0x8b030083,False),
+            (0xf104041f,0x54000122,0xb8a07823,0x8b030083,False),
+        ):
+            with self.subTest(cmp=hex(cmp),load=hex(load)):
+                im=self.switch_image()
+                code=bytearray(im.segments[0].data)
+                struct.pack_into('<II',code,0,cmp,guard)
+                struct.pack_into('<I',code,12,load)
+                struct.pack_into('<I',code,20,add)
+                im.segments[0].data=bytes(code)
+                self.assertEqual(discover(im)['recovered_switches'],
+                                 [dict(pc=24,targets=[32,40,48])] if expected else [])
 
     def test_bounded_switch_native_execution(self):
         import ctypes as C
