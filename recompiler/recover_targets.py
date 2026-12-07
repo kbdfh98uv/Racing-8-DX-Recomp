@@ -428,3 +428,76 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
         elif op not in _ADDRESS_NO_GPR_WRITE:return 'unknown-write'
         cur=prev
     return 'trace-budget'
+
+
+def prove_zero_extended_before(pc, reg, seen, predecessors, roots, budget=256):
+    """All known predecessor paths must establish a 32-bit GPR write.
+
+    A CMP Wn alone says nothing about the upper half of Xn. Calls, roots,
+    ambiguous writes and budget exhaustion invalidate the proof.
+    """
+    if reg==31:return False
+    pending=[pc];visited=set();proved=False;work=0
+    while pending:
+        at=pending.pop()
+        if at in visited:continue
+        if at in roots or len(visited)>=budget:return False
+        visited.add(at);parents=predecessors.get(at,())
+        if not parents:return False
+        for prev in parents:
+            work+=1
+            if work>budget:return False
+            i=seen[prev];op=i['op'];o=i['operands']
+            if op in _ADDRESS_RD_OPS:
+                if o['rd']==reg:
+                    if o.get('width')!=32:return False
+                    proved=True;continue
+            elif op in ('LDR','LDR_LITERAL','LDP','STR','STP','VLDR','VSTR','VLDP','VSTP'):
+                if op!='LDR_LITERAL' and o.get('mode',2) in (1,3) and o['rn']==reg:return False
+                if op in ('LDR','LDR_LITERAL') and o['rt']==reg:
+                    if o.get('width')!=32:return False
+                    proved=True;continue
+                if op=='LDP' and reg in (o['rt'],o['rt2']):
+                    if o['bytes']!=4 or o.get('signed',False):return False
+                    proved=True;continue
+            elif op=='MRS':
+                if o['rt']==reg:return False
+            elif op not in _ADDRESS_NO_GPR_WRITE:return False
+            pending.append(prev)
+    return proved
+
+
+def recover_shared_switch(image, trace, executable, relocations, zero_extended):
+    """Guarded signed word table using one ADR/ADRP+ADD base.
+
+    Handle either order of the final unshifted X-register ADD. The guard
+    bounds the index; a 64-bit index following a W comparison additionally
+    requires an independent upper-half-zero proof at the compare.
+    """
+    if len(trace) not in (6,7) or [i['op'] for i in trace[:2]]!=['SUBS','B.cond']:
+        return None
+    cmp,guard=(i['operands'] for i in trace[:2]);index=cmp['rn']
+    if cmp['rd']!=31 or index==31 or cmp['width'] not in (32,64) or guard['cond'] not in (2,8):return None
+    count=cmp['imm']+(guard['cond']==8)
+    if not 1<=count<=256:return None
+    a=trace[2];o=a['operands'];pos=3
+    if a['op']=='ADR' and o['rd'] not in (31,index):base=o['rd'];address=o['address']
+    elif a['op']=='ADRP' and o['rd'] not in (31,index) and len(trace)==7:
+        nxt=trace[3];d=nxt['operands'];pos=4
+        if nxt['op']!='ADD' or d['width']!=64 or d['rn']!=o['rd'] or d['rd'] in (31,index):return None
+        base=d['rd'];address=(o['address']+d['imm'])&MASK
+    else:return None
+    if [i['op'] for i in trace[pos:]]!=['LDR','ADD_REG','BR']:return None
+    load,add,branch=(i['operands'] for i in trace[pos:]);dest=load['rt'];option=load.get('option')
+    if (load['rn']!=base or dest in (31,base) or load.get('rm')!=index or option not in (2,3,6,7)
+            or load.get('amount')!=2 or load['bytes']!=4 or not load['signed'] or load['width']!=64):return None
+    if cmp['width']==32 and option in (3,7) and not zero_extended(index):return None
+    if ({add['rn'],add['rm']}!={base,dest} or add['width']!=64 or add['shift']!=0 or
+            add['amount']!=0 or add['rd']==31 or branch['rn']!=add['rd']):return None
+    size=4*count
+    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and
+               s.va<=address and address+size<=s.va+len(s.data) for s in image.segments):return None
+    if relocations.overlap(address,size):return None
+    data=image.read(address,size)
+    targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',data)})
+    return targets if all(executable(t) for t in targets) else None
