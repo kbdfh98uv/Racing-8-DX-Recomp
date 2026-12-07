@@ -194,6 +194,17 @@ def decode(w, pc):
     if w&0xff800000==0x1f000000:
         return Instruction('FP_FUSED',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31,
             'width':64 if w&(1<<22) else 32,'kind':((w>>20)&2)|((w>>15)&1)})
+    # FMOV immediate, scalar S/D. Expand the exact architectural bit pattern
+    # at translation time; no host floating-point conversion or rounding.
+    if w&0xffa01fe0==0x1e201000:
+        fp_width=64 if w&(1<<22) else 32
+        imm=(w>>13)&255
+        exp_bits=11 if fp_width==64 else 8
+        frac_bits=fp_width-exp_bits-1
+        b6=(imm>>6)&1
+        exponent=((1-b6)<<(exp_bits-1))|(((1<<(exp_bits-3))-1 if b6 else 0)<<2)|((imm>>4)&3)
+        bits=((imm>>7)<<(fp_width-1))|(exponent<<frac_bits)|((imm&15)<<(frac_bits-4))
+        return Instruction('FMOV_IMM',{'rd':rd,'width':fp_width,'bits':bits})
     # Scalar FP single/double. Half precision remains unsupported.
     key=w&0xffa0fc00
     fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV'}
@@ -376,6 +387,21 @@ def decode(w, pc):
                     return Instruction('VUMOV',{'rd':rd,'rn':rn,'lane':size,'index':lane})
                 if key==0x0e001c00 and q:
                     return Instruction('VINS',{'rd':rd,'rn':rn,'lane':size,'index':lane})
+    # SIMD signed unscaled/pre/post-index and register offset B,H,S,D,Q.
+    # SIMD destination and GPR base use distinct register banks.
+    if w&0x3f200000==0x3c000000:
+        opc=(w>>22)&3;size=1<<((w>>30)&3);mode=(w>>10)&3
+        if mode!=2 and (opc<2 or size==1):
+            if opc>=2:size=16
+            return Instruction('VLDR' if opc&1 else 'VSTR',{'rt':rd,'rn':rn,'bytes':size,
+                'offset':signed((w>>12)&511,9),'mode':mode})
+    if w&0x3f200c00==0x3c200800:
+        opc=(w>>22)&3;size=1<<((w>>30)&3);option=(w>>13)&7
+        if option in (2,3,6,7) and (opc<2 or size==1):
+            if opc>=2:size=16
+            return Instruction('VLDR' if opc&1 else 'VSTR',{'rt':rd,'rn':rn,'bytes':size,
+                'offset':0,'mode':2,'rm':(w>>16)&31,'option':option,
+                'amount':size.bit_length()-1 if w&(1<<12) else 0})
     # SIMD unsigned immediate load/store: B,H,S,D,Q.
     if w&0x3f000000==0x3d000000:
         opc=(w>>22)&3; size=1<<((w>>30)&3)

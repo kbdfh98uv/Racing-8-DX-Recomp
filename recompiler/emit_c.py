@@ -108,6 +108,8 @@ def lower(ins):
         w=o['width']
         out.append(f'uint64_t value;if(!aot_fp_to_int(c,c->vreg[{o["rn"]}][0],{w},{o["fp_width"]},{int(o["signed"])},&value)){{return;}}')
         out.append(wr(o['rd'],'value',w))
+    elif op=='FMOV_IMM':
+        out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},{u(o["bits"])});')
     elif op=='FMOV_BITS':
         w=o['width'];rd=o['rd'];rn=o['rn']
         if o['direction']=='to_gpr':out.append(wr(rd,f'c->vreg[{rn}][0]',w))
@@ -194,8 +196,10 @@ def lower(ins):
                 if size==16:out.append(f'aot_store(c,address+{offset+8},8,c->vreg[{r}][1]);if(c->halted){{return;}}')
         if mode in (1,3):out.append(wr(o['rn'],'updated',64,True))
     elif op in ('VLDR','VSTR'):
-        size=o['bytes'];rt=o['rt']
-        out.append(f'uint64_t address={reg(o["rn"],64,True)}+{u(o["offset"])};')
+        size=o['bytes'];rt=o['rt'];mode=o.get('mode',2)
+        offset=f'aot_extreg({reg(o["rm"])},{o["option"]},{o["amount"]})' if 'rm' in o else u(o['offset'])
+        out.append(f'uint64_t updated={reg(o["rn"],64,True)}+{offset};')
+        out.append(f'uint64_t address={reg(o["rn"],64,True) if mode==1 else "updated"};')
         if op=='VLDR':
             if size==16:out.append('uint64_t lo=0,hi=0;if(!aot_load_pair(c,address,8,&lo,&hi)){return;}')
             else:out.append(f'uint64_t lo=aot_load(c,address,{size});if(c->halted)return;uint64_t hi=0;')
@@ -203,6 +207,7 @@ def lower(ins):
         else:
             out.append(f'aot_store(c,address,{min(size,8)},c->vreg[{rt}][0]);if(c->halted)return;')
             if size==16:out.append(f'aot_store(c,address+8,8,c->vreg[{rt}][1]);if(c->halted)return;')
+        if mode in (1,3):out.append(wr(o['rn'],'updated',64,True))
     elif op in ('LSE_RMW','LSE_CAS'):
         size=o['bytes'];width=64 if size==8 else 32
         flags=int(o['acquire'])|2*int(o['release'])

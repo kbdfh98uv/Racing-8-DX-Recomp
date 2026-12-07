@@ -297,3 +297,7 @@ Engine CI [47737979395](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/
 ### Phases 10–11: AdvSIMD element copy
 
 Added native signed SMOV and vector-element DUP, with reserved encoding checks, source/destination alias safety, 32-bit zero-extension and upper-half clearing. Ten encodings independently assembled using Clang; added generated-C regression tests for GCC/Clang against Python reference values. CI pending. No physical-device or game performance claim.
+
+### Title-driven Block 2 coverage — private metadata audit
+
+The user provided four NSO modules for a local-only audit. No private executable bytes, symbol names, hashes, or derived disassembly were published. Independent local NSO metadata verification found 12/12 segment hashes matching, 207399 relocations across four modules, all types in the existing supported set, no duplicate or out-of-range relocation destinations, and matching SysV/GNU symbol counts. This is not execution of the exact repository parser; phase 08 remains open until its acceptance tool passes. Linear scan of executable segments (not CFG reachability or execution frequency) identified 11031 scalar FMOV-immediate, 7837 SIMD signed immediate addressing and 1297 SIMD register-offset candidates. Implemented these families with exact immediate bit expansion and checked native load/store/writeback; GCC/Clang differential tests cover all 512 FMOV constants, addressing modes, signed offsets, SP, aliasing, and load faults. CI pending. No game FPS or full coverage claim.
