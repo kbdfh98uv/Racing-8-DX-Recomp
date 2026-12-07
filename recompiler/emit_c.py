@@ -170,9 +170,8 @@ def lower(ins):
         size=o['bytes'];rt=o['rt']
         out.append(f'uint64_t address={reg(o["rn"],64,True)}+{u(o["offset"])};')
         if op=='VLDR':
-            out.append(f'uint64_t lo=aot_load(c,address,{min(size,8)});if(c->halted)return;')
-            if size==16:out.append('uint64_t hi=aot_load(c,address+8,8);if(c->halted)return;')
-            else:out.append('uint64_t hi=0;')
+            if size==16:out.append('uint64_t lo=0,hi=0;if(!aot_load_pair(c,address,8,&lo,&hi)){return;}')
+            else:out.append(f'uint64_t lo=aot_load(c,address,{size});if(c->halted)return;uint64_t hi=0;')
             out.append(f'c->vreg[{rt}][0]=lo&{u((1<<(min(size,8)*8))-1)};c->vreg[{rt}][1]=hi;')
         else:
             out.append(f'aot_store(c,address,{min(size,8)},c->vreg[{rt}][0]);if(c->halted)return;')
@@ -251,8 +250,8 @@ def lower(ins):
         out.append(f'uint64_t address={reg(o["rn"],64,True) if mode==1 else "updated"};')
         width=o.get('width',64 if size==8 else 32)
         if op in ('LDR','LDP'):
-            out.append(f'uint64_t value=aot_load(c,address,{size}); if(c->halted)return;')
-            if op=='LDP':out.append(f'uint64_t value2=aot_load(c,address+{size},{size}); if(c->halted)return;')
+            if op=='LDP':out.append(f'uint64_t value=0,value2=0;if(!aot_load_pair(c,address,{size},&value,&value2)){{return;}}')
+            else:out.append(f'uint64_t value=aot_load(c,address,{size}); if(c->halted)return;')
             out.append(wr(o['rt'],f'aot_extend(value,{size*8},{int(o.get("signed",False))})',width))
             if op=='LDP':out.append(wr(o['rt2'],'value2',width))
         else:

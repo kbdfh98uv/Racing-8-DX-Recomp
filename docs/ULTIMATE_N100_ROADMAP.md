@@ -243,3 +243,9 @@ Added a guarded synthetic A/B workload for local chaining with ABI6 candidate ne
 ### Block 2: hot/cold GG1 guard code size and throughput
 
 Isolated the cold code verification path without changing any guard condition, atomic generation read or cache policy. Kept the previous inline helper as a reference, expanded the guarded A/B benchmark to four configurations, and run the complete code-guard regression fixture under both. Intended to reduce instruction-cache pressure and compiled code size, not to weaken validation. CI pending; retain the faster version only after measured evidence.
+
+### Block 2: same-page normal-memory pair loads
+
+Added bounded FM1 paired reads for integer LDP and 128-bit vector loads, retaining the existing scalar API and callback order. One page-table lookup instead of two on eligible normal-memory pairs; separate reads remain for any ineligible span. No writes or exclusive callbacks bypassed. Added exhaustive cross-page/alignment reference tests. CI pending; measure before claiming throughput improvement.
+
+Previous selection CI 47728005791 passed 123/123. Revised packed FP32 on Intel Xeon 6975P-C measured 89.558 vs 46.726 MIPS (2 lanes), 128.639 vs 26.599 (4 lanes); packed FP64 79.271 vs 62.861. Default scalar FP32 / packed FP64 measured 47.600, 27.790, 103.045 MIPS. Results favor making revised packed FP32 available in the N100 profile; target-device validation still required.

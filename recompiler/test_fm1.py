@@ -70,16 +70,29 @@ int main(void){
     assert(aot_excl_load(&c,0x1000,8)==99&&state.exclusive==1);
     c.host_mem=NULL;c.mem=bytes;c.mem_base_vaddr=0x1000;c.mem_size=sizeof(bytes);
     assert(aot_load(&c,0x1000,1)==bytes[0]);
+    // Pair reads, every byte alignment, both legal sizes and page crossings.
+    c.host_mem=&bridge;
+    for(uint64_t a=0x1000;a<0x3000-16;++a)for(unsigned n=4;n<=8;n*=2){
+        uint64_t lo=99,hi=99,wantlo=0,wanthi=0;
+        unsigned before=state.loads;
+        assert(aot_load_pair(&c,a,n,&lo,&hi));
+        if((a&4095)<=4096-n)memcpy(&wantlo,bytes+a-0x1000,n);
+        else wantlo=0x1234;
+        if(((a+n)&4095)<=4096-n)memcpy(&wanthi,bytes+a+n-0x1000,n);
+        else wanthi=0x1234;
+        assert(lo==wantlo&&hi==wanthi);
+        assert(state.loads-before==(unsigned)((a&4095)>4096-n)+(unsigned)(((a+n)&4095)>4096-n));
+    }
     puts("FM1 static read eligibility: PASS");
 }
 '''
-        for cc in ('gcc','clang'):
+        for cc,scalar in ((cc,scalar) for cc in ('gcc','clang') for scalar in (False,True)):
             if not shutil.which(cc):continue
-            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(cc=cc,scalar=scalar),tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp);(p/'test.c').write_text(source)
                 shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
                 subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
-                                str(p/'test.c'),'-o',str(p/'test')],check=True)
+                                *(['-DKART_AOT_SCALAR_PAIR'] if scalar else []),str(p/'test.c'),'-o',str(p/'test')],check=True)
                 subprocess.run([str(p/'test')],check=True)
 
 if __name__=='__main__':unittest.main()

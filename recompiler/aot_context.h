@@ -812,15 +812,19 @@ static inline unsigned aot_fm_layout(uint32_t bits,uint32_t stride,uint64_t mask
     return bits==AOT_FM_PAGE_BITS&&stride==AOT_FM_STRIDE_LOG2&&mask==AOT_FM_PTR_MASK&&
            table==offsetof(GuestContext,fm_table)&&limit==offsetof(GuestContext,fm_limit);
 }
-static inline const uint8_t* aot_fm_read_ptr(const GuestContext*c,uint64_t va,unsigned size) {
+static inline const uint8_t* aot_fm_read_span(const GuestContext*c,uint64_t va,unsigned size) {
     if(!c->host_mem||!c->fm_table||!c->fm_limit||c->fm_limit>AOT_FM_LIMIT||
        (c->fm_limit&4095)||((uintptr_t)c->fm_table&7)||va>=c->fm_limit)return NULL;
-    if(!(size==1||size==2||size==4||size==8)||(va&4095)>4096u-size)return NULL;
+    if(!(size==1||size==2||size==4||size==8||size==16)||(va&4095)>4096u-size)return NULL;
     const uint64_t offset=(va>>AOT_FM_PAGE_BITS)<<AOT_FM_STRIDE_LOG2;
     const uint64_t raw=__atomic_load_n((const uint64_t*)(c->fm_table+offset),__ATOMIC_RELAXED);
     const uintptr_t bias=(uintptr_t)(raw&AOT_FM_PTR_MASK);
     if((raw&3)!=1||!bias)return NULL;
     return (const uint8_t*)(bias+(uintptr_t)va);
+}
+static inline const uint8_t* aot_fm_read_ptr(const GuestContext*c,uint64_t va,unsigned size) {
+    if(size>8)return NULL;
+    return aot_fm_read_span(c,va,size);
 }
 /* GG1 v2: configuration/rebase is a quiescent host operation. A cached
  * generation is valid only under the host's non-reuse, mapping-lifetime,
@@ -902,6 +906,25 @@ static inline uint64_t aot_load(GuestContext*c,uint64_t addr,unsigned size) {
     uint64_t value=0;
     memcpy(&value,c->mem+(addr-c->mem_base_vaddr),size);
     return value;
+}
+/* Pair reads: one page-table lookup for two normal-memory loads when the
+ * entire pair fits in the same mapped page. Do not fuse callbacks, writes,
+ * exclusive accesses or cross-page reads. Destination commit remains in
+ * the caller, after both reads succeed. */
+static inline int aot_load_pair(GuestContext*c,uint64_t addr,unsigned size,uint64_t*lo,uint64_t*hi){
+#ifndef KART_AOT_SCALAR_PAIR
+    if(size==4||size==8){
+        const uint8_t* p=aot_fm_read_span(c,addr,2*size);
+        if(p){
+            uint64_t a=0,b=0;
+            memcpy(&a,p,size);memcpy(&b,p+size,size);
+            *lo=a;*hi=b;return 1;
+        }
+    }
+#endif
+    uint64_t a=aot_load(c,addr,size);if(c->halted)return 0;
+    uint64_t b=aot_load(c,addr+size,size);if(c->halted)return 0;
+    *lo=a;*hi=b;return 1;
 }
 static inline void aot_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t value) {
     if(c->host_mem){
