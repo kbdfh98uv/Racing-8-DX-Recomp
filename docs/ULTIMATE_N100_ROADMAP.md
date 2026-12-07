@@ -1,6 +1,6 @@
 # ULTIMATE N100 — 20-phase development roadmap
 
-Snapshot: 2026-12-07, reviewed source through `ff55c73`, active branch `low-spec-optimization`.
+Snapshot: 2026-12-07, reviewed source through `721de1b`, active branch `low-spec-optimization`.
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -27,7 +27,7 @@ is certified. **Partial** means code exists but the gate remains open.
 | 06 | 1 | Closed | AOT registry, native dispatch, publication and frontend callbacks without JIT; [dispatch CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47678465629), [frontend CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47702173022). |
 | 07 | 1 | Certification | Historical corrupt-module termination regression resolved in synthetic engine CI [47737979395](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47737979395); later engine CI [47824569541](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47824569541) succeeded at `63f6cf0`. Latest patch stack must rebuild and pass its own gates; Windows engine and private title boot with complete AOT coverage remain open. |
 | 08 | 2 | Closed | NSO/ELF parser, LZ4, symbols, SysV/GNU hash, RELA/REL/RELR and bounded malformed-input tests; private supplied title inventory passed 4/4 modules, 207399 relocations, zero errors or unsupported types. Scope is the supplied module set; any new module or update requires re-inventory. Production cross-module linker semantics remain in 12. |
-| 09 | 2 | Partial | AArch64 decoder, CFG, conservative indirect discovery, relocation index; recover bounded switch tables and all required targets, report unknowns without guessing. |
+| 09 | 2 | Partial | Primary focus: private root/PLT inventory, strict CFG audit, bounded wide and hoisted switch recovery. Complete whole-title CFG audit, classify inline data and tail/non-returning calls, prove remaining indirect targets or explicit native-only dispatch coverage. |
 | 10 | 2 | Partial | Deterministic native C lowering, entry wrappers, block fusion and ABI bridge; complete required semantics, deterministic builds and strict native production ABI integration. |
 | 11 | 2 | Partial | Scalar integer, NEON, FP and atomic coverage; differential tests including rounding, exceptions, exclusive/atomic memory behavior and title opcode inventory; zero unsupported reachable instructions for supported title modules. |
 | 12 | 2 | Partial | Independent bundle builder/runner and coverage reports; replace external paths.exporter only after production manifest, static coverage, runtime and acceptance parity. No silent fallback to Suyu. |
@@ -419,3 +419,44 @@ varying liveness, Early-Z safety proof, render-target load/store and texture loc
 analysis; do not disable effects or reorder draws without proof; (4) continue
 independent CFG/semantic/production ABI integration (09–12), runtime and native
 renderer (13–14). M1–M4 remain unverified, no release gate closed by this review.
+
+
+### Phase 09 priority — December 7 private root and control-flow review
+
+The supplied four original NSOs match the archive metadata hashes. A local independent
+metadata/range audit found 87,834 function-index rows, 87,808 FDE-end-marked rows,
+4,832,742 aligned text slots and 16,801 distinct PLT entries. Every PLT entry matched
+the original four instruction bytes (ADRP/LDR/ADD/BR) and the exported JUMP_SLOT
+metadata in a separate local byte-level check. The supplied disassembly contains
+22,254 BR and 46,131 BLR occurrences (linear counts, not reachable or unresolved
+counts); eleven BL+8 inline-data candidates require further classification. One
+five-entry hoisted-base switch table was locally checked against original NSO
+segment hashes, bounds, relocation overlaps and executable alignment. These
+checks are not execution of the whole repository CFG analysis.
+
+Implemented: hash-bound private function/PLT hints, strict unresolved-target
+acceptance, pending-target deduplication, widened bounded guards, exact PLT
+classification and initial relocation-target correlation, and bounded backward
+must-proof for hoisted signed-offset switch bases across known predecessor edges.
+All new root hints remain advisory; mutable GOT dispatch is not frozen into a
+static direct edge. Calls, unknown writes, inconsistent paths and root entry
+invalidate hoisted address proof. No guest data or raw reports are committed.
+Early independent CI [47832365599](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47832365599)
+passed. Later PLT test failed on incomplete synthetic symbol metadata; fixed in
+`510e436`. Latest combined CI still requires confirmation.
+
+Run on a private offline build/analysis host (not the 4 GB target):
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/archive/original_exefs \\
+  --root-index /private/archive/inputs --root-policy fde \\
+  --strict-cfg --relocations --max-instructions 3000000 > /private/phase9-audit.json
+```
+
+The complete CFG pass has not yet been executed on the private modules in this
+review; the isolated sandbox cannot clone the repository. Phase 09 remains
+partial: budget/unknown instructions, inline data versus code, nonreturn/tail
+calls, remaining switch shapes, dynamic register dispatch/vtables, complete
+cross-module entry coverage and the final exit gate are open. Strict audit exit
+zero alone is not proof of exhaustive reachability; graph.complete remains false.
+Do not mark phase 09 closed until all required native targets have evidence.
