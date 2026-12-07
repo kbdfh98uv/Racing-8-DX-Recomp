@@ -36,25 +36,39 @@ The existing nvnWindowInitialize log reports the actual image count.
 One RGBA8 image is 7.91 MiB at 1920x1080 or 3.52 MiB at 1280x720, before
 alignment, tiling, or other storage overhead.
 
-Internal RT mode (720 or 540) is currently fail-closed. The five original
-candidate BL instructions call wrappers at main+0x64a59c, 0x64ae4c and
-0x6827bc, not main+0x680c04. Their exact opcodes and both LDRH W1,[X20]
-setter loads are validated, as are both direct calls to the builder helper
-(0x680b90 for sizing and 0x634aec for initialization). The stride calculation
-starts at 0x680b68, before the sizing call. Writing at the shared helper
-can produce a stale stride and double scaling; 960x540 is ambiguous between
-an original half target and a previously scaled full target.
+Internal RT mode (720 or 540) is experimental and opt-in via
+KARTRECOMP_LOW_SPEC_RT=720 or 540, in exclusive native NVN mode with both
+the bridge and low-spec enabled. The five exact candidate BL signatures
+identify three wrappers. The sizing function entry at main+0x680b2c
+receives the descriptor in X0, saves it into X19, and computes stride at
+0x680b68. The signature checks the prologue, MOV, LDRH, unique stride store
+within the bounded window, BLR class and both builder-helper calls, plus
+the X20 loads and setter call classes. A mismatch leaves effective mode zero.
 
-The late descriptor write has been removed. KARTRECOMP_LOW_SPEC_RT_TRACE=1
-installs read-only diagnostics for the wrapper callers, dumps the pre-stride
-instruction window, attempts a hook at 0x680b68, and reports sizing versus
-initialization helper extents. A successful signature check is not proof
-that 0x680b68 is an instrumented AOT block or that the pre-stride descriptor
-register/lifetime is known. Until those are verified and a single-write
-scope is implemented, effective RT mode is zero even when 720/540 is
-requested; the DeviceContext budget and double-buffering path are unchanged.
+The recognized wrapper LR opens a scope tied to the GuestContext register
+array and stack pointer. A valid descriptor's two adjacent dimensions
+are written together once at the sizing entry, before the original guest
+stride/storage calculation. The builder helper at 0x680c04 is read-only;
+it distinguishes the sizing call at 0x680b90 from initialization at
+0x634aec. A bounded ledger retains the generation, dimensions, observed
+sizing setters and storage word at descriptor+0x14 across wrapper return.
+Only a matching initialization pass can tag the builder, and
+nvnTextureInitialize consumes that builder tag once. A mismatched context,
+builder, size or setter value does not publish provenance.
+Ambiguous descriptor-address reuse is conservatively suppressed (a reduced
+540p full target can resemble an original half target). The ledger is
+bounded at 4096 descriptors and reset on hook installation; it does not
+evict tombstones or guess cross-context lifetimes. This is not proof of
+all title-specific descriptor lifetimes or exact intermediate call paths.
 
-When an effective RT mode becomes available, the four viewport/scissor handlers use per-command-buffer attachment
+KARTRECOMP_LOW_SPEC_RT_TRACE=1 logs recognized wrapper, sizing-entry,
+storage and helper observations. With no RT mode it is read-only.
+Synthetic tests use supplied signature words, a synthetic BLR register
+and stride-store placement, and simulated stride/storage and hooks. They
+do not certify AOT hook delivery, real NVN sizing, descriptor layout beyond
+the supplied offsets, actual pool savings or correct rendering in a race.
+
+The four viewport/scissor handlers use per-command-buffer attachment
 provenance. Mixed, unknown or nontrivial views disable scaling. Begin/end
 recording and nested command calls invalidate the bound state. Full original
 rectangles are transformed, already reduced full rectangles are untouched.

@@ -29,7 +29,7 @@ diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.cpp b/src/core/arm
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,479 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "core/arm/recomp/graphics/DeviceContextBridge.h"
 +
@@ -40,6 +40,7 @@ new file mode 100644
 +#include <cstring>
 +#include <limits>
 +#include <atomic>
++#include <mutex>
 +#include "core/nvn_host/nvn_host.h"
 +#include "core/arm/recomp/host_hooks.h"
 +#include "core/core.h"
@@ -364,6 +365,10 @@ new file mode 100644
 +namespace Core::NativeGameFns {
 +namespace {
 +namespace RT = RenderTargetBudget;
++std::mutex rt_lock;
++RT::Ledger rt_ledger;
++std::atomic<unsigned> rt_mode{0};
++u64 rt_base{};
 +
 +unsigned RequestedTargetMode() {
 +    static const unsigned mode = [] {
@@ -374,24 +379,33 @@ new file mode 100644
 +    }();
 +    return mode;
 +}
++RT::Ledger::Context ContextId(const HookContext& ctx) {
++    return reinterpret_cast<RT::Ledger::Context>(ctx.x);
++}
++bool ValidDescriptor(HookContext& ctx, u64 desc) {
++    return desc && !(desc & 3) && desc <= std::numeric_limits<u64>::max() - 0x70 &&
++           ctx.system.ApplicationMemory().IsValidVirtualAddressRange(desc, 0x70);
++}
++RT::Extent ReadExtent(HookContext& ctx, u64 desc) {
++    auto& mem = ctx.system.ApplicationMemory();
++    return {mem.Read16(desc + 8), mem.Read16(desc + 10)};
++}
 +} // namespace
 +
-+unsigned InternalTargetMode() {
-+    // Fail closed until the pre-stride descriptor register, its lifetime across
-+    // sizing/initialization, and the AOT entry at StrideSite are proven.
-+    // Never scale at BuilderHelper: the original calls it twice per texture.
-+    return 0;
-+}
++unsigned InternalTargetMode() { return rt_mode.load(std::memory_order_acquire); }
 +
 +void InstallInternalTargetHooks(std::span<const u8> image, u64 base) {
++    rt_mode.store(0, std::memory_order_release);
++    {
++        std::scoped_lock lock{rt_lock};
++        rt_ledger = {};
++        rt_base = base;
++    }
 +    const auto requested = RequestedTargetMode();
 +    const bool trace = Flag("KARTRECOMP_LOW_SPEC_RT_TRACE");
 +    if (!requested && !trace) return;
 +    if (image.size() < RT::RequiredImageSize ||
-+        base > std::numeric_limits<u64>::max() - RT::RequiredImageSize) {
-+        LOG_INFO(Core_ARM, "N100 RT: image range mismatch; no guest writes");
-+        return;
-+    }
++        base > std::numeric_limits<u64>::max() - RT::RequiredImageSize) return;
 +    const auto read = [&](u64 at) {
 +        u32 w;
 +        std::memcpy(&w, image.data() + at, sizeof w);
@@ -401,49 +415,98 @@ new file mode 100644
 +        LOG_INFO(Core_ARM, "N100 RT: NSO signature mismatch; no guest writes");
 +        return;
 +    }
-+    LOG_INFO(Core_ARM, "N100 RT: NSO signatures accepted; requested mode {}, early scaling not certified; no guest writes", requested);
-+    if (!trace) return;
-+    // Capture the exact pre-stride instruction window even when the existing
-+    // generated AOT module cannot dispatch a hook at this interior address.
-+    for (u64 at = RT::StrideSite; at <= RT::SizingCall; at += 4)
-+        LOG_INFO(Core_ARM, "N100 RT: stride signature main+{:#x} = {:#010x}", at, read(at));
-+
-+    // The five original callsites call three wrappers, NOT BuilderHelper.
-+    for (const auto& call : RT::CandidateCalls) {
-+        RecompHooks::Install(base + call.target, [base, call](HookContext& ctx) {
-+            if (ctx.x[30] == base + call.site + 4)
-+                LOG_INFO(Core_ARM, "N100 RT: candidate main+{:#x}, sp {:#x}, x0 {:#x}, x1 {:#x}",
-+                         call.site, ctx.x[31], ctx.x[0], ctx.x[1]);
++    // Install once per wrapper address; select the exact caller by LR.
++    for (const u64 target : {0x64a59cULL, 0x64ae4cULL, 0x6827bcULL}) {
++        RecompHooks::Install(base + target, [base, target, trace](HookContext& ctx) {
++            const auto lr = ctx.x[30];
++            if (lr < base + 4) return false;
++            const auto site = lr - base - 4;
++            bool known = false;
++            for (const auto& call : RT::CandidateCalls)
++                if (call.site == site && call.target == target) known = true;
++            if (!known) return false;
++            if (trace) LOG_INFO(Core_ARM, "N100 RT: candidate main+{:#x}", site);
++            if (!InternalTargetMode()) return false;
++            const auto owner = ContextId(ctx);
++            u64 id;
++            {
++                std::scoped_lock lock{rt_lock};
++                id = rt_ledger.Begin(owner, site, ctx.x[31]);
++            }
++            if (!id) return false;
++            RecompHooks::TrapReturn(ctx, [owner, id, lr](HookContext& ret) {
++                std::scoped_lock lock{rt_lock};
++                rt_ledger.End(owner, id);
++                ret.x[30] = lr;
++            });
++            if (ctx.x[30] == lr) {
++                std::scoped_lock lock{rt_lock};
++                rt_ledger.End(owner, id);
++            }
 +            return false;
 +        });
 +    }
-+    RecompHooks::Install(base + RT::StrideSite, [](HookContext& ctx) {
-+        static std::atomic<unsigned> hits{0};
-+        if (hits.fetch_add(1, std::memory_order_relaxed) < 64)
-+            LOG_INFO(Core_ARM, "N100 RT: pre-stride hit sp {:#x}, lr {:#x}, x0 {:#x}, x1 {:#x}, x19 {:#x}, x20 {:#x}",
-+                     ctx.x[31], ctx.x[30], ctx.x[0], ctx.x[1], ctx.x[19], ctx.x[20]);
-+        return false;
-+    });
-+    RecompHooks::Install(base + RT::BuilderHelper, [base](HookContext& ctx) {
++    RecompHooks::Install(base + RT::SizingEntry, [trace](HookContext& ctx) {
++        const auto desc = ctx.x[0];
++        if (!ValidDescriptor(ctx, desc)) return false;
++        const auto before = ReadExtent(ctx, desc);
++        const auto mode = InternalTargetMode();
++        if (trace) LOG_INFO(Core_ARM, "N100 RT: pre-stride desc {:#x}, {}x{}", desc, before.width, before.height);
++        if (!mode) return false;
 +        const auto lr = ctx.x[30];
-+        const bool sizing = lr == base + RT::SizingCall + 4;
-+        if (!sizing && lr != base + RT::InitCall + 4) return false;
-+        static std::atomic<unsigned> hits{0};
-+        if (hits.fetch_add(1, std::memory_order_relaxed) >= 128) return false;
-+        const u64 desc = ctx.x[0];
-+        auto& mem = ctx.system.ApplicationMemory();
-+        if (!desc || desc > std::numeric_limits<u64>::max() - 12 ||
-+            !mem.IsValidVirtualAddressRange(desc, 12)) return false;
-+        LOG_INFO(Core_ARM, "N100 RT: {} helper, desc {:#x}, builder {:#x}, sp {:#x}, {}x{}",
-+                 sizing ? "sizing" : "initialize", desc, ctx.x[1], ctx.x[31],
-+                 mem.Read16(desc + 8), mem.Read16(desc + 10));
++        std::scoped_lock lock{rt_lock};
++        const auto decision = rt_ledger.Prepare(ContextId(ctx), ctx.x[31], mode, desc, before);
++        if (!RT::Active(decision.change)) return false;
++        RecompHooks::TrapReturn(ctx, [ticket = decision.ticket, lr, trace](HookContext& ret) {
++            std::scoped_lock guard{rt_lock};
++            if (ValidDescriptor(ret, ticket.desc)) {
++                const auto size = ret.system.ApplicationMemory().Read32(ticket.desc + 0x14);
++                rt_ledger.FinishSizing(ticket, ReadExtent(ret, ticket.desc), size);
++                if (trace) LOG_INFO(Core_ARM, "N100 RT: sized desc {:#x}, storage {:#x}", ticket.desc, size);
++            } else rt_ledger.Cancel(ticket);
++            ret.x[30] = lr;
++        });
++        if (ctx.x[30] == lr) {
++            rt_ledger.Cancel(decision.ticket);
++            return false;
++        }
++        if (decision.write) {
++            auto& mem = ctx.system.ApplicationMemory();
++            // Both halfwords are updated together before the guest prologue.
++            const auto to = decision.change.to;
++            mem.Write32(desc + 8, to.width | (to.height << 16));
++            LOG_INFO(Core_ARM, "N100 RT: pre-stride scaled {:#x} {}x{} -> {}x{}", desc,
++                     before.width, before.height, to.width, to.height);
++        }
 +        return false;
 +    });
++    RecompHooks::Install(base + RT::BuilderHelper, [base, trace](HookContext& ctx) {
++        const auto lr = ctx.x[30];
++        const auto owner = ContextId(ctx);
++        const bool sizing = lr == base + RT::SizingCall + 4;
++        const bool init = lr == base + RT::InitCall + 4;
++        const auto mode = InternalTargetMode();
++        if (!mode && !trace) return false;
++        std::scoped_lock lock{rt_lock};
++        rt_ledger.ClearHelper(owner);
++        const auto desc = ctx.x[0];
++        if ((!sizing && !init) || !ValidDescriptor(ctx, desc)) return false;
++        const auto current = ReadExtent(ctx, desc);
++        const auto storage = ctx.system.ApplicationMemory().Read32(desc + 0x14);
++        if (mode) rt_ledger.BeginHelper(owner, desc, ctx.x[1], current, storage, sizing);
++        if (trace) LOG_INFO(Core_ARM, "N100 RT: {} helper desc {:#x}, builder {:#x}, {}x{}, storage {:#x}",
++                            sizing ? "sizing" : "initialize", desc, ctx.x[1], current.width, current.height, storage);
++        return false;
++    });
++    rt_mode.store(requested, std::memory_order_release);
++    LOG_INFO(Core_ARM, "N100 RT: NSO signatures accepted; early sizing hook installed, mode {}", requested);
 +}
 +
-+RT::Change ScaledSetter(HookContext&, bool) {
-+    // No provenance may be published from an unmodified descriptor.
-+    return {};
++RT::Change ScaledSetter(HookContext& ctx, bool width) {
++    if (!InternalTargetMode()) return {};
++    std::scoped_lock lock{rt_lock};
++    if (ctx.x[30] != rt_base + (width ? RT::WidthReturn : RT::HeightReturn)) return {};
++    return rt_ledger.Setter(ContextId(ctx), ctx.x[20], ctx.x[0], width, static_cast<u32>(ctx.x[1]));
 +}
 +} // namespace Core::NativeGameFns
 diff --git a/src/core/arm/recomp/graphics/GraphicsBudget.h b/src/core/arm/recomp/graphics/GraphicsBudget.h
@@ -500,12 +563,14 @@ diff --git a/src/core/arm/recomp/graphics/RenderTargetBudget.h b/src/core/arm/re
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/RenderTargetBudget.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,214 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <cstdint>
 +#include <limits>
 +#include <string_view>
++#include <map>
++#include <vector>
 +
 +namespace Core::NativeGameFns::RenderTargetBudget {
 +struct Extent { std::uint32_t width{}, height{}; constexpr bool operator==(const Extent&) const = default; };
@@ -517,9 +582,10 @@ new file mode 100644
 +    {0xad47c4, 0x97edd9a2, 0x64ae4c}, {0xac162c, 0x97ef0464, 0x6827bc},
 +    {0xac184c, 0x97ef03dc, 0x6827bc},
 +};
-+inline constexpr std::uint64_t StrideSite = 0x680b68, BuilderHelper = 0x680c04;
++inline constexpr std::uint64_t SizingEntry = 0x680b2c, StrideSite = 0x680b68, BuilderHelper = 0x680c04;
 +inline constexpr std::uint64_t SizingCall = 0x680b90, InitCall = 0x634aec;
 +inline constexpr std::uint64_t WidthLoad = 0x680c8c, HeightLoad = 0x680ca4;
++inline constexpr std::uint64_t WidthReturn = 0x680ca0, HeightReturn = 0x680cb8;
 +inline constexpr std::uint64_t RequiredImageSize = 0xad47c8;
 +constexpr std::uint64_t BlTarget(std::uint64_t site, std::uint32_t w) {
 +    if ((w & 0xfc000000) != 0x94000000) return 0;
@@ -540,8 +606,18 @@ new file mode 100644
 +    // Exact LDRH W1,[X20,#8] and LDRH W1,[X20,#10].
 +    return width == 0x79401281 && height == 0x79401681;
 +}
++constexpr bool IsIndirectCall(std::uint32_t w) { return (w & 0xfffffc1f) == 0xd63f0000; }
 +template <typename Read>
 +constexpr bool MatchesSignatures(Read read) {
++    if (read(SizingEntry) != 0xd10283ff || read(0x680b30) != 0xf90043f3 ||
++        read(0x680b34) != 0xa9097bfd || read(0x680b48) != 0xaa0003f3 ||
++        read(StrideSite) != 0x79401268 || read(SizingCall) != 0x9400001d ||
++        !IsIndirectCall(read(0x680b64)) || !IsIndirectCall(read(WidthReturn - 4)) ||
++        !IsIndirectCall(read(HeightReturn - 4))) return false;
++    unsigned stores = 0;
++    for (auto at = StrideSite + 4; at < SizingCall; at += 4)
++        if (read(at) == 0xb9006e68) ++stores;
++    if (stores != 1) return false;
 +    for (const auto& c : CandidateCalls)
 +        if (!MatchesCandidateCall(c.site, read(c.site))) return false;
 +    return MatchesSetterLoads(read(WidthLoad), read(HeightLoad)) &&
@@ -561,6 +637,116 @@ new file mode 100644
 +constexpr bool SetterMatches(Change c, bool width, std::uint32_t value) {
 +    return Active(c) && value == (width ? c.to.width : c.to.height);
 +}
++// One ledger per loaded image. A context identifies a GuestContext register
++// array, not a host thread. All accesses are serialized by the bridge.
++class Ledger {
++public:
++    using Context = std::uintptr_t;
++    struct Ticket { std::uint64_t desc{}, generation{}; };
++    struct Decision { Ticket ticket{}; Change change{}; bool write{}; };
++    std::uint64_t Begin(Context owner, std::uint64_t site, std::uint64_t sp) {
++        if (!owner || !Candidate(site)) return 0;
++        const auto id = ++serial;
++        scopes[owner].push_back({id, site, sp});
++        return id;
++    }
++    void End(Context owner, std::uint64_t id) {
++        const auto it = scopes.find(owner);
++        if (it == scopes.end()) return;
++        auto& v = it->second;
++        for (auto p = v.begin(); p != v.end(); ++p) {
++            if (p->id == id) { v.erase(p, v.end()); break; }
++        }
++        if (v.empty()) scopes.erase(it);
++        helpers.erase(owner);
++    }
++    Decision Prepare(Context owner, std::uint64_t sp, unsigned mode,
++                     std::uint64_t desc, Extent current) {
++        const auto s = scopes.find(owner);
++        const Scope* scope = s != scopes.end() && !s->second.empty() &&
++                             sp <= s->second.back().sp ? &s->second.back() : nullptr;
++        auto it = records.find(desc);
++        if (it != records.end()) {
++            auto& r = it->second;
++            if (r.owner != owner) return {};
++            if (current == r.change.to) {
++                // A reduced full 540p extent can also be a fresh half extent.
++                // Keep a tombstone; do not divide or infer a new lifetime.
++                if ((scope && scope->id != r.scope) || (!scope && r.initialized)) r.usable = false;
++                if (!r.usable || r.inflight) return {};
++                r.inflight = true;
++                r.sizing_valid = false;
++                r.sized = false;
++                r.initialized = false;
++                return {{desc, r.generation}, r.change, false};
++            }
++            // Different dimensions are evidence that the old record is stale.
++            records.erase(it);
++        }
++        if (!scope || !desc || records.size() >= 4096) return {};
++        const auto change = Plan(mode, scope->site, current);
++        if (!Active(change)) return {};
++        const auto generation = ++serial;
++        records.emplace(desc, Record{owner, scope->id, generation, change});
++        return {{desc, generation}, change, true};
++    }
++    void Cancel(Ticket t) {
++        if (auto* r = Find(t)) { r->usable = false; r->inflight = false; }
++    }
++    void FinishSizing(Ticket t, Extent current, std::uint32_t storage) {
++        if (auto* r = Find(t)) {
++            r->sized = r->usable && r->inflight && r->sizing_valid && current == r->change.to && storage != 0;
++            r->inflight = false;
++            r->storage = storage;
++        }
++    }
++    void BeginHelper(Context owner, std::uint64_t desc, std::uint64_t builder,
++                     Extent current, std::uint32_t storage, bool sizing) {
++        helpers.erase(owner);
++        const auto it = records.find(desc);
++        if (it == records.end() || !builder) return;
++        const auto& r = it->second;
++        if (!r.usable || r.owner != owner || current != r.change.to ||
++            (sizing ? !r.inflight : (!r.sized || storage != r.storage))) return;
++        helpers.emplace(owner, Helper{{desc, r.generation}, builder, sizing});
++    }
++    void ClearHelper(Context owner) { helpers.erase(owner); }
++    Change Setter(Context owner, std::uint64_t desc, std::uint64_t builder,
++                  bool width, std::uint32_t value) {
++        const auto it = helpers.find(owner);
++        if (it == helpers.end()) return {};
++        auto& h = it->second;
++        auto* r = Find(h.ticket);
++        if (!r || !r->usable || desc != h.ticket.desc || builder != h.builder ||
++            !SetterMatches(r->change, width, value)) {
++            helpers.erase(it);
++            return {};
++        }
++        const auto change = h.sizing ? Change{} : r->change;
++        (width ? h.width : h.height) = true;
++        if (h.width && h.height) {
++            if (h.sizing) r->sizing_valid = true;
++            else r->initialized = true;
++            helpers.erase(it);
++        }
++        return change;
++    }
++private:
++    struct Scope { std::uint64_t id, site, sp; };
++    struct Record {
++        Context owner; std::uint64_t scope, generation; Change change;
++        bool usable{true}, inflight{true}, sizing_valid{}, sized{}, initialized{}; std::uint32_t storage{};
++    };
++    struct Helper { Ticket ticket; std::uint64_t builder; bool sizing, width{}, height{}; };
++    Record* Find(Ticket t) {
++        const auto it = records.find(t.desc);
++        return it != records.end() && it->second.generation == t.generation ? &it->second : nullptr;
++    }
++    std::uint64_t serial{};
++    std::map<Context, std::vector<Scope>> scopes;
++    std::map<std::uint64_t, Record> records;
++    std::map<Context, Helper> helpers;
++};
 +// Every non-null attachment must have the same proven transform. A mixed
 +// framebuffer or an unknown/copy-aliased texture disables rect scaling.
 +struct Binding {

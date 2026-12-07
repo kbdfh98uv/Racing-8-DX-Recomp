@@ -74,12 +74,16 @@ def main():
         # Build the exact budget policy from the integration patch (not a copy).
         graphics = 'src/core/arm/recomp/graphics/GraphicsBudget.h'
         bridge = (patches / '0049-native-device-context.patch').read_text()
-        rt_bridge = section(bridge, 'src/core/arm/recomp/graphics/DeviceContextBridge.cpp')
-        rt_bridge = rt_bridge[rt_bridge.index('+namespace RT = RenderTargetBudget;'):]
-        assert 'base + RT::StrideSite' in rt_bridge
+        bridge_path = 'src/core/arm/recomp/graphics/DeviceContextBridge.cpp'
+        apply('device-context-bridge.patch', section(bridge, bridge_path))
+        rt_source = (root / bridge_path).read_text()
+        rt_bridge = rt_source[rt_source.rindex('namespace Core::NativeGameFns {'):]
+        assert 'base + RT::SizingEntry' in rt_bridge
+        assert 'base + RT::StrideSite' not in rt_bridge
         assert 'RT::MatchesSignatures(read)' in rt_bridge
-        assert 'Write16(' not in rt_bridge and 'TrapReturn(' not in rt_bridge
-        assert '+    return 0;\n+}' in rt_bridge  # no effective mode before early-site proof
+        assert rt_bridge.count('mem.Write32(desc + 8,') == 1
+        assert 'Write16(' not in rt_bridge
+        (root / 'rt_bridge.inc').write_text(rt_bridge)
         apply('graphics-budget.patch', section(bridge, graphics))
         apply('render-target-budget.patch', section(bridge, 'src/core/arm/recomp/graphics/RenderTargetBudget.h'))
         for cxx in ('g++', 'clang++'):
@@ -99,7 +103,18 @@ def main():
                             '-I', str(root / 'src'), str(ROOT / 'tests/test_render_target_budget.cpp'),
                             '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
-        print('Graphics and RT budget PASS (GCC, Clang, ASan/UBSan; no real NVN workload)')
+        for cxx, flags in (('g++', []), ('clang++', []), ('clang++', ['-fsanitize=address,undefined'])):
+            exe = root / 'rt-bridge-test'
+            subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', *flags,
+                            '-I', str(root / 'src'), '-I', str(root),
+                            str(ROOT / 'tests/rt_bridge_fixture.cpp'), '-o', str(exe)], check=True)
+            for mode in ('720', '540', 'off', 'bad'):
+                env = dict(os.environ, KARTRECOMP_LOW_SPEC='1', KARTRECOMP_NATIVE_DEVICE_CONTEXT='1',
+                           KARTRECOMP_LOW_SPEC_RT='720' if mode == 'bad' else mode)
+                for key in ('KARTRECOMP_LOW_SPEC_RT_TRACE', 'KARTRECOMP_NATIVE_KEEP_NVN'):
+                    env.pop(key, None)
+                subprocess.run([str(exe), mode], env=env, check=True)
+        print('Graphics and RT budget/ABI6 bridge PASS (GCC, Clang, ASan/UBSan; mocked memory/NVN)')
         hook = 'src/core/nvn_host/nvn_host.cpp'
         apply('nvn-hook-base.patch', section(second, hook))
         apply('clear-aspects.patch', (patches / '0048-low-spec-clear-aspects.patch').read_text())
