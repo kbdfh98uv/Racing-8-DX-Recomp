@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "src/suyu_cmd/kr_platform.h"
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -52,10 +53,15 @@ int main(){
  auto n=h.vk.pushes;buf.offset++;h.PushDrawDescriptors(20,w);im.imageLayout++;h.PushDrawDescriptors(20,w);w[1].dstArrayElement++;h.PushDrawDescriptors(20,w);h.PushDrawDescriptors(21,w);h.BindDrawDescriptorSet(21,31);h.PushDrawDescriptors(21,w);h.InvalidateDrawDescriptorSet();h.PushDrawDescriptors(21,w);h.last_draw_pipeline=0;h.BindDrawPipeline(10);h.PushDrawDescriptors(21,w);assert(h.vk.pushes==n+7);
  w[0].pNext=&buf;n=h.vk.pushes;h.PushDrawDescriptors(21,w);h.PushDrawDescriptors(21,w);assert(h.vk.pushes==n+2);w[0].pNext=nullptr;
  h.WaitPrevFrame();h.WaitPrevFrame();assert(h.vk.waits==1);
- const bool flight_sets=std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS")!=nullptr;
+ const char* flag=std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS");
+ const char* low=std::getenv("KARTRECOMP_LOW_SPEC");
+ const bool low_spec=low&&std::string_view{low}=="1";
+ const bool flight_sets=flag?std::string_view{flag}=="1":low_spec;
+ assert(KrPlatform::LowSpecEnabled()==low_spec);
  for(int sharp:{0,1})for(bool fg:{false,true})for(bool hdr:{false,true})for(bool fail:{false,true}){
   Harness b;b.fg_on=fg;b.hdr_active=hdr;b.vk.fail_alloc=fail;b.menu.sharp=sharp?1:-1;Image mid;FsrPipes p;b.FsrRun(p,5,8,8,6,8,8,1,mid,30,31);
   const bool eligible=flight_sets&&!fg&&!hdr;const bool fresh=eligible&&!fail;
-  assert(b.vk.allocs==unsigned(eligible));assert(b.vk.waits==unsigned(!fresh));assert(b.vk.updates==unsigned(sharp?2:1));assert(b.draws==b.vk.updates);assert(b.vk.sets[0]==(fresh?100u:30u));if(sharp)assert(b.vk.sets[1]==(fresh?101u:31u));
+  const bool rcas=sharp&&!low_spec;
+  assert(b.vk.allocs==unsigned(eligible));assert(b.vk.waits==unsigned(!fresh));assert(b.vk.updates==unsigned(rcas?2:1));assert(b.draws==b.vk.updates);assert(b.vk.sets[0]==(fresh?100u:30u));if(rcas)assert(b.vk.sets[1]==(fresh?101u:31u));
  }
 }

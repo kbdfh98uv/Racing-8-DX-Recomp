@@ -197,17 +197,23 @@ int main(){
                         '-Werror', str(descriptor_test), '-o', str(root / 'descriptor_sync_test')], check=True)
         desc_options = dict(os.environ)
         for name in ('KARTRECOMP_NATIVE_PUSH_REUSE', 'KARTRECOMP_NATIVE_FSR_FLIGHT_SETS',
-                     'KARTRECOMP_NATIVE_NO_BIND_REUSE'):
+                     'KARTRECOMP_NATIVE_NO_BIND_REUSE', 'KARTRECOMP_LOW_SPEC'):
             desc_options.pop(name, None)
-        for mode in ('baseline', 'reuse', 'force'):
+        for mode in ('baseline', 'reuse', 'force', 'low-spec', 'low-spec-explicit-off', 'low-spec-invalid'):
             env_desc = dict(desc_options)
-            if mode != 'baseline':
+            if mode in ('reuse', 'force'):
                 env_desc.update(KARTRECOMP_NATIVE_PUSH_REUSE='1', KARTRECOMP_NATIVE_FSR_FLIGHT_SETS='1')
             if mode == 'force':
                 env_desc['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
+            if mode.startswith('low-spec'):
+                env_desc['KARTRECOMP_LOW_SPEC'] = '1'
+            if mode == 'low-spec-explicit-off':
+                env_desc['KARTRECOMP_NATIVE_FSR_FLIGHT_SETS'] = '0'
+            if mode == 'low-spec-invalid':
+                env_desc['KARTRECOMP_NATIVE_FSR_FLIGHT_SETS'] = 'invalid'
             subprocess.run([str(root / 'descriptor_sync_test')], env=env_desc, check=True, timeout=120)
         assert 'if (!fsr_barrier_done) MemoryBarrier();' in source
-        print('Descriptor and synchronization tests PASS (three modes, FSR allocation fallback)')
+        print('Descriptor and synchronization tests PASS (six modes, low-spec EASU and FSR allocation fallback)')
         assert 'snapshot_uploads.Clear();' in source and 'shadow_uploads.Clear();' in source
         assert 'shadow_uploads.Invalidate(c.address);' in source and 'last_index_upload.Clear();' in source
         assert 'reuse && read_ok ? last_index_upload.Find' in source
