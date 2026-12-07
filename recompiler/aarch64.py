@@ -103,16 +103,26 @@ def decode(w, pc):
         return Instruction('SDIV' if w&(1<<10) else 'UDIV',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':width})
     if w&0x7fe0fc00 in (0x1ac02000,0x1ac02400,0x1ac02800,0x1ac02c00):
         return Instruction('SHIFT_VAR',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'kind':(w>>10)&3,'width':width})
-    # Integer pairs, including stack-frame prologue/epilogue.
+    # Integer pairs, including non-temporal hints and LDPSW.
     if w&0x3e000000==0x28000000:
         opc=(w>>30)&3; mode=(w>>23)&3; load=bool(w&(1<<22))
-        if opc in (0,2) and mode!=0:
-            size=4 if opc==0 else 8
+        if opc in (0,2) or (opc==1 and load and mode!=0):
+            size=8 if opc==2 else 4
             rt2=(w>>10)&31
-            # Constrained-unpredictable writeback/overlap is not lowered.
-            if not (load and rd==rt2) and not (mode!=2 and rn!=31 and rn in (rd,rt2)):
-                return Instruction('LDP' if load else 'STP',{'rt':rd,'rt2':rt2,'rn':rn,'bytes':size,
-                    'offset':signed((w>>15)&127,7)*size,'mode':mode})
+            if not (load and rd==rt2) and not (mode in (1,3) and rn!=31 and rn in (rd,rt2)):
+                operands={'rt':rd,'rt2':rt2,'rn':rn,'bytes':size,
+                          'offset':signed((w>>15)&127,7)*size,'mode':mode}
+                if opc==1:operands.update(signed=True,width=64)
+                return Instruction('LDP' if load else 'STP',operands)
+    # SIMD/FP pairs (S/D/Q), including LDNP/STNP. SIMD and GPR indices
+    # name different register banks; only overlapping load destinations
+    # are constrained-unpredictable.
+    if w&0x3e000000==0x2c000000:
+        opc=(w>>30)&3;mode=(w>>23)&3;load=bool(w&(1<<22));rt2=(w>>10)&31
+        if opc<3 and not (load and rd==rt2):
+            size=4<<opc
+            return Instruction('VLDP' if load else 'VSTP',{'rt':rd,'rt2':rt2,'rn':rn,'bytes':size,
+                'offset':signed((w>>15)&127,7)*size,'mode':mode})
     # Integer signed-offset unscaled / pre-index / post-index forms.
     # FEAT_LSE single-register atomics. CASP and LDAPR are separate classes.
     # Decode before generic load/store forms; no guessed reserved opcodes.

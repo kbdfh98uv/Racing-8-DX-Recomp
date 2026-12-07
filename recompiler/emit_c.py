@@ -166,6 +166,23 @@ def lower(ins):
         size=o['lane'];out.append(wr(o['rd'],f'aot_lane(c->vreg[{o["rn"]}],{size},{o["index"]})',64 if size==8 else 32))
     elif op=='VINS':
         size=o['lane'];out.append(f'aot_set_lane(c->vreg[{o["rd"]}],{size},{o["index"]},{reg(o["rn"],64 if size==8 else 32)});')
+    elif op in ('VLDP','VSTP'):
+        size=o['bytes'];rt=o['rt'];rt2=o['rt2'];mode=o['mode']
+        out.append(f'uint64_t updated={reg(o["rn"],64,True)}+{u(o["offset"])};')
+        out.append(f'uint64_t address={reg(o["rn"],64,True) if mode==1 else "updated"};')
+        if op=='VLDP':
+            if size==16:
+                out.append('uint64_t a=0,b=0,d=0,e=0;if(!aot_load_pair(c,address,8,&a,&b)){return;} if(!aot_load_pair(c,address+16,8,&d,&e)){return;}')
+                out.append(f'c->vreg[{rt}][0]=a;c->vreg[{rt}][1]=b;c->vreg[{rt2}][0]=d;c->vreg[{rt2}][1]=e;')
+            else:
+                out.append(f'uint64_t a=0,b=0;if(!aot_load_pair(c,address,{size},&a,&b)){{return;}}')
+                mask=u((1<<(size*8))-1)
+                out.append(f'c->vreg[{rt}][0]=a&{mask};c->vreg[{rt}][1]=0;c->vreg[{rt2}][0]=b&{mask};c->vreg[{rt2}][1]=0;')
+        else:
+            for r,offset in ((rt,0),(rt2,size)):
+                out.append(f'aot_store(c,address+{offset},{min(size,8)},c->vreg[{r}][0]);if(c->halted){{return;}}')
+                if size==16:out.append(f'aot_store(c,address+{offset+8},8,c->vreg[{r}][1]);if(c->halted){{return;}}')
+        if mode in (1,3):out.append(wr(o['rn'],'updated',64,True))
     elif op in ('VLDR','VSTR'):
         size=o['bytes'];rt=o['rt']
         out.append(f'uint64_t address={reg(o["rn"],64,True)}+{u(o["offset"])};')
@@ -253,7 +270,7 @@ def lower(ins):
             if op=='LDP':out.append(f'uint64_t value=0,value2=0;if(!aot_load_pair(c,address,{size},&value,&value2)){{return;}}')
             else:out.append(f'uint64_t value=aot_load(c,address,{size}); if(c->halted)return;')
             out.append(wr(o['rt'],f'aot_extend(value,{size*8},{int(o.get("signed",False))})',width))
-            if op=='LDP':out.append(wr(o['rt2'],'value2',width))
+            if op=='LDP':out.append(wr(o['rt2'],f'aot_extend(value2,{size*8},{int(o.get("signed",False))})',width))
         else:
             out.append(f'aot_store(c,address,{size},{reg(o["rt"],width)}); if(c->halted)return;')
             if op=='STP':out.append(f'aot_store(c,address+{size},{size},{reg(o["rt2"],width)}); if(c->halted)return;')

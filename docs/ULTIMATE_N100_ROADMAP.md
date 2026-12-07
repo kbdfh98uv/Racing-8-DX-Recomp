@@ -251,3 +251,7 @@ Added bounded FM1 paired reads for integer LDP and 128-bit vector loads, retaini
 Previous selection CI 47728005791 passed 123/123. Revised packed FP32 on Intel Xeon 6975P-C measured 89.558 vs 46.726 MIPS (2 lanes), 128.639 vs 26.599 (4 lanes); packed FP64 79.271 vs 62.861. Default scalar FP32 / packed FP64 measured 47.600, 27.790, 103.045 MIPS. Results favor making revised packed FP32 available in the N100 profile; target-device validation still required.
 
 Enabled revised packed FP32 for N100 profile only, following successful Intel and AMD measurements and full context equivalence. Added emitted-code FM1 pair A/B workload to CI. No global portable ISA change or game timing changes. Physical N100 measurement remains required.
+
+### Block 2: fill paired memory ISA gaps
+
+Added integer LDNP/STNP and LDPSW, plus S/D/Q SIMD/FP LDP/STP and non-temporal pair forms, using FM1 pair optimization for eligible reads. Covers common native stack prologues/epilogues and vector loads without new runtime layers. Fixed second-register sign extension for LDPSW. Independent assembled raw fixtures and all-mode generated-code tests include failure before destination/writeback commit. CI pending. Guard split CI 47728326667 passed 123/123; outlined chained dispatch 226.918 vs 193.750 MIPS (+17.1%), vector 317.196 vs 304.705, code size nearly equal (216112 vs 216008 bytes). Outlined non-chained compact image grew from 239704 to 318400 bytes; do not claim universal code-size reduction.
