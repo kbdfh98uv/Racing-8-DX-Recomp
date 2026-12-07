@@ -88,13 +88,15 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 missing_static_targets=len(missing),
                                 missing_target_locations=missing,
                                 relocation_backed_plt=graph['relocation_backed_plt'],
+                                inline_link_literals=graph['inline_link_literals'],
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
                                 root_index=root_info,
                                 input_sha256=hashlib.sha256(raw).hexdigest(),coverage=coverage,
                                 unresolved_fallthrough=bad_fallthrough,
                                 recovered_switches=graph['recovered_switches']))
             for key in ('executable_aligned_slots','decoded_slots','supported_decoded_slots',
-                        'unsupported_decoded_slots','unclassified_slots'):
+                        'unsupported_decoded_slots','unclassified_slots','recognized_unlowered_slots',
+                        'unknown_encoding_slots'):
                 totals[key]+=coverage[key]
             opcodes.update(coverage['opcode_counts']);unresolved.update(coverage['unresolved_counts'])
             words.update(f"0x{i['word']:08x}" for i in coverage['unsupported_locations'])
