@@ -11,7 +11,7 @@ MAX_INDEX_BYTES=32<<20
 MAX_ROWS=500_000
 MAX_METADATA_BYTES=1<<20
 
-def read_root_index(directory, module, raw, image, policy="fde"):
+def read_root_index(directory, module, raw, image, policy="fde", *, include_ranges=False):
     require(policy in ("fde","all"),"invalid root policy")
     directory=Path(directory)/module
     meta=directory/"metadata.json"
@@ -35,7 +35,7 @@ def read_root_index(directory, module, raw, image, policy="fde"):
         require(isinstance(s,str) and 0<len(s)<=16 and
                 all(c in "0123456789abcdefABCDEF" for c in s),"invalid root address")
         return int(s,16)
-    roots=set(); seen=set(); verified=0; count=0
+    roots=set(); seen=set(); verified=0; count=0; fde_ranges=[]
     with table.open(encoding="utf-8",newline="") as file:
         reader=csv.DictReader(file,delimiter="\t")
         require(reader.fieldnames is not None and
@@ -55,6 +55,7 @@ def read_root_index(directory, module, raw, image, policy="fde"):
                 fde_end=hex_address(row["end_fde_verified"])
                 require(valid_range(start,fde_end),"FDE hint outside executable range")
                 verified+=1
+                if include_ranges:fde_ranges.append((start,fde_end))
                 roots.add(start)
             elif policy=="all":
                 roots.add(start)
@@ -85,6 +86,8 @@ def read_root_index(directory, module, raw, image, policy="fde"):
                         "PLT hint does not match executable bytes and relocation")
                 plt_roots.add(start);plt_gots.add(got)
     roots.update(plt_roots)
-    return sorted(roots),dict(rows=count,fde_marked=verified,selected=len(roots),
-                             selected_functions=selected_functions,plt_entries=plt_count,
-                             policy=policy,provenance="external-hints-not-certified")
+    info=dict(rows=count,fde_marked=verified,selected=len(roots),
+              selected_functions=selected_functions,plt_entries=plt_count,
+              policy=policy,provenance="external-hints-not-certified")
+    if include_ranges:info["fde_ranges"]=fde_ranges
+    return sorted(roots),info
