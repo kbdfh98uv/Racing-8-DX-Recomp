@@ -322,9 +322,14 @@ def compact_entries(code,instructions):
     code[pos:pos+3]=lookup
     # Whole-image verification walks runs in sorted order. Preserve the
     # byte-range checks and exact original instruction words.
+    verify_loop=False
     for i,line in enumerate(code):
         if line=='    for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);++i){':
-            code[i]='    for(size_t k=0;k<sizeof(pc_runs)/sizeof(pc_runs[0]);++k) for(uint32_t j=0;j<pc_runs[k].count;++j){'
+            code[i]='    for(size_t k=0;k<sizeof(pc_runs)/sizeof(pc_runs[0]);++k){\n      for(uint32_t j=0;j<pc_runs[k].count;++j){'
+            verify_loop=True
+        elif verify_loop and line=='    }return 1;':
+            code[i]='      }\n    }\n    return 1;'
+            verify_loop=False
         elif 'uint64_t pc=entries[i].pc;uint32_t word;' in line:
             code[i]='        uint64_t pc=pc_runs[k].pc+4*(uint64_t)j;uint32_t word;'
         elif 'memcpy(&word,bytes+(pc-start),4);if(word!=entries[i].word)' in line:
