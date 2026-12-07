@@ -78,8 +78,8 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                            (range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0,
 +                            c.mask, c.index);
 +                        if (plan.supported) {
-+                            range.aspectMask = (plan.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) |
-+                                               (plan.stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
++                            range.aspectMask = (plan.depth ? static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_DEPTH_BIT) : 0u) |
++                                               (plan.stencil ? static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_STENCIL_BIT) : 0u);
 +                            if (!range.aspectMask) break;
 +                        }
 +                    }
