@@ -169,6 +169,52 @@ class RecoverTests(unittest.TestCase):
                 self.assertEqual(discover(im)['recovered_switches'],
                                  [dict(pc=24,targets=[32,40,48])] if expected else [])
 
+    def test_hoisted_table_base_and_index_copy(self):
+        import struct
+        # Independently assembled fixture: nonadjacent ADRP/ADD, guarded W
+        # index copied to W8, 64-bit LSL index and signed table offsets.
+        code=struct.pack('<15I',0x9000001c,0xd2800009,0x9104039c,
+                         0x7100081f,0x540000e8,0x2a0003e8,0xb8a87b88,
+                         0x8b1c0108,0xd61f0100,0xd2800020,0xd65f03c0,
+                         0xd2800040,0xd65f03c0,0xd2800060,0xd65f03c0)
+        data=struct.pack('<iii',36-256,44-256,52-256)
+        im=Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                           Segment('table',256,data,len(data),'r')])
+        g=discover(im)
+        self.assertEqual(g['recovered_switches'],[dict(pc=32,targets=[36,44,52])])
+        self.assertEqual(g['unsupported'],0)
+        for root in (4,8,12,20,24):
+            self.assertEqual(discover(im,extra_roots=(root,))['recovered_switches'],[])
+        for word in (0xd280001c,0x94000001): # clobbered base / unknown call
+            im.segments[0].data=code[:4]+struct.pack('<I',word)+code[8:]
+            self.assertEqual(discover(im)['recovered_switches'],[])
+        im.segments[0].data=code
+        im.segments[1].flags='rw'
+        self.assertEqual(discover(im)['recovered_switches'],[])
+
+    def test_address_must_proof_diamond_and_cycle(self):
+        from dataclasses import asdict
+        from aarch64 import decode
+        from recover_targets import prove_address_before
+        # Two different paths to the same ADD, including a loop. Both
+        # ADRP definitions must agree; a new entry invalidates the proof.
+        seen={0:asdict(decode(0x9000001c,0)),
+              4:asdict(decode(0x9000001c,4)),
+              8:asdict(decode(0xd503201f,8)),
+              12:asdict(decode(0x9104039c,12)),
+              16:asdict(decode(0xd503201f,16))}
+        parents={8:{0,4},12:{8,16},16:{8},20:{12}}
+        self.assertEqual(prove_address_before(20,28,seen,parents,{0,4}),256)
+        # Roots themselves are allowed to define the value, but entry
+        # before that definition may not be used as proof.
+        self.assertIsNone(prove_address_before(20,28,seen,parents,{0,4,8}))
+        seen[4]=asdict(decode(0xb000001c,4))
+        self.assertIsNone(prove_address_before(20,28,seen,parents,{0,4}))
+        seen[4]=asdict(decode(0x9000001c,4))
+        parents[8].add(16) # invariant loop
+        self.assertEqual(prove_address_before(20,28,seen,parents,{0,4}),256)
+        self.assertIsNone(prove_address_before(20,28,seen,parents,{0,4},budget=1))
+
     def test_bounded_switch_native_execution(self):
         import ctypes as C
         from pathlib import Path
