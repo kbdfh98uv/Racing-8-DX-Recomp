@@ -233,3 +233,5 @@ N100 profile now groups adjacent direct CFG blocks into bounded regions, using o
 #### FP A/B follow-up: reject regressions, improve classification
 
 [121/121 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47727150445), including FMA rational and packed/scalar differential tests. The first measured FP A/B on Intel Xeon 6975P-C showed a regression in FP32x2 (46.357 -> 33.241 MIPS) and FP32x4 (26.396 -> 22.190), but a gain in FP64x2 (62.237 -> 92.671). Therefore replace per-lane FP32 classification by integer SSE2 parallel classification, keeping all exception/fallback checks. Remeasure before accepting the FP32 path as a performance improvement; if it still regresses, use scalar FP32 by default. No target-hardware claim.
+
+Added a guarded synthetic A/B workload for local chaining with ABI6 candidate negotiation, FM1 layout validation and actual GG1 per-instruction guard execution in a stable synthetic generation. Verifies 577 cold code reads and equal final state; six measured runs after warm-up. This is a closer production-candidate workload than unguarded timing, but still not real engine/title/physical N100 performance. CI pending.
