@@ -1,6 +1,6 @@
 # ULTIMATE N100 — 20-phase development roadmap
 
-Snapshot: 2026-12-07, reviewed source through `721de1b`, active branch `low-spec-optimization`.
+Snapshot: 2026-12-07, reviewed source through `43b6cc4`, active branch `low-spec-optimization`.
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -453,10 +453,73 @@ python3 recompiler/audit_exefs.py --exefs /private/archive/original_exefs \\
   --strict-cfg --relocations --max-instructions 3000000 > /private/phase9-audit.json
 ```
 
-The complete CFG pass has not yet been executed on the private modules in this
-review; the isolated sandbox cannot clone the repository. Phase 09 remains
+The complete CFG pass was not executed during that earlier review; this is
+superseded by the verified source-artifact audits below. Phase 09 remains
 partial: budget/unknown instructions, inline data versus code, nonreturn/tail
 calls, remaining switch shapes, dynamic register dispatch/vtables, complete
 cross-module entry coverage and the final exit gate are open. Strict audit exit
 zero alone is not proof of exhaustive reachability; graph.complete remains false.
 Do not mark phase 09 closed until all required native targets have evidence.
+
+
+### Phase 09 — actual private ExeFS CFG audits (supersedes prior access blocker)
+
+The offline environment could not clone GitHub. Recovered the exact tracked
+source from GitHub Actions source-only artifacts (no private game material
+uploaded). Independent workflow now emits a checksummed source snapshot.
+The pre-compaction analysis of main was killed at the sandbox 4 GiB memory
+limit. Compact predecessor storage, queue deduplication, direct instruction
+records, and coverage-only traversal (omit native basic block materialization)
+made the entire private audit feasible. Focused full/coverage-only equivalence
+fixtures passed; [independent CI 47835203115](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47835203115)
+passed at cce2823.
+
+Exact local audit using source snapshot cce2823, FDE/PLT root hints, strict CFG,
+relocations and a 3,000,000-instruction per-module budget:
+
+| Module | Executable slots | Decoded slots | Unsupported slots |
+|---|---:|---:|---:|
+| rtld | 1528 | 1469 | 7 |
+| main | 2971324 | 2721887 | 1789 |
+| subsdk0 | 796682 | 730704 | 183 |
+| sdk | 1063208 | 944424 | 417 |
+| Total | 4832742 | 4398484 | 2396 |
+
+Four modules analyzed, zero analysis errors, four blocked, 65038 unresolved
+static targets. Initial PLT pointer correlation: 16797 decoded, 3 not decoded,
+1 null. All 207399 planned relocations validated; this is experimental initial
+linker behavior, not production loader parity.
+
+Then implemented bounded BL+8 inline-literal proof: only suppress the artificial
+return edge after exact LR-relative signed-word read, sign extension, addition,
+and a later direct BL overwriting LR before another control transfer or LR escape.
+Real BL semantics and explicit alternate entries stay intact. Six rtld false
+unknown slots removed; one ambiguous case remains. Recognized frequently observed
+non-control FP/AdvSIMD/system encodings without enabling native lowering. The
+emitter still rejects every unsupported instruction; known-unlowered and
+unknown-encoding counts are separate. Local LLVM disassembly confirmed all
+classifications of the observed baseline words selected by the new masks.
+
+Exact second local audit (core source blobs verified against commits a86fd5f /
+4056ce9 / 24e9aaf): 4522841 decoded slots (+124357), 4515692 with supported
+lowering, 6766 recognized but unlowered, 383 unknown encodings, 309901 unclassified
+slots, 65803 unresolved branch/call sites. Four modules analyzed, zero analysis
+errors, four blocked; strict exit 1, peak RSS 3319476 KiB on sandbox, no swaps.
+More reachable instructions legitimately expose additional lowering and indirect
+targets. Do not claim 93.6% title execution coverage from slot accounting.
+
+Added opt-in initial relocation root seeding (plt/all) with validated plan,
+executable range/alignment checks, identity binding and explicit candidate
+provenance. Local private plan yields 16800 executable JUMP_SLOT pointers (16107
+unique roots, one null) and 175536 executable pointer writes (55806 unique
+candidate roots) across all supported relocation types. No dynamic GOT target
+is frozen, and initial candidates do not prove branch reachability.
+29 focused local CFG/audit tests plus 3 updated coverage-summary checks passed.
+CI at 24e9aaf failed one legacy exact dictionary assertion because the report
+has three new fields; fixed in 43b6cc4. Full latest CI must pass.
+
+Phase 09 stays partial. Remaining: remaining unknown encodings/code-data
+classification, nonreturn and tail calls, bounded additional table shapes,
+dynamic indirect targets/vtables and authoritative native dispatch coverage.
+Known-unlowered instructions also require phases 10/11 semantic implementation.
+No raw private addresses, code or reports included.
