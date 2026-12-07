@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "build_runner.h"
+#include "compiler_sha256.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -7,7 +8,6 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
-#include <QHash>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStorageInfo>
@@ -426,14 +426,24 @@ BuildResult BuildRunner::Build(const BuildPlan& plan, const std::function<void(i
     // Hash the compiler and profile contents once per build. A profile or compiler replaced at the same path
     // must not silently reuse objects compiled with the old contents.
     {
-        QCryptographicHash compilerHash(QCryptographicHash::Sha256);
         // QProcess also accepts an executable name resolved through PATH.
         const QString compilerPath = QFileInfo(plan.compiler).isFile()
             ? QFileInfo(plan.compiler).absoluteFilePath() : QStandardPaths::findExecutable(plan.compiler);
         QFile compilerFile(compilerPath);
-        if (!compilerFile.open(QIODevice::ReadOnly) || !compilerHash.addData(&compilerFile))
+        if (!compilerFile.open(QIODevice::ReadOnly))
             return {false, QStringLiteral("cannot hash compiler %1").arg(plan.compiler)};
-        const QByteArray compilerId = compilerHash.result().toHex();
+        QByteArray compilerId;
+        KartCompilerHash::Digest digest{};
+        if (KartCompilerHash::KernelSha256(compilerFile.handle(), digest)) {
+            compilerId = QByteArray(reinterpret_cast<const char*>(digest.data()), digest.size()).toHex();
+        } else {
+            // AF_ALG may be unavailable in a sandbox or on a different OS.
+            // pread leaves QFile's position unchanged; explicitly reset it.
+            QCryptographicHash compilerHash(QCryptographicHash::Sha256);
+            if (!compilerFile.seek(0) || !compilerHash.addData(&compilerFile))
+                return {false, QStringLiteral("cannot hash compiler %1").arg(plan.compiler)};
+            compilerId = compilerHash.result().toHex();
+        }
         QHash<QString, QByteArray> profileIds;
         for (Module& m : modules) {
             const QString mdir = QDir(plan.exportDir).filePath(m.dir);

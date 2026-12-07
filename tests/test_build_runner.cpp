@@ -3,12 +3,70 @@
 
 #include "test_support.h"
 #include <thread>
+#include <algorithm>
 
 #include "build_runner.h"
+#include "compiler_sha256.h"
+#include <QCryptographicHash>
+#include <QElapsedTimer>
 
 class TestBuildRunner : public QObject {
     Q_OBJECT
 private slots:
+    void acceleratedCompilerDigestMatchesQt() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("compiler.bin"));
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        KartCompilerHash::Digest digest{};
+        for (int size : {0, 1, 63, 64, 65, 65535, 65536, 65537, 1048576}) {
+            QVERIFY(file.resize(0));
+            QVERIFY(file.seek(0));
+            QByteArray bytes(size, '\0');
+            for (int i = 0; i < size; ++i) bytes[i] = char(i * 31u + (i >> 7));
+            QCOMPARE(file.write(bytes), qint64(size));
+            QVERIFY(file.flush());
+            const qint64 pos = file.pos();
+            if (!KartCompilerHash::KernelSha256(file.handle(), digest)) QSKIP("kernel SHA256 unavailable; Qt fallback remains active");
+            QCOMPARE(file.pos(), pos);
+            QCOMPARE(QByteArray(reinterpret_cast<const char*>(digest.data()), digest.size()),
+                     QCryptographicHash::hash(bytes, QCryptographicHash::Sha256));
+        }
+        QVERIFY(!KartCompilerHash::KernelSha256(-1, digest));
+        // Real timed A/B, same file and digest, bounded memory; no CI speed threshold.
+        QVERIFY(file.resize(0));
+        QVERIFY(file.seek(0));
+        QByteArray chunk(1024 * 1024, 'x');
+        for (int i = 0; i < 64; ++i) {
+            chunk[0] = char(i);
+            QCOMPARE(file.write(chunk), qint64(chunk.size()));
+        }
+        QVERIFY(file.flush());
+        QList<qint64> kernel, qt;
+        for (int i = 0; i < 5; ++i) {
+            QByteArray reference;
+            const auto runQt = [&] {
+                QVERIFY(file.seek(0));
+                QCryptographicHash hash(QCryptographicHash::Sha256);
+                QElapsedTimer timer; timer.start();
+                QVERIFY(hash.addData(&file));
+                qt.append(timer.nsecsElapsed());
+                reference = hash.result();
+            };
+            const auto runKernel = [&] {
+                QElapsedTimer timer; timer.start();
+                QVERIFY(KartCompilerHash::KernelSha256(file.handle(), digest));
+                kernel.append(timer.nsecsElapsed());
+            };
+            if (i % 2) { runQt(); runKernel(); } else { runKernel(); runQt(); }
+            QCOMPARE(QByteArray(reinterpret_cast<const char*>(digest.data()), digest.size()), reference);
+        }
+        QCOMPARE(kernel.size(), 5);
+        QCOMPARE(qt.size(), 5);
+        std::sort(kernel.begin(), kernel.end());
+        std::sort(qt.begin(), qt.end());
+        qInfo("COMPILER_HASH_AB bytes=67108864 kernel_ns=%lld qt_ns=%lld",
+              static_cast<long long>(kernel[2]), static_cast<long long>(qt[2]));
+    }
     void modulesNameFollowThePlatform() {
 #ifdef Q_OS_WIN
         QCOMPARE(BuildRunner::ModuleFileName("image"), QString("recompiled_image.dll"));
