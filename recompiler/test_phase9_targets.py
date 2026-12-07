@@ -81,12 +81,14 @@ class Phase9TargetTests(unittest.TestCase):
     def test_compact_predecessors_preserve_joins_and_address_zero(self):
         edges={0:[(4,'fallthrough'),(8,'branch'),(4,'branch'),(16,'branch')],
                12:[(4,'branch'),(4,'fallthrough')],
-               20:[(4,'branch'),(8,'call')]}
+               20:[(4,'branch'),(8,'call')],24:None,28:(0,'branch')}
         index=cfg._predecessors(edges)
         self.assertEqual(index.get(4),[0,12,20])
         self.assertEqual(index.get(8),[0,20])
         self.assertEqual(index.get(16),(0,))
         self.assertEqual(index.only(16),0)
+        self.assertEqual(index.get(0),(28,))
+        self.assertIsNone(index.get(24))
         self.assertIsNone(index.only(4))
         self.assertIsNone(index.get(28))
         self.assertEqual(index.get(28,()),())
@@ -102,6 +104,13 @@ class Phase9TargetTests(unittest.TestCase):
             dict(start=4,pcs=[4],successors=[]),
         ])
         self.assertEqual(discover(im,build_blocks=False)['blocks'],[])
+
+    def test_single_exit_and_empty_terminal_export(self):
+        im=fixture([0x14000002,0x00000000,0xd65f03c0])
+        self.assertEqual(discover(im)['blocks'],[
+            dict(start=0,pcs=[0],successors=[dict(target=8,kind='branch')]),
+            dict(start=8,pcs=[8],successors=[]),
+        ])
 
     def test_predecessors_reused_when_edges_stable(self):
         # ADR X3,+8; BR X3; RET.

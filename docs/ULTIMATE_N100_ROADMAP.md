@@ -735,3 +735,14 @@ medians for coverage-only discovery fell from 243,084 to 207,756 KiB
 within 120 KiB of baseline (398,624 vs 398,744 KiB). Another 500 seeded
 graph comparisons matched with and without block output. These are
 offline measurements, not title, race, or physical N100 results.
+
+### Phase 09: store single CFG exits without a list
+
+Keep an empty source slot so recovered exits preserve predecessor ordering.
+For a single exit, store its pair directly; fan-out keeps an ordered list.
+Synthetic Linux tests (200,001 slots per fixture, three fresh processes per
+variant) produced identical graph digests. The coverage-only audit peak
+RSS median dropped from 163,440 to 144,688 KiB (18.3 MiB, 11.5%). The
+branch-heavy fixture with block output stayed essentially unchanged
+(304,136 vs 304,140 KiB). Another 500 seeded graph comparisons matched.
+These are offline measurements, not title RAM or race performance.

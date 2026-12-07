@@ -10,7 +10,7 @@ class RecoverTests(unittest.TestCase):
         # A source may have two edges to the same destination; this must
         # not manufacture a second predecessor at a join.
         edges={0:[(4,'branch'),(4,'fallthrough')],
-               8:[(4,'branch')],12:[(16,'fallthrough')]}
+               8:(4,'branch'),12:(16,'fallthrough')}
         result=_predecessors(edges)
         self.assertEqual(set(result[4]),{0,8})
         self.assertEqual(result[16],(12,))
