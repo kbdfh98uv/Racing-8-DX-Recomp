@@ -281,3 +281,33 @@ match on subsequent analysis. This seeds conservative candidates, not resolved
 dynamic edges. Use a separate offline analysis host where possible, keep the
 private report local, and see the canonical roadmap for measured slot counts
 and blockers. No title boot or phase closure implied.
+
+
+### Phase 09: shared-base guarded switches and dynamic-origin diagnostics
+
+Use `--relocation-roots all --skip-metadata-entry` with the strict private
+audit to include initial executable pointer candidates while omitting the
+implicit non-rtld NSO entry only if its bytes match a MOD0 header. An
+independently discovered target or relocation may reintroduce that address.
+The option changes offline audit seeds, not the engine loader.
+
+The CFG also recovers shared-base signed-word switch tables. For a 32-bit
+compare followed by a 64-bit index load, all known incoming paths must
+prove the upper half zero via a 32-bit defining write. Without this proof,
+or with a mutable/relocated table, invalid destination, excessive budget
+or alternate entry, the site stays unresolved. The final graph is checked
+again after discovery. Additional fallthrough encodings are classified
+without claiming native semantics, and still block the emitter.
+
+The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and
+`branch_to_entry_candidates`. Origin labels are diagnostics, not resolved
+edges: a relocation-backed slot can change at runtime. Nonreturn proof
+accepts only bounded closed direct-branch/NOP regions with no calls,
+memory access, traps, or returns. A direct B to another known entry is
+only a tail-call candidate. No private Ghidra label alone is authoritative.
+
+The latest measured private audit at 4a15fdd discovered 906 switch sites,
+4,675,829 decoded slots and 34 unknown encoding occurrences; 66,390
+register-transfer sites remain unresolved. See the canonical roadmap for
+the full measured counts, semantic-lowering blockers, and CI references.
+Phase 09 remains open.
