@@ -6,9 +6,9 @@ Target: Intel N100 (4 Gracemont cores), Intel UHD integrated GPU, 4 GB RAM, Arch
 
 ## What is actually included
 
-* Compiled fork CLI Setup/Build tools, original-engine bridge, N100 profile wrapper, RAM/DRM/frame-time diagnostics, checksums, exact tracked source tarball including all 19 engine patches.
+* Compiled fork CLI Setup/Build tools, original-engine bridge, N100 profile wrapper, RAM/DRM/frame-time diagnostics, checksums, exact tracked source tarball including the engine patch inventory for the exact kit revision (through 0048 at the December 7 review).
 * An opt-in generated-C tuning profile for the bundled compiler, and a separate opt-in ANV worker profile.
-* No game files, firmware, keys, generated game modules, Qt binaries, or new engine binary. Patch 0020 restores the authored strict-static loader; the complete engine must pass its positive and negative startup gates before distribution. Do not bypass it or edit ABI stamps. The official engine cannot execute patches 0003–0019 merely by using this kit.
+* No game files, firmware, keys, generated game modules, Qt binaries, or new engine binary. Patch 0020 restores the authored strict-static loader; the complete engine must pass its positive and negative startup gates before distribution. Do not bypass it or edit ABI stamps. The official engine cannot execute the fork's patches merely by using this kit.
 
 ## Installation
 
@@ -67,7 +67,7 @@ The wrapper rejects conflicting launch.env keys; the launcher can also override 
 
 ## Acceptance status
 
-All eight optimization phases and the regression/packaging phases are represented in source. The full patched engine compiles and passes synthetic positive native boots, but the corrupt-image termination gate failed on the audited revision. CI also tests isolated renderer helpers; actual title rendering remains uncertified. Actual hardware boot/menu, 3-lap race without OOM/crash, mean >=30 native FPS and 1% low >=24 FPS at normal game speed are pending. No measured improvement versus the original game or promised FPS. Compare at least three alternating matched runs with FG off and log native frame times, swap, memory and fidelity.
+All eight optimization phases and the regression/packaging phases are represented in source. The historical corrupt-image termination regression was resolved by engine CI 47737979395; subsequent full engine CI 47824569541 passed at 63f6cf0. The latest patched engine still requires its own complete CI. CI also tests isolated renderer helpers; actual title rendering remains uncertified. Actual hardware boot/menu, 3-lap race without OOM/crash, mean >=30 native FPS and 1% low >=24 FPS at normal game speed are pending. No measured improvement versus the original game or promised FPS. Compare at least three alternating matched runs with FG off and log native frame times, swap, memory and fidelity.
 
 ## Opt-in rebuilt engine path
 
@@ -118,3 +118,34 @@ The explicit `preset-360-fast` and `preset-240-fast` commands retain 720p output
 ## Maxwell IR local common-subexpression elimination (0046)
 
 The existing Maxwell translator already performs SSA, constant propagation and dead-code elimination. The optional KARTRECOMP_NATIVE_SHADER_CSE=1 pass runs immediately before the three NVN SPIR-V emission paths. It only aliases identical integer/boolean expressions inside the same basic block, at most eight instructions apart, with identical operands and flags and no associated pseudo-operations. It clears its candidate window at side effects and does not modify floating-point math, textures, loads, subgroup ops, or descriptor metadata. Both ANV profiles clear the experimental flags until title validation. KARTRECOMP_NATIVE_SHADER_CSE_STATS=1 reports per-stage removed expressions, local live SSA values before/after, and emitted SPIR-V word count. Local liveness omits cross-block values and phi edge operands; it is a proxy only, not Intel physical register usage, occupancy or spills. In a synthetic two-expression case the local peak fell from two to one. GCC, Clang and ASan/UBSan each passed 100,000 mock IR combinations plus block-isolation and local-liveness assertions. The real Maxwell IR integration, SPIR-V validity and physical ANV results require CI and title A/B; no FPS or register-pressure reduction claimed. Preserve the running full engine build and previous validated bundle.
+
+
+## December 7 update: isolated renderer experiments (0046–0048)
+
+Use the matching rebuilt engine and CLI kit, not the original official engine,
+for the new controls. The normal baseline and candidate profiles intentionally
+clear the unvalidated switches. The ANV wrapper now exposes these independent
+baseline-derived modes (no implicit stacking with the worker candidate):
+
+| Mode | Switch enabled | Scope |
+|---|---|---|
+| shader-cse-4 | KARTRECOMP_NATIVE_SHADER_CSE=4 | guarded local integer/read reuse |
+| shader-cse-6 | KARTRECOMP_NATIVE_SHADER_CSE=6 | above plus structural simplification |
+| shader-cse-7 | KARTRECOMP_NATIVE_SHADER_CSE=7 | above plus fragment math/input reuse |
+| shader-stats | KARTRECOMP_NATIVE_SHADER_CSE_STATS=1 | static diagnostics only |
+| module-reuse | KARTRECOMP_NATIVE_MODULE_REUSE=1 | exact modules, 64 entries / 2 MiB keys |
+| depth-key | KARTRECOMP_NATIVE_DEPTH_KEY=1 | disabled-depth pipeline key normalization |
+| clear-aspects | KARTRECOMP_NATIVE_CLEAR_ASPECTS=1 | full-aspect clears; partial stencil fallback |
+| batch-image-init | KARTRECOMP_NATIVE_BATCH_IMAGE_INIT=1 | independent new-image barriers |
+| present-full-write | KARTRECOMP_NATIVE_PRESENT_FULL_WRITE=1 | guarded swapchain clear elision |
+
+Run `python3 tools/n100-anv-profile.py MODE` for a read-only plan, or append
+`-- command args...` to execute an explicitly selected matching engine command.
+The wrapper rejects ambiguous/non-ANV devices; launch.env may still override
+settings, so verify effective environment. Diagnostics are a separate arm, not
+part of timed runs. Compare identical rendering settings, same scene and cache
+conditions, and five alternating runs against baseline. Mode 7 is cumulative,
+not a single-pass attribution; compare mode 6 with mode 7 to isolate its delta.
+The Mesa log parser `tools/n100-anv-shader-stats.py` summarizes static SIMD
+compiler records, not runtime occupancy. No physical FPS or fidelity claim.
+See the canonical roadmap for full-engine and independent architecture gates.
