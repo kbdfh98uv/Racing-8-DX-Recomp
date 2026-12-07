@@ -101,3 +101,7 @@ No result is entered until it comes from the actual Intel N100 and a build that 
 - A runtime/driver setting that helps one Mesa release may regress another; record exact versions.
 - Do not state “60 FPS on N100” until repeated real-game runs meet the target with verified full AOT coverage and no interpreter/JIT path.
 
+
+### Audit follow-up: reporting
+
+Per-second replay FPS samples must never be called a native frame 1% low. The replay tool retains all samples, rather than choosing an FPS-dependent warm-up cutoff. For a measured race, select matched contiguous native frame ranges and use the `frames` or `present` command in `tools/low-spec-metrics.py`; it reports mean FPS, mean of the slowest 1% converted to FPS, nearest-rank p95/p99 frame duration and worst frame. Use five alternating matched runs per variant for the audit. Native present-return timing is not a display scanout measurement.

@@ -139,10 +139,14 @@ def frame_stats(values):
     if not values or any(not math.isfinite(x) or x <= 0 for x in values):
         raise ValueError('frame durations must be positive finite milliseconds')
     n = len(values)
-    slowest = sorted(values, reverse=True)[:math.ceil(n * .01)]
+    ordered = sorted(values)
+    slowest = ordered[-math.ceil(n * .01):]
+    # Nearest-rank frame duration percentiles, not per-second FPS samples.
     return dict(frames=n, mean_fps=1000 / statistics.mean(values),
                 low_1pct_fps=1000 / statistics.mean(slowest),
-                worst_ms=max(values), over_200ms=sum(x > 200 for x in values))
+                p95_ms=ordered[math.ceil(n * .95)-1],
+                p99_ms=ordered[math.ceil(n * .99)-1],
+                worst_ms=ordered[-1], over_200ms=sum(x > 200 for x in values))
 
 
 def present_stats(path, first, last):

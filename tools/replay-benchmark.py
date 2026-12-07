@@ -8,13 +8,15 @@ Recordings come from the in-game menu (F10, "Record my inputs") or from KARTRECO
 first frame; they are saved as local/game/user/tas/recordings/run-<time>.txt. A recording made from boot replays the
 same menus, races and items every time, so both renderers see the same input. The script copies it to
 user/tas/script0-1.txt (the previous one is put back afterwards), runs `play.sh -t` once per mode with per-second
-fps logging, and prints the average, median, 1% low and the seconds below 55 fps for each.
+fps logging, and prints the mean, median and first percentile of one-second FPS samples. This is not a frame-time 1% low.
+Use low-spec-metrics.py frames/present with matched explicit frame ranges for actual native frame pacing.
 
 Modes: emu = suyu's own renderer, native = the native Vulkan renderer (KARTRECOMP_NATIVE_GPU=native). Extra
 environment for the native run (output height, upscaler...) goes in with --env. One game at a time: it refuses to run
 while mk8d is already running, and a full run takes as long as the recording (plus loading).
 """
 import argparse
+import math
 import os
 import pathlib
 import re
@@ -54,13 +56,14 @@ def run_mode(mode, extra_env, timeout):
 
 
 def stats(fps):
-    # Per-second samples; the first ones are boot and loading, so start at the first second above 20 fps.
-    start = next((i for i, v in enumerate(fps) if v > 20), 0)
-    v = sorted(fps[start:])
+    # Keep every sample: an FPS-dependent warm-up threshold biases A/B comparisons.
+    v = sorted(fps)
+    if any(not math.isfinite(x) or x < 0 for x in v):
+        raise ValueError("invalid one-second FPS samples")
     if not v:
         return None
-    low1 = v[max(0, int(len(v) * 0.01) - 1)]
-    return {"seconds": len(v), "avg": statistics.mean(v), "median": statistics.median(v), "1% low": low1,
+    p01 = v[math.ceil(len(v) * 0.01) - 1]
+    return {"seconds": len(v), "avg": statistics.mean(v), "median": statistics.median(v), "sample p01": p01,
             "below 55": sum(1 for x in v if x < 55)}
 
 
@@ -95,7 +98,8 @@ def main():
         if backup.exists():
             shutil.move(backup, script)
     print()
-    cols = ["seconds", "avg", "median", "1% low", "below 55"]
+    print("One-second FPS samples (including loading), NOT native frame-time 1% low.")
+    cols = ["seconds", "avg", "median", "sample p01", "below 55"]
     print("mode      " + "".join(f"{c:>10}" for c in cols))
     for mode, st in results.items():
         if not st:

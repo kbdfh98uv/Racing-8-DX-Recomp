@@ -285,3 +285,7 @@ The CLI bridge now has an explicit opt-in validated-engine artifact path for set
 ### Audit response: actual renderer index scanning
 
 Measured a four-independent-accumulator SSE2 maximum-index scan with short-list SIMD and in-register horizontal reduction, preserving primitive restart exclusion, compared with the exact previous algorithm. Local GCC -O2 benchmark, seven alternating runs, unaligned inputs and equal checksums: 4 indices 3.711→2.885 ns/call; 16 indices 9.630→5.600; 64 indices 14.511→6.972; 1024 indices 157.329→86.526; 4096 indices 558.576→313.835. All tested 0–4095 lengths and four byte offsets matched. Added patch 0032 to the actual src/suyu_cmd/native_gpu renderer, not the disconnected NVN prototype, and extended extracted-source tests for all restart/zero/random/edge and up to 4096 indices at 16 offsets. Full rebuilt engine and N100 frame-time evidence remain pending; microbenchmark is not game FPS.
+
+### Audit response: benchmark semantics
+
+Added nearest-rank p95/p99 native-frame durations to the existing telemetry tool and regression fixtures. Legacy replay logs are explicitly labeled one-second FPS sample statistics, not frame 1% lows, and no longer discard samples based on an FPS threshold. Actual game comparison still requires matched contiguous frame ranges, equivalent instrumentation and five alternating runs on the target N100. Corrected patch 0032 context after later descriptor helper insertions; extracted renderer ThreadSanitizer CI 47734382137 passed. Complete engine and launcher CI pending.

@@ -44,6 +44,12 @@ class MetricsTests(unittest.TestCase):
             self.assertTrue(result['base_disk_budget_pass'])
             self.assertEqual(result['ram_shortfall_mib'], 0)
 
+    def test_frame_percentiles_are_nearest_rank(self):
+        result = metrics.frame_stats(list(range(100, 0, -1)))
+        self.assertEqual((result['p95_ms'], result['p99_ms'], result['worst_ms']), (95, 99, 100))
+        result = metrics.frame_stats([16])
+        self.assertEqual((result['p95_ms'], result['p99_ms']), (16, 16))
+
     def test_constant(self):
         self.assertEqual(metrics.frame_stats([16] * 100)['mean_fps'], 62.5)
 
