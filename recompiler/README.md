@@ -179,3 +179,5 @@ not accept candidates. Both readiness flags remain false. Static export inspecti
 and fail-before-compiler tests are included; no title execution or launcher switch.
 
 Phases 09–11: NEON integer SMAX/SMIN/UMAX/UMIN and ABS/NEG/CNT/NOT/CLZ/CLS now decode and lower to native C. Valid Q/lane combinations only, modulo arithmetic, destination aliasing, high-half clearing and unchanged flags. Tests compare edge/random lanes against Python integer semantics under GCC/Clang; no saturating variants or full title coverage claimed.
+
+Phases 09–11: vector SQADD/UQADD/SQSUB/UQSUB and SSHL/USHL now decode and lower for all legal 8/16/32/64-bit arrangements, including sticky FPSR.QC and signed low-byte shift counts. Differential fixtures cover saturation, overshifts, aliasing, inactive high-half zeroing and unchanged NZCV. No rounded/saturating shift or scalar saturating forms claimed.

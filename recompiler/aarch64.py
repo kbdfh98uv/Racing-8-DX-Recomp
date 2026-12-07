@@ -207,6 +207,16 @@ def decode(w, pc):
         size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
         if not (size==8 and (total==8 or integer[key]=='MUL')):
             return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # Saturating add/subtract and variable shift, AdvSIMD vector forms.
+    key=w&0xbf20fc00
+    sat={0x0e200c00:'SQADD',0x2e200c00:'UQADD',0x0e202c00:'SQSUB',0x2e202c00:'UQSUB'}
+    shift={0x0e204400:'SSHL',0x2e204400:'USHL'}
+    if key in sat or key in shift:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if size!=8 or total==16:
+            return Instruction('VSAT' if key in sat else 'VSHIFT',
+                {'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,
+                 'kind':sat[key] if key in sat else shift[key]})
     # Non-saturating vector min/max (8/16/32-bit lanes).
     key=w&0xbf20fc00
     minmax={0x0e206400:'SMAX',0x0e206c00:'SMIN',0x2e206400:'UMAX',0x2e206c00:'UMIN'}

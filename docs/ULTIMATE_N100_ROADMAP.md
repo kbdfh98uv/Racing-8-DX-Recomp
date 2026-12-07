@@ -166,3 +166,7 @@ Phase 12 follow-up: added exact production manifest serialization and candidate-
 ### Phases 09–11: expanded NEON integer semantics
 
 Added ten vector instruction families (SMAX/SMIN/UMAX/UMIN/ABS/NEG/CNT/NOT/CLZ/CLS), valid arrangement checks, unsigned wrapping semantics and alias-safe lowering. Added differential fixtures across widths, arrangements, overlap, signed limits, random data and preserved flags. No live binary debugging. CI pending.
+
+### Phases 09–11: NEON saturating arithmetic and variable shifts
+
+Added SQADD/UQADD/SQSUB/UQSUB and SSHL/USHL vector forms, unsigned overflow-safe lowering and sticky QC, with differential edge/random fixtures. Verified representative instruction encodings with Clang AArch64 assembler; full synthetic CI pending. No live title execution.

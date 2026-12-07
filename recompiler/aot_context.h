@@ -139,6 +139,48 @@ static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* Saturating vector arithmetic: no signed overflow or wide integer
+ * extension. QC (FPSR bit 27) is sticky if any active lane saturates. */
+static inline void aot_vec_sat(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    const unsigned bits=bytes*8;
+    const uint64_t mask=UINT64_MAX>>(64-bits),sign=UINT64_C(1)<<(bits-1);
+    int qc=0;
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
+        uint64_t v=(op>=2?a-b:a+b)&mask;
+        if(op&1){
+            if(op>=2?a<b:v<a){qc=1;v=op>=2?0:mask;}
+        }else{
+            uint64_t overflow=(op>=2?(a^b):~(a^b))&(a^v)&sign;
+            if(overflow){qc=1;v=(a&sign)?sign:sign-1;}
+        }
+        aot_set_lane(result,bytes,i,v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+    if(qc)c->fpsr|=UINT64_C(1)<<27;
+}
+/* SSHL/USHL use only the low byte of each shift-count lane, interpreted
+ * as signed. Overshifts are defined explicitly, including -128 and 64. */
+static inline void aot_vec_shift(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,int is_signed) {
+    uint64_t result[2]={0,0};
+    const unsigned bits=bytes*8;
+    const uint64_t mask=UINT64_MAX>>(64-bits),sign=UINT64_C(1)<<(bits-1);
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
+        int shift=(int)(b&127)-(int)(b&128);
+        uint64_t v=0;
+        if(shift>=0){if((unsigned)shift<bits)v=(a<<(unsigned)shift)&mask;}
+        else{
+            const unsigned n=(unsigned)-shift;
+            const int neg=is_signed&&(a&sign);
+            if(n>=bits)v=neg?mask:0;
+            else{v=a>>n;if(neg)v|=mask^(mask>>n);}
+        }
+        aot_set_lane(result,bytes,i,v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 /* Lane operations use unsigned arithmetic to preserve wrapping ABS/NEG,
  * including the minimum signed value. All inputs are read before commit. */
 static inline void aot_vec_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
