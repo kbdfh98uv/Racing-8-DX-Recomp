@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import struct
 import unittest
+from unittest.mock import patch
+import cfg
 from audit_exefs import is_nso_metadata_entry
 from cfg import discover,coverage_summary
 from flow_decode import known_fallthrough,decode_for_cfg
@@ -75,6 +77,33 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(g['recovered_target_sets'],[dict(pc=16,targets=[24,28])])
         words[3]=0xd2800003 # clobbered register
         self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
+
+    def test_predecessors_reused_when_edges_stable(self):
+        # ADR X3,+8; BR X3; RET.
+        im=fixture([0x10000043,0xd61f0060,0xd65f03c0])
+        with patch.object(cfg,'_predecessors',wraps=cfg._predecessors) as index:
+            result=discover(im,build_blocks=False)
+        self.assertEqual(result['recovered_indirect'],[dict(pc=4,target=8)])
+        self.assertEqual(index.call_count,2) # fixpoint required two rounds
+
+    def test_predecessors_rebuilt_after_retraction(self):
+        im=fixture([0x10000043,0xd61f0060,0xd65f03c0])
+        indices=[]
+        original=cfg._predecessors
+        def record(edges):
+            result=original(edges)
+            indices.append(result)
+            return result
+        # Force an initially proven edge to lose its proof at final validation.
+        with patch.object(cfg,'_predecessors',side_effect=record), \
+             patch.object(cfg,'recover',side_effect=(8,None)), \
+             patch.object(cfg,'prove_address_before',return_value=None):
+            result=discover(im)
+        self.assertEqual(len(indices),3)
+        self.assertEqual(indices[-2].get(8),(4,))
+        self.assertIsNone(indices[-1].get(8))
+        self.assertEqual(result['recovered_indirect'],[])
+        self.assertIn(dict(pc=4,target=None,kind='indirect'),result['unresolved'])
 
     def test_inline_literal_indirect_link_and_stack_store(self):
         # BL+8; literal; LDR W0,[LR]; SXTW; ADD; STP X0,X1,[SP,#-16]!;

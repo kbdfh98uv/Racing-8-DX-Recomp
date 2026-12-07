@@ -703,3 +703,14 @@ exception candidates and proof of dynamic dispatch coverage (especially the
 double-pointer sites), remaining FDE interval gaps and tail/nonreturn paths.
 Never mark the phase closed based on slot percentages or bypass strict CFG
 and emitter rejection. No private code or addresses committed.
+
+### Phase 09: reuse the stable predecessor index
+
+The final discovery round already has the complete predecessor index when
+no indirect edge is retracted. Reuse it for PLT classification and block
+construction; rebuild only after a retraction. Tests cover a recovered
+edge that stays valid and a proof that is withdrawn. A synthetic 140,001-slot
+audit produced identical full CFG output across seven alternating runs;
+median time was 2.35 -> 2.28 seconds on the cloud host. This removes one
+offline graph pass in the stable case, not a game runtime change or a new
+phase acceptance result.

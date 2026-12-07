@@ -157,23 +157,29 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     # earlier trace. Revalidate every recovered fact on the final graph.
     # Retain discovered code as conservative extra entries, but do not claim
     # a stale inferred edge is authoritative.
+    retracted=False
     for pc,dst in list(recovered.items()):
         if indirect_target(pc,predecessors)!=dst:
             edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
             del recovered[pc]
+            retracted=True
     for pc,targets in list(recovered_tables.items()):
         if switch_targets(pc,predecessors)!=targets:
             edges[pc]=[e for e in edges[pc] if e['kind']!='branch' or e['target'] not in targets]
             del recovered_tables[pc]
+            retracted=True
     for pc,targets in list(recovered_sets.items()):
         if indirect_set(pc,predecessors)!=targets:
             edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target'] not in targets]
             del recovered_sets[pc]
+            retracted=True
     resolved_pcs=recovered.keys()|recovered_tables.keys()|recovered_sets.keys()
     unresolved=[u for u in unresolved if not (u['pc'] in resolved_pcs and u['kind'] in ('indirect','indirect_call'))]
-    # Split at every target, including a target into a previously scanned block.
-    predecessors=None
-    predecessors=_predecessors(edges)
+    # The final discovery round added no edges. Reuse its index unless
+    # revalidation removed an edge that could affect PLT or block analysis.
+    if retracted:
+        predecessors=None
+        predecessors=_predecessors(edges)
     # Label unresolved PLT branches separately. The GOT is mutable; this is
     # a relocation-backed dispatch site, not a resolved control-flow edge.
     plt=[]
