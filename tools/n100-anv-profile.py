@@ -20,6 +20,27 @@ CANDIDATE = {
     "KARTRECOMP_NATIVE_READONLY_REUSE": "1",
     "KARTRECOMP_NATIVE_PUSH_REUSE": "1",
 }
+# Isolated experiments: apply one switch to the baseline, never silently stack
+# unvalidated changes on the normal candidate. Statistics are a separate arm.
+EXPERIMENTS = {
+    "shader-cse-4": {"KARTRECOMP_NATIVE_SHADER_CSE": "4"},
+    "shader-cse-6": {"KARTRECOMP_NATIVE_SHADER_CSE": "6"},
+    "shader-cse-7": {"KARTRECOMP_NATIVE_SHADER_CSE": "7"},
+    "shader-stats": {"KARTRECOMP_NATIVE_SHADER_CSE_STATS": "1"},
+    "module-reuse": {"KARTRECOMP_NATIVE_MODULE_REUSE": "1"},
+    "depth-key": {"KARTRECOMP_NATIVE_DEPTH_KEY": "1"},
+    "clear-aspects": {"KARTRECOMP_NATIVE_CLEAR_ASPECTS": "1"},
+    "batch-image-init": {"KARTRECOMP_NATIVE_BATCH_IMAGE_INIT": "1"},
+    "present-full-write": {"KARTRECOMP_NATIVE_PRESENT_FULL_WRITE": "1"},
+}
+
+def profile_settings(mode):
+    if mode == "baseline":
+        return {}
+    if mode == "candidate":
+        return dict(CANDIDATE)
+    return dict(EXPERIMENTS[mode])
+
 # Clear presence-sensitive switches and isolate other existing experiment knobs.
 CLEAR = set(CANDIDATE) | {
     "KARTRECOMP_NATIVE_PREDECODE", "KARTRECOMP_NATIVE_PREDECODE_MIB",
@@ -73,8 +94,7 @@ def profile_environment(mode, original):
     env = dict(original)
     for key in CLEAR:
         env.pop(key, None)
-    if mode == "candidate":
-        env.update(CANDIDATE)
+    env.update(profile_settings(mode))
     return env
 
 def probe():
@@ -92,9 +112,9 @@ def probe():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("probe", "baseline", "candidate"))
+    parser.add_argument("mode", choices=("probe", "baseline", "candidate", *EXPERIMENTS))
     parser.add_argument("command", nargs=argparse.REMAINDER,
-                        help="for baseline/candidate: -- command [args]; omit for read-only plan")
+                        help="for a runtime profile: -- command [args]; omit for read-only plan")
     args = parser.parse_args()
     cmd = args.command
     if cmd and cmd[0] == "--":
@@ -104,7 +124,7 @@ def main():
     report = probe()
     report["mode"] = args.mode
     if args.mode != "probe":
-        report["set"] = CANDIDATE if args.mode == "candidate" else {}
+        report["set"] = profile_settings(args.mode)
         report["clear"] = sorted(CLEAR - set(report["set"]))
     print(json.dumps(report, indent=2), flush=True)
     if not report["eligible"]:
