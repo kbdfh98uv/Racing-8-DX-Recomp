@@ -18,14 +18,17 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     def executable_pc(pc):
         return pc%4==0 and any(s.va<=pc and pc+4<=s.va+len(s.data) for s in executable)
     roots=set(image.report()['function_entries']) | set(extra_roots)
-    queue=deque(sorted(roots))
+    require(len(roots)<=max_instructions,'CFG root budget exhausted')
+    require(all(executable_pc(pc) for pc in roots),'invalid executable root')
+    queue=deque(sorted(roots)); queued=set(roots)
     functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]
     def add(src,dst,kind):
         if dst is None or not executable_pc(dst):
             unresolved.append(dict(pc=src,target=dst,kind=kind))
             return
         edges[src].append(dict(target=dst,kind=kind))
-        queue.append(dst)
+        if dst not in seen and dst not in queued:
+            queue.append(dst);queued.add(dst)
         if kind!='fallthrough':leaders.add(dst)
         if kind=='call':functions.add(dst)
     # Repeat reachability as new proven indirect destinations appear.
@@ -43,7 +46,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
         return None
     while True:
         while queue:
-            pc=queue.popleft()
+            pc=queue.popleft();queued.remove(pc)
             if pc in seen:continue
             require(len(seen)<max_instructions,'CFG instruction budget exhausted')
             require(executable_pc(pc),f'invalid executable root {pc:#x}')
