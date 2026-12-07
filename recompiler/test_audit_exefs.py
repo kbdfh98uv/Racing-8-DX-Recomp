@@ -102,6 +102,30 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(run.returncode,1)
             self.assertEqual(json.loads(run.stdout),strict)
 
+    def test_private_plt_index_byte_validation(self):
+        from root_index import read_root_index
+        from inspect_image import Image, Segment, ImageError
+        code=struct.pack('<5I',0xd65f03c0,0x90000010,0xf9408211,0x91040210,0xd61f0220)
+        im=Image('NSO0',0,[Segment('text',0,code,len(code),'rx'),
+                           Segment('got',256,bytes(8),8,'rw')])
+        im.symbols=[dict(defined=False,name=''),dict(defined=False,name='imported')]
+        im.relocations=[dict(target=256,type=1026,symbol_index=1,addend=0)]
+        raw=b'synthetic identity'
+        with tempfile.TemporaryDirectory() as tmp:
+            index=Path(tmp)/'main';index.mkdir()
+            (index/'metadata.json').write_text(json.dumps(dict(module='main',sha256_original=hashlib.sha256(raw).hexdigest())))
+            (index/'functions.tsv').write_text('address\tend_inferred\tend_fde_verified\n0\t4\t4\n')
+            table=index/'plt.tsv'
+            table.write_text('address\tgot\tsymbol\n4\t100\timported\n')
+            roots,info=read_root_index(index.parent,'main',raw,im)
+            self.assertEqual(roots,[0,4])
+            self.assertEqual(info['plt_entries'],1)
+            for bad in ('4\t108\timported\n','4\t100\twrong\n',
+                        '8\t100\timported\n','4\t100\timported\n4\t100\timported\n'):
+                table.write_text('address\tgot\tsymbol\n'+bad)
+                with self.assertRaises(ImageError):
+                    read_root_index(index.parent,'main',raw,im)
+
     def test_initial_plt_targets_are_diagnostic_only(self):
         from array import array
         from audit_exefs import initial_plt_targets
