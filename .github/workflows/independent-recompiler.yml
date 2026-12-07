@@ -35,3 +35,6 @@ jobs:
 
       - name: Native vector permutation A/B (informational)
         run: python3 recompiler/benchmark_permute.py --cc gcc
+
+      - name: Native immediate vector shift A/B (informational)
+        run: python3 recompiler/benchmark_shift.py --cc gcc

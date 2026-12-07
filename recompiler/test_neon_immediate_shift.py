@@ -50,13 +50,13 @@ class NeonImmediateShiftTests(unittest.TestCase):
                 v=(a+((1<<(n-1)) if 'RSHR' in kind or 'RSRA' in kind else 0))>>n
                 if kind.endswith('RA'):v+=d
             return v&mask
-        for cc in ('gcc','clang'):
+        for cc,scalar in ((cc,s) for cc in ('gcc','clang') for s in (False,True)):
             if not shutil.which(cc):continue
-            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(cc=cc,scalar=scalar),tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp);(p/'image.c').write_text(code)
                 shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
                 subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',
-                                str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                                *(['-DKART_AOT_SCALAR_SHIFT'] if scalar else []),str(p/'image.c'),'-o',str(p/'image.so')],check=True)
                 lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64]
                 lib.recomp_image_set_base(0x10000)
                 lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]

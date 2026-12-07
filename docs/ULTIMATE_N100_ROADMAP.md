@@ -263,3 +263,5 @@ Prior CI 47728766333 passed 124/124 including memory-pair additions. FM1 pair be
 ### Block 2: vector table coverage and shift lowering
 
 Added native TBL/TBX with independent Clang raw fixtures, wrapping tables and aliasing tests. Added SSE2 immediate shift fast paths for 16/32-bit and unsigned 64-bit lanes with exact full-width count, rounding and accumulation semantics. Byte and signed 64-bit paths remain scalar. Existing immediate-shift reference suite checks generated code. CI pending; throughput not yet measured.
+
+Shift regression coverage now runs both implementations against independent Python references, and CI includes a native shift A/B benchmark. No performance claim until its measurements complete.
