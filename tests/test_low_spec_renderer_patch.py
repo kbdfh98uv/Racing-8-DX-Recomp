@@ -71,6 +71,17 @@ def main():
                         str(ROOT / 'tests/shader_module_reuse_fixture.cpp'),
                         '-o', str(root / 'shader_module_reuse_test')], check=True)
         subprocess.run([str(root / 'shader_module_reuse_test')], check=True, timeout=120)
+        # Build the exact budget policy from the integration patch (not a copy).
+        graphics = 'src/core/arm/recomp/graphics/GraphicsBudget.h'
+        bridge = (patches / '0049-native-device-context.patch').read_text()
+        apply('graphics-budget.patch', section(bridge, graphics))
+        for cxx in ('g++', 'clang++'):
+            exe = root / ('graphics-budget-' + cxx)
+            subprocess.run([cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(root / 'src'), str(ROOT / 'tests/test_graphics_budget.cpp'),
+                            '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+        print('Graphics budget PASS (GCC and Clang; no real NVN workload)')
         hook = 'src/core/nvn_host/nvn_host.cpp'
         apply('nvn-hook-base.patch', section(second, hook))
         apply('clear-aspects.patch', (patches / '0048-low-spec-clear-aspects.patch').read_text())
