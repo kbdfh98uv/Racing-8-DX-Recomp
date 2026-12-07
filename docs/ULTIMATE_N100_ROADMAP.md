@@ -1,6 +1,6 @@
 # ULTIMATE N100 — 20-phase development roadmap
 
-Snapshot: 2026-12-06, baseline `fb9b6a5`, active branch `low-spec-optimization`.
+Snapshot: 2026-12-07, reviewed source through `ff55c73`, active branch `low-spec-optimization`.
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -25,7 +25,7 @@ is certified. **Partial** means code exists but the gate remains open.
 | 04 | 1 | Closed | GuestContext ABI6 layout, native hooks and callbacks; [ABI CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47678465588) and [hooks CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47678465611). |
 | 05 | 1 | Closed | DM1/GW1 direct-memory and whole-image guards, checked bounds and explicit rejection; historical synthetic positive/negative evidence in [phase 7](PHASE7_BINARY_VALIDATION.md). Latest negative engine termination regression remains open in 07. |
 | 06 | 1 | Closed | AOT registry, native dispatch, publication and frontend callbacks without JIT; [dispatch CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47678465629), [frontend CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47702173022). |
-| 07 | 1 | Certification | Rebuild full Linux engine, fix corrupt-module termination regression, verify Windows build and private real-content boot with complete AOT coverage. Last engine CI [47702173045](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47702173045) failed its corrupt case (exit -9 after mismatch diagnostic); compilation and prior synthetic boots are not commercial boot proof. |
+| 07 | 1 | Certification | Historical corrupt-module termination regression resolved in synthetic engine CI [47737979395](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47737979395); later engine CI [47824569541](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47824569541) succeeded at `63f6cf0`. Latest patch stack must rebuild and pass its own gates; Windows engine and private title boot with complete AOT coverage remain open. |
 | 08 | 2 | Closed | NSO/ELF parser, LZ4, symbols, SysV/GNU hash, RELA/REL/RELR and bounded malformed-input tests; private supplied title inventory passed 4/4 modules, 207399 relocations, zero errors or unsupported types. Scope is the supplied module set; any new module or update requires re-inventory. Production cross-module linker semantics remain in 12. |
 | 09 | 2 | Partial | AArch64 decoder, CFG, conservative indirect discovery, relocation index; recover bounded switch tables and all required targets, report unknowns without guessing. |
 | 10 | 2 | Partial | Deterministic native C lowering, entry wrappers, block fusion and ABI bridge; complete required semantics, deterministic builds and strict native production ABI integration. |
@@ -49,9 +49,15 @@ is certified. **Partial** means code exists but the gate remains open.
 - Block 5 (18–20): three pending.
 
 Totals: 7 closed / 9 partial / 1 certification / 3 pending. 35% of phase
-milestones closed, not 30% of code, effort or actual game readiness.
+milestones closed; not a percentage of code, effort or actual game readiness.
 
 ## Current evidence and next work
+
+**Latest review (2026-12-07):** the implementation-status table above supersedes
+older progress notes below. Historical statements of pending CI or phase 08
+inventory are dated evidence, not current blockers. The current delivery focus is
+phase 16/17 on the existing engine in parallel with the independent phase 09–14
+work. The independent renderer/exporter are not replaced by legacy renderer patches.
 
 Independent recompiler: [56/56 CI tests](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47707125296)
 at baseline fb9b6a5. Includes ELF/NSO symbol discovery, conditional compares,
@@ -60,8 +66,8 @@ only; no title opcode coverage percentage or N100 FPS inferred.
 
 Priority: expand semantic and CFG coverage (08–11), build explicit coverage
 accounting and production-exporter integration gates (12), then complete
-independent runtime and renderer (13–14). Resolve the 07 negative regression
-before declaring the legacy engine certified. Do not declare any partial phase
+independent runtime and renderer (13–14). Maintain the resolved 07 synthetic negative gate on every new engine identity;
+real title and Windows acceptance remain open. Do not declare any partial phase
 closed without updating this document with its exit-gate evidence.
 
 M1, M2, M3 and M4: all **unverified**. See [benchmark protocol](N100_BENCHMARK_PLAN.md).
@@ -380,3 +386,36 @@ with binary data, short reads, oversized files, and mocked Vulkan results.
 For four repeated reads of an 8 MiB synthetic cached file, the median on the
 cloud host was 49.6 -> 6.4 ms over seven alternating trials. That excludes
 real disk variance, driver setup, shader compilation and race FPS.
+
+
+### December 7 review — phases 15–17, existing-engine delivery
+
+- Patches 0038–0045: prefetch scratch reuse, texture ID bitmap, vertex layout cache,
+  prebuild settling, exact read-only upload and push-descriptor reuse, batched image
+  initialization, present full-write guard. Preserve their individual opt-in controls.
+- Patch 0046: guarded local integer/read CSE (modes 1–4), structural vector/conversion/
+  address/select optimization (5–6), exact fragment math and attribute reads (7).
+  Local SSA and SPIR-V flow counters are static proxies; ANV compiler-log parser
+  separates SIMD8/16/32 spills/fills but does not measure physical EU occupancy.
+- Patch 0047: exact SPIR-V module sharing, at most 64 slots / 2 MiB comparison
+  bytes, reference-counted lifetime; separate opt-in depth key normalization.
+  [Linux low-spec tests 47825319917](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47825319917)
+  passed at `1892a5f` (isolated tests, not full engine or game certification).
+- Patch 0048: capture independent stencil write mask, optionally clear only the
+  requested full depth/stencil aspects, and skip empty clears before ending rendering.
+  Partial stencil masks retain the legacy path; full fidelity is not yet implemented.
+  Engine run [47829466424](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47829466424)
+  was pending at review; no latest full-stack validation claimed.
+- At `ff55c73`, the ANV wrapper gained nine named isolated experimental arms;
+  they start from baseline, enable exactly one listed knob and leave the original
+  candidate profile unchanged. Tests exercise environment isolation and exec.
+  Latest CI pending. No physical benchmarks or graphical acceptance yet.
+
+**Next exit-gate work:** (1) complete latest full engine compile, positive and
+negative boot gates, and pair matching CLI/engine artifacts; (2) benchmark each
+experimental arm independently with matched captures and five alternating runs;
+(3) implement actual partial stencil-mask correctness, conservative cross-stage
+varying liveness, Early-Z safety proof, render-target load/store and texture locality
+analysis; do not disable effects or reorder draws without proof; (4) continue
+independent CFG/semantic/production ABI integration (09–12), runtime and native
+renderer (13–14). M1–M4 remain unverified, no release gate closed by this review.
