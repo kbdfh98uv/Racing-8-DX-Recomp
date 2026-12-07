@@ -71,6 +71,32 @@ def main():
                         str(ROOT / 'tests/shader_module_reuse_fixture.cpp'),
                         '-o', str(root / 'shader_module_reuse_test')], check=True)
         subprocess.run([str(root / 'shader_module_reuse_test')], check=True, timeout=120)
+        hook = 'src/core/nvn_host/nvn_host.cpp'
+        apply('nvn-hook-base.patch', section(second, hook))
+        apply('clear-aspects.patch', (patches / '0048-low-spec-clear-aspects.patch').read_text())
+        assert 'c.index = Arg32(ctx, 3); // ClearDepthStencil' in (root / hook).read_text()
+        clear_test = root / 'clear_aspects.cpp'
+        clear_test.write_text('''#include "src/suyu_cmd/native_gpu/low_spec_clear_aspects.h"
+#include <cassert>
+int main(){
+    using KartRecomp::LowSpec::SelectClearAspects;
+    for(unsigned aspects=0;aspects<4;++aspects)
+        for(unsigned depth=0;depth<3;++depth)
+            for(unsigned mask=0;mask<256;++mask){
+                bool d=aspects&1,s=aspects&2;
+                auto p=SelectClearAspects(d,s,depth,mask);
+                bool supported=depth<=1&&(!s||mask==0||mask==255);
+                assert(p.supported==supported);
+                if(supported){
+                    assert(p.depth==(d&&depth!=0));
+                    assert(p.stencil==(s&&mask!=0));
+                }
+            }
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(clear_test), '-o', str(root / 'clear_aspects_test')], check=True)
+        subprocess.run([str(root / 'clear_aspects_test')], check=True)
         source = (root / RENDERER).read_text()
         assert source.count('shader_module_reuse.Acquire(') == 1
         assert source.count('shader_module_reuse.Release(') == 2
