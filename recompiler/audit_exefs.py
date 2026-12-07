@@ -64,6 +64,21 @@ def is_nso_metadata_entry(image, name):
         return word==0 and offset>=8 and offset%4==0 and image.read(image.entry+offset,4)==b'MOD0'
     except ImageError:return False
 
+def candidate_coverage(graph, candidates):
+    """Account for all candidate entry slots without certifying dynamic use."""
+    pending=set(candidates);counts=Counter()
+    counts['candidates']=len(pending)
+    for ins in graph['instructions']:
+        pc=ins['pc']
+        if pc not in pending:continue
+        pending.remove(pc)
+        if ins['op']!='UNSUPPORTED':counts['supported']=counts['supported']+1
+        elif 'encoding_class' in ins['operands']:counts['unlowered']+=1
+        else:counts['unknown']+=1
+    counts['not_decoded']=len(pending)
+    for key in ('supported','unlowered','unknown'):counts.setdefault(key,0)
+    return dict(counts)
+
 def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
@@ -95,8 +110,9 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             roots=[]; root_info=None
             if root_index is not None:
                 roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
+            function_candidates=set(roots)
             relocation_candidates=seed_roots.get(name,set())
-            roots=set(roots)|relocation_candidates
+            roots=function_candidates|relocation_candidates
             seed_entry=not (skip_metadata_entry and is_nso_metadata_entry(im,name))
             graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry)
             coverage=coverage_summary(im,graph)
@@ -122,7 +138,10 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 implicit_entry_seeded=seed_entry,
                                 input_sha256=digest,coverage=coverage,
                                 unresolved_fallthrough=bad_fallthrough,
-                                recovered_switches=graph['recovered_switches']))
+                                recovered_switches=graph['recovered_switches'],
+                                recovered_target_sets=graph['recovered_target_sets'],
+                                candidate_coverage=dict(external=candidate_coverage(graph,function_candidates),
+                                                        relocation=candidate_coverage(graph,relocation_candidates))))
             for key in ('executable_aligned_slots','decoded_slots','supported_decoded_slots',
                         'unsupported_decoded_slots','unclassified_slots','recognized_unlowered_slots',
                         'unknown_encoding_slots'):
