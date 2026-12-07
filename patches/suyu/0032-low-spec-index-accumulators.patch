@@ -1,0 +1,72 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -939,29 +939,42 @@
+ // Preserve the old 16-bit scan's restart exclusion, including all-restart input.
+-static u32 HighestIndex16(const u8* bytes, size_t count) {
+-    size_t i = 0;
+-    u32 highest = 0;
+-#if defined(__x86_64__) || defined(_M_X64)
+-    // SSE2 is baseline on x86-64 (including the N100). No AVX requirement.
+-    if (count >= 32) {
+-        __m128i best = _mm_setzero_si128();
+-        const __m128i ones = _mm_set1_epi32(-1);
+-        for (; count - i >= 8; i += 8) {
+-            __m128i v;
+-            std::memcpy(&v, bytes + i * sizeof(u16), sizeof(v));
+-            v = _mm_andnot_si128(_mm_cmpeq_epi16(v, ones), v);
+-            best = _mm_add_epi16(best, _mm_subs_epu16(v, best));
+-        }
+-        u16 maxima[8];
+-        std::memcpy(maxima, &best, sizeof(best));
+-        for (u16 v : maxima) highest = std::max<u32>(highest, v);
+-    }
+-#endif
+-    for (; i < count; ++i) {
+-        u16 v;
+-        std::memcpy(&v, bytes + i * sizeof(u16), sizeof(v));
+-        if (v != 0xFFFF) highest = std::max<u32>(highest, v);
+-    }
+-    return highest;
+-}
++static u32 HighestIndex16(const u8* bytes, size_t count) {
++    size_t i = 0;
++    u32 highest = 0;
++#if defined(__x86_64__) || defined(_M_X64)
++    // Use SIMD even for short full vectors. Four independent accumulators
++    // avoid a long dependency chain; horizontal reduction stays in registers.
++    if (count >= 8) {
++        const auto maximum = [](__m128i a, __m128i b) {
++            return _mm_add_epi16(a, _mm_subs_epu16(b, a));
++        };
++        const auto load = [](const u8* ptr) {
++            __m128i v;
++            std::memcpy(&v, ptr, sizeof(v));
++            return _mm_andnot_si128(_mm_cmpeq_epi16(v, _mm_set1_epi32(-1)), v);
++        };
++        __m128i a = _mm_setzero_si128(), b = a, c = a, d = a;
++        for (; count - i >= 32; i += 32) {
++            const u8* p = bytes + i * sizeof(u16);
++            a = maximum(a, load(p));
++            b = maximum(b, load(p + 16));
++            c = maximum(c, load(p + 32));
++            d = maximum(d, load(p + 48));
++        }
++        a = maximum(maximum(a, b), maximum(c, d));
++        for (; count - i >= 8; i += 8)
++            a = maximum(a, load(bytes + i * sizeof(u16)));
++        a = maximum(a, _mm_srli_si128(a, 8));
++        a = maximum(a, _mm_srli_si128(a, 4));
++        a = maximum(a, _mm_srli_si128(a, 2));
++        highest = static_cast<u32>(_mm_cvtsi128_si32(a)) & 0xffffu;
++    }
++#endif
++    for (; i < count; ++i) {
++        u16 v;
++        std::memcpy(&v, bytes + i * sizeof(u16), sizeof(v));
++        highest = std::max(highest, v == 0xffff ? 0u : static_cast<u32>(v));
++    }
++    return highest;
++}
+ 
+ struct DescriptorRef {

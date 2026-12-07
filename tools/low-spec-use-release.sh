@@ -27,6 +27,7 @@ candidate_identity=""
 if [[ -n "${KARTRECOMP_VALIDATED_ENGINE_DIR:-}" ]]; then
   engine_dir="$(realpath -e "$KARTRECOMP_VALIDATED_ENGINE_DIR")" || die "Validated engine directory missing"
   [[ -d "$engine_dir" ]] || die "Validated engine directory missing"
+  case "$profile/" in "$engine_dir/"*) die "Profile must be outside the engine artifact";; esac
   if [[ -f "$build/ENGINE_PATCHSET.txt" ]]; then
     expected="$(sed -n 's/^candidate_source_sha256=//p' "$build/ENGINE_PATCHSET.txt")"
   else

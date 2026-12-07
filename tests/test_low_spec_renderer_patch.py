@@ -51,6 +51,7 @@ def main():
         apply('memory-bounds.patch', (patches / '0017-low-spec-memory-bounds.patch').read_text())
         apply('worker-budget.patch', (patches / '0018-low-spec-worker-budget.patch').read_text())
         apply('copy-worker-fallback.patch', (patches / '0019-low-spec-copy-worker-fallback.patch').read_text())
+        apply('index-accumulators.patch', (patches / '0032-low-spec-index-accumulators.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
@@ -418,8 +419,8 @@ using u32 = std::uint32_t;
         cases = r'''
 int main() {
     std::mt19937 rng(31337);
-    std::vector<u16> v(257);
-    for (size_t n = 0; n < 257; ++n) {
+    std::vector<u16> v(4097);
+    for (size_t n = 0; n < 4097; n += n < 257 ? 1 : 31) {
         for (int mode = 0; mode < 5; ++mode) {
             for (size_t j = 0; j < n; ++j) {
                 v[j] = mode == 0 ? static_cast<u16>(-1) : mode == 1 ? 0 :
@@ -429,9 +430,11 @@ int main() {
             u32 expected = 0;
             for (size_t j = 0; j < n; ++j)
                 if (v[j] != 0xFFFF) expected = std::max<u32>(expected, v[j]);
-            std::vector<u8> b(n * sizeof(u16) + 1);
-            std::memcpy(b.data() + 1, v.data(), n * sizeof(u16));
-            assert(HighestIndex16(b.data() + 1, n) == expected);
+            for (size_t offset = 0; offset < 16; ++offset) {
+                std::vector<u8> b(n * sizeof(u16) + offset + 1);
+                std::memcpy(b.data() + offset, v.data(), n * sizeof(u16));
+                assert(HighestIndex16(b.data() + offset, n) == expected);
+            }
         }
     }
     // Boundary across the signed 16-bit range and restart sentinel.

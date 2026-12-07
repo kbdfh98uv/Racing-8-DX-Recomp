@@ -281,3 +281,7 @@ Replaced the slow Qt compiler-file hash on Linux with an optional bounded AF_ALG
 ### Audit response: select actual rebuilt fork engine
 
 The CLI bridge now has an explicit opt-in validated-engine artifact path for setup/verify/play. Verifies fixed checksum inventory and exact source identity before choosing both fork binaries; forces installed-game launcher selection and binds a fresh profile to both executable hashes, refusing mixed original/candidate profiles and tampered artifacts. Official release remains the default; no binary replacement or silent fallback. Synthetic bridge regression added; real artifact and title validation pending.
+
+### Audit response: actual renderer index scanning
+
+Measured a four-independent-accumulator SSE2 maximum-index scan with short-list SIMD and in-register horizontal reduction, preserving primitive restart exclusion, compared with the exact previous algorithm. Local GCC -O2 benchmark, seven alternating runs, unaligned inputs and equal checksums: 4 indices 3.711→2.885 ns/call; 16 indices 9.630→5.600; 64 indices 14.511→6.972; 1024 indices 157.329→86.526; 4096 indices 558.576→313.835. All tested 0–4095 lengths and four byte offsets matched. Added patch 0032 to the actual src/suyu_cmd/native_gpu renderer, not the disconnected NVN prototype, and extended extracted-source tests for all restart/zero/random/edge and up to 4096 indices at 16 offsets. Full rebuilt engine and N100 frame-time evidence remain pending; microbenchmark is not game FPS.
