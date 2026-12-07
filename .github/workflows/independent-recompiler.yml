@@ -11,6 +11,22 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      # Source-only artifact for offline private-title audits. Never upload
+      # game content, local audit reports, or recompiled game code.
+      - name: Package exact independent recompiler source
+        run: |
+          git rev-parse HEAD > RECOMPILER_SOURCE_COMMIT.txt
+          git archive --format=tar.gz -o recompiler-source.tar.gz HEAD recompiler runtime/kart_runtime
+          sha256sum recompiler-source.tar.gz > RECOMPILER_SOURCE_SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: independent-recompiler-source
+          path: |
+            recompiler-source.tar.gz
+            RECOMPILER_SOURCE_COMMIT.txt
+            RECOMPILER_SOURCE_SHA256.txt
+          retention-days: 3
+          if-no-files-found: error
       - name: Install AArch64 fixture toolchain
         run: |
           sudo apt-get update
