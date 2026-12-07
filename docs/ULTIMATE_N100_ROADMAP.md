@@ -225,3 +225,7 @@ All three versions produced identical benchmark state checksums `[1024000,165578
 Added packed vector FP32/64 SSE/SSE2 arithmetic with one MXCSR transaction per active vector, neutralized inactive Q=0 lanes, and transactional fallback to the existing scalar path for exceptional conditions. Added scalar fused FMADD/FMSUB/FNMADD/FNMSUB via runtime-checked hardware FMA3 on the N100-class ISA, with finite normal/zero operands and FPCR.RMode. Other FP modes/operands fail closed. Representative encodings assembled with Clang AArch64; full-context scalar/packed differential fixtures and rational FMA tests added. CI pending; no title or target-device speed claim.
 
 FP throughput follow-up: added native packed/scalar A/B timing of three lane arrangements with identical final registers, guest budget, FPSR and host MXCSR, alternating variant order and recording six measured samples after warmup. CI pending.
+
+### Block 2: bounded native local chaining
+
+N100 profile now groups adjacent direct CFG blocks into bounded regions, using ordinary compiled jumps for proven local successors while retaining every entry PC and per-instruction guard, budget and fault checks. Portable profile remains unchanged. Added budget/conditional/suffix differential fixtures and a production-candidate mutated-code guard test. Native performance benchmark adds a fourth chaining configuration. CI pending; no title execution or physical-device benchmark.

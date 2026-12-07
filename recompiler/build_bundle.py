@@ -96,7 +96,8 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                 require(input_hash==validated_hashes[name],f'input changed after relocation preflight: {name}')
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
-            code,graph=generate(im,roots.get(name,()),production_candidate=candidate is not None)
+            code,graph=generate(im,roots.get(name,()),production_candidate=candidate is not None,
+                                local_chains=profile=='n100')
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'

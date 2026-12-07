@@ -344,7 +344,29 @@ def compact_entries(code,instructions):
     require(not any('entries[' in line or 'sizeof(entries)' in line for line in code),'compact table emission mismatch')
     return code
 
-def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True):
+def native_regions(graph,enabled):
+    """Bounded native regions for proven direct edges; retain every entry PC.
+
+    Only adjacent CFG blocks are grouped, up to 64 instructions. Unresolved
+    transfers, calls, returns and traps always exit to the module dispatcher.
+    """
+    regions=[]
+    ops={i['pc']:i for i in graph['instructions']}
+    def targets(block):
+        if ops[block['pcs'][-1]]['flow'] not in ('branch','conditional','next'):return set()
+        return {e['target'] for e in block['successors'] if e['kind'] in ('branch','fallthrough')}
+    count=0;starts=set()
+    for block in graph['blocks']:
+        pcs=block['pcs']
+        if (enabled and regions and count+len(pcs)<=64 and
+            regions[-1][-1]['pcs'][-1]+4==pcs[0] and
+            (pcs[0] in targets(regions[-1][-1]) or starts&targets(block))):
+            regions[-1].append(block);count+=len(pcs);starts.add(pcs[0])
+        else:
+            regions.append([block]);count=len(pcs);starts={pcs[0]}
+    return regions
+
+def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True, local_chains=False):
     graph=discover(image,extra_roots=roots)
     require(not graph['unsupported'],'unsupported reachable instructions: '+', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in graph['instructions'] if i['op']=='UNSUPPORTED'))
     for e in graph['unresolved']:
@@ -368,20 +390,36 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     # instructions at runtime. The direct labels are ordinary native branches.
     instructions={i['pc']:i for i in graph['instructions']}
     guard_indices={i['pc']:n for n,i in enumerate(graph['instructions'])}
-    for block in graph['blocks']:
-        pcs=block['pcs']; name=f'body_{block["start"]:016x}'
+    for region in native_regions(graph,local_chains):
+        pcs=[pc for block in region for pc in block['pcs']]
+        starts={block['start'] for block in region}
+        name=f'body_{region[0]["start"]:016x}'
         code.append(f'static void {name}(GuestContext*c,unsigned entry) {{')
         if len(pcs)>1:
             code.append('    switch(entry){')
             for j,pc in enumerate(pcs):code.append(f'    case {j}:goto L_{pc:x};')
             code.append('    default:abort();}')
         else:code.append('    (void)entry;')
-        for pc in pcs:
-            if len(pcs)>1:code.append(f'L_{pc:x}:')
-            code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
-            code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({instructions[pc]["word"]}),&guard_generation,&guard_seen[{guard_indices[pc]}],guard_host_v2))return;')
-            code.append('      --c->chain_budget;')
-            code.append('      '+lower(instructions[pc])+' }')
+        for block in region:
+            for pc in block['pcs']:
+                if len(pcs)>1:code.append(f'L_{pc:x}:')
+                code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
+                code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({instructions[pc]["word"]}),&guard_generation,&guard_seen[{guard_indices[pc]}],guard_host_v2))return;')
+                code.append('      --c->chain_budget;')
+                code.append('      '+lower(instructions[pc])+' }')
+            if local_chains and len(pcs)>1:
+                ins=instructions[block['pcs'][-1]]
+                if ins['flow'] in ('branch','conditional','next'):
+                    targets=sorted({ed['target'] for ed in block['successors']
+                                    if ed['kind'] in ('branch','fallthrough') and ed['target'] in starts})
+                    if targets:
+                        # A retained entry can be called after an experimental
+                        # rebase. Enforce the same alignment/range as lookup.
+                        code.append('    if(c->pc>=load_bias&&!(c->pc&3)){')
+                        for target in targets:
+                            code.append(f'      if(c->pc=={pc_expr(target)})goto L_{target:x};')
+                        code.append('    }')
+            if len(region)>1:code.append('    return;')
         code.append('}')
         for j,pc in enumerate(pcs):
             code.append(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')

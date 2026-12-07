@@ -66,15 +66,15 @@ int main(void){
 '''
 def run(cc):
     im,vec=make_image()
-    variants=(('baseline',False,True),('compact',True,True),('compact_sse2',True,False))
+    variants=(('baseline',False,True,False),('compact',True,True,False),('compact_sse2',True,False,False),('compact_sse2_chains',True,False,True))
     results={};reference=None
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         # Build before timed runs. Same compiler/optimization flags, no PGO,
         # guest clock changes, or performance acceptance threshold in CI.
-        for name,compact,scalar in variants:
+        for name,compact,scalar,chains in variants:
             p=root/name;p.mkdir()
-            code,graph=generate(im,roots=[vec],compact_dispatch=compact)
+            code,graph=generate(im,roots=[vec],compact_dispatch=compact,local_chains=chains)
             assert len(graph['instructions'])==577
             (p/'image.c').write_text(code);(p/'bench.c').write_text(HARNESS)
             shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
@@ -86,7 +86,7 @@ def run(cc):
             results[name]={'compile_seconds':round(time.perf_counter()-start,3),
                            'native_file_bytes':(p/'bench').stat().st_size,
                            'dispatch_metadata_bytes':(12*577+16 if compact else 24*577)}
-        for name,_,_ in variants:
+        for name,_,_,_ in variants:
             rows=[list(map(int,x.split())) for x in subprocess.check_output([str(root/name/'bench')],text=True,timeout=120).splitlines()]
             assert len(rows)==7 and all(len(x)==6 and x[3:]==rows[0][3:] for x in rows)
             if reference is None:reference=rows[0][3:]
