@@ -3,6 +3,7 @@
 """Audit all private ExeFS modules without compiling or executing guest code."""
 import argparse
 import csv
+import hashlib
 from collections import Counter
 from array import array
 from bisect import bisect_left, bisect_right
@@ -13,6 +14,7 @@ from cfg import discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
+from relocation_roots import collect as collect_relocation_roots
 
 def initial_plt_targets(mappings, writes, graphs):
     """Relocated initial pointers only; GOT mutation and real loader parity
@@ -48,11 +50,15 @@ def initial_plt_targets(mappings, writes, graphs):
             result.append(item)
     return result
 
-def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False):
+def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
     require((exefs/'main').exists() or (exefs/'main').is_symlink(),'missing main NSO')
+    seed_roots={}; seed_digests={}; seed_counts=None
+    if relocation_roots is not None:
+        require(check_relocations,'relocation roots require relocation preflight')
+        seed_roots,seed_digests,seed_counts=collect_relocation_roots(exefs,relocation_roots)
     images=[]; mapped_bytes=0; relocation_error=None; graphs={}
     modules=[]; totals=Counter(); opcodes=Counter(); unresolved=Counter(); words=Counter()
     for name in NAMES:
@@ -62,7 +68,9 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             require(path.is_file() and not path.is_symlink(),'invalid module file')
             require(path.stat().st_size<=LIMIT,'module too large')
             raw=path.read_bytes()
-            import hashlib
+            digest=hashlib.sha256(raw).hexdigest()
+            if seed_counts is not None:
+                require(seed_digests.get(name)==digest,'module changed since relocation root preflight')
             im=parse(raw)
             require(im.kind=='NSO0','expected NSO0')
             if check_relocations and relocation_error is None:
@@ -73,6 +81,8 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             roots=[]; root_info=None
             if root_index is not None:
                 roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
+            relocation_candidates=seed_roots.get(name,set())
+            roots=set(roots)|relocation_candidates
             graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False)
             coverage=coverage_summary(im,graph)
             if check_relocations and relocation_error is None:
@@ -90,8 +100,8 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 relocation_backed_plt=graph['relocation_backed_plt'],
                                 inline_link_literals=graph['inline_link_literals'],
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
-                                root_index=root_info,
-                                input_sha256=hashlib.sha256(raw).hexdigest(),coverage=coverage,
+                                root_index=root_info,relocation_root_count=len(relocation_candidates),
+                                input_sha256=digest,coverage=coverage,
                                 unresolved_fallthrough=bad_fallthrough,
                                 recovered_switches=graph['recovered_switches']))
             for key in ('executable_aligned_slots','decoded_slots','supported_decoded_slots',
@@ -103,6 +113,8 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             del raw,im,graph
         except (OSError,ImageError,UnicodeError,csv.Error) as exc:
             modules.append(dict(name=name,status='error',error=str(exc)))
+    if seed_counts is not None:
+        require(set(seed_digests)=={m['name'] for m in modules},'module inventory changed since relocation preflight')
     errors=sum(m['status']=='error' for m in modules)
     blocked=sum(m['status']=='blocked' for m in modules)
     report=dict(format='kart-exefs-audit-1',modules=modules,modules_analyzed=len(modules)-errors,
@@ -111,6 +123,9 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                 unsupported_word_counts=dict(words),coverage_complete=False,
                 production_ready=False,strict_cfg=strict_cfg,
                 missing_static_targets=sum(m.get('missing_static_targets',0) for m in modules))
+    if seed_counts is not None:
+        report['relocation_roots']=dict(policy=relocation_roots,counts=seed_counts,
+                                       provenance='initial-pointers-not-proven-dynamic-edges')
     if check_relocations:
         try:
             require(not errors,'relocation preflight requires all modules to parse and analyze')
@@ -132,10 +147,12 @@ def main():
     p.add_argument('--root-index',type=Path,help='private inputs directory containing module metadata.json and functions.tsv')
     p.add_argument('--root-policy',choices=('fde','all'),default='fde')
     p.add_argument('--strict-cfg',action='store_true',help='fail on unresolved static branches/calls as well as unsupported instructions')
+    p.add_argument('--relocation-roots',choices=('plt','all'),help='seed candidate executable addresses from initial validated relocation writes')
     a=p.parse_args()
+    if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
     if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
     try:
-        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg)
+        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots)
         print(json.dumps(result,sort_keys=True,indent=2))
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')
