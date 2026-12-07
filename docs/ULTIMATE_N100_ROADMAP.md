@@ -358,3 +358,14 @@ base level with 4 MiB of guest data now requests 4 MiB of output storage,
 instead of 8 MiB + 4 KiB. Local tests apply the exact engine patch and check
 the sizing and fallback cases; full build and real-title rendering are
 separate gates. No measured whole-process memory or in-race FPS claim.
+
+### Existing engine: skip redundant initialization of tiled texture input
+
+Patch 0036 allocates block-linear guest input without zeroing it first.
+The existing reader overwrites the full range and zero-fills unreadable
+chunks or an unmapped tail. A read that fails before the first mapped
+chunk remains rejected before hashing or decoding. The exact reader is
+tested with mocked mappings and partial failures. Linear texture packing,
+which can transfer ownership of its input vector, is unchanged. This
+eliminates one zero-write pass of up to 64 MiB per eligible decode;
+it does not change buffer capacity or certify in-game performance.

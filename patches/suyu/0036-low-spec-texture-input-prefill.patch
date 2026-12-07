@@ -1,0 +1,15 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5977,7 +5977,10 @@
+         // The compressed guest copy is no longer needed after unswizzling.
+         // Release it before allocating the potentially much larger ASTC RGBA image.
+         {
+-            std::vector<u8> input(d.guest_size);
++            // ReadGpuMemory writes the whole range, including zero-filling
++            // holes. Avoid a redundant zero pass over up to 64 MiB.
++            auto storage = std::make_unique_for_overwrite<u8[]>(d.guest_size);
++            const std::span<u8> input{storage.get(), d.guest_size};
+             if (!Core::NvnHost::ReadGpuMemory(tic.Address(), input.data(), input.size())) {
+                 d.status = DecodedTexture::Status::Unmapped;
+                 return d;

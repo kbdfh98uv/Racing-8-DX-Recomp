@@ -55,6 +55,7 @@ def main():
         apply('pitched-row-reuse.patch', (patches / '0033-low-spec-pitched-row-reuse.patch').read_text())
         apply('staging-lifetime.patch', (patches / '0034-low-spec-staging-lifetime.patch').read_text())
         apply('texture-output-size.patch', (patches / '0035-low-spec-texture-output-size.patch').read_text())
+        apply('texture-input-prefill.patch', (patches / '0036-low-spec-texture-input-prefill.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
@@ -273,6 +274,17 @@ int main() {
         tiled = source[source.index('    DecodedTexture DecodeTexture('):
                        source.index('    void ApplyTexturePack(')]
         assert tiled.index('BlockLinearOutputBytes(info, d.guest_size)') < tiled.index('VideoCommon::UnswizzleImage')
+        assert tiled.index('make_unique_for_overwrite<u8[]>') < tiled.index('ReadGpuMemory(tic.Address()')
+        assert tiled.index('return d;', tiled.index('ReadGpuMemory(tic.Address()')) < tiled.index('HashBytes(input')
+        reader_begin = second.index('+bool ReadGpu(State&')
+        reader_end = second.index('\n+}', reader_begin) + 3
+        reader = '\n'.join(line[1:] for line in second[reader_begin:reader_end].splitlines())
+        reader_test = root / 'gpu_reader.cpp'
+        reader_test.write_text((ROOT / 'tests/texture_input_fixture.cpp').read_text().replace(
+            '/* PATCHED_GPU_READER */', reader))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', str(reader_test), '-o', str(root / 'gpu_reader_test')], check=True)
+        subprocess.run([str(root / 'gpu_reader_test')], check=True)
         linear = source[source.index('    DecodedTexture DecodeLinearTexture('):
                         source.index('    SampledTexture UploadTextureInner(')]
         assert linear.index('HashBytes(input.data(), input.size())') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')
@@ -733,8 +745,8 @@ int main() {
         # Structural lifetime regression checks, not a Vulkan or ASTC execution test.
         decode = source[source.index('    DecodedTexture DecodeTexture('):
                         source.index('    void ApplyTexturePack(')]
-        assert decode.count('std::vector<u8> input(') == 1
-        assert decode.index('std::vector<u8> input(') < decode.index('d.copies = VideoCommon::UnswizzleImage(')
+        assert decode.count('std::make_unique_for_overwrite<u8[]>(') == 1
+        assert decode.index('std::make_unique_for_overwrite<u8[]>(') < decode.index('d.copies = VideoCommon::UnswizzleImage(')
         assert 'tic.Address(), info, input, d.output);\n        }\n        for' in decode
         assert decode.index('d.copies = VideoCommon::UnswizzleImage(') < decode.index('std::vector<u8> rgba(total)')
         upload = source[source.index('    SampledTexture CreateTexture('):
