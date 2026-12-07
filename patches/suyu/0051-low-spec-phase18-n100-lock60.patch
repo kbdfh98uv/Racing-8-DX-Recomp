@@ -64,15 +64,22 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        }
          swap_format = chosen.format;
          for (auto& [image, view] : swap_views) {
-@@ -8108,5 +8114,6 @@
+@@ -8576,11 +8582,12 @@
      void FsrRun(const FsrPipes& pipes, VkImageView src_view, u32 sw, u32 sh, VkImageView dst_view, u32 ow, u32 oh,
                  VkFormat fmt, Image& mid, VkDescriptorSet set_a, VkDescriptorSet set_b) {
 -        const float sharp = overlay->SharpnessStops();
 +        // Avoid the full-resolution RCAS intermediate and second draw in low-spec.
 +        const float sharp = KrPlatform::LowSpecEnabled() ? -1.0f : overlay->SharpnessStops();
-         const auto write = [&](VkDescriptorSet set, VkImageView view) {
-             const VkDescriptorImageInfo info{fsr_sampler, view, VK_IMAGE_LAYOUT_GENERAL};
-@@ -8146,6 +8153,8 @@
+         // Optional: allocate fresh immutable sets from this flight's fenced pool.
+         // Only the normal SDR non-FG path is eligible. On allocation failure keep
+         // the original persistent sets and their prior-frame wait.
+         static const bool use_flight_sets = [] {
+             const char* v = std::getenv("KARTRECOMP_NATIVE_FSR_FLIGHT_SETS");
+-            return v && *v == '1';
++            return v ? std::string_view{v} == "1" : KrPlatform::LowSpecEnabled();
+         }();
+         bool flight_sets = false;
+@@ -8635,6 +8642,8 @@
      /// FSR 1 at the upscale point: tonemapped 3D image (scene scale) -> output-size image.
      bool FsrUpscale(Image* low, Image* up) {
 -        const FsrPipes* pipes = InitFsr(up->info.format);
@@ -83,7 +90,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        if (!pipes) return false;
          FsrRun(*pipes, low->sample_view, low->width, low->height, up->sample_view, up->width, up->height, up->info.format,
                 fsr_bmid, fsr_set_c, fsr_set_d);
-@@ -8156,7 +8165,9 @@
+@@ -8645,7 +8654,9 @@
      /// image is in TRANSFER_DST. Returns false to fall back to the blit.
      bool DrawFsr(Image* src, VkImage target, int dx, int dy, int dw, int dh) {
 -        const FsrPipes* pipes = InitFsr(swap_format);
