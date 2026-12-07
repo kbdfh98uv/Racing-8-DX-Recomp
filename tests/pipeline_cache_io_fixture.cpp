@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cassert>
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -60,6 +62,18 @@ int main(int argc, char** argv) {
     auto blob = Backend::ReadPipelineCacheBlob(stream);
     assert(blob.size == payload.size() && std::memcmp(blob.data.get(), payload.data(), blob.size) == 0);
     assert(!Backend::ReadPipelineCacheBlob(empty).data);
+    const std::string large(9000, 'q');
+    for(size_t offset:{size_t{0},size_t{4096},size_t{8999}}){
+        auto different=large;
+        different[offset]='x';
+        std::istringstream same(large), mismatch(different);
+        assert(Backend::PipelineCacheMatches(same, large.data(), large.size()));
+        assert(!Backend::PipelineCacheMatches(mismatch, large.data(), large.size()));
+    }
+    std::istringstream short_blob("abc"), long_blob("abcde"), null_blob("abcd");
+    assert(!Backend::PipelineCacheMatches(short_blob, "abcd", 4));
+    assert(!Backend::PipelineCacheMatches(long_blob, "abcd", 4));
+    assert(!Backend::PipelineCacheMatches(null_blob, nullptr, 4));
     for (auto length : {std::streamoff{4}, std::streamoff{Backend::MaxPipelineCacheBytes + 1}}) {
         ReportedLengthStream fake(length);
         std::istream input(&fake);
@@ -75,6 +89,12 @@ int main(int argc, char** argv) {
         auto saved = Backend::ReadPipelineCacheBlob(file);
         assert(saved.size == 4 && std::memcmp(saved.data.get(), "abcd", 4) == 0);
     }
+    const auto old_time=std::filesystem::file_time_type::clock::now()-std::chrono::hours(24);
+    std::filesystem::last_write_time(Backend::cache_path, old_time);
+    const auto recorded_time=std::filesystem::last_write_time(Backend::cache_path);
+    b.WritePipelineCache();
+    assert(std::filesystem::last_write_time(Backend::cache_path)==recorded_time);
+    b.vk.reads=1; // Retain existing counter expectations for the error cases.
     b.vk.requested = Backend::MaxPipelineCacheBytes + 1;
     b.WritePipelineCache();
     b.vk.requested = 0;
