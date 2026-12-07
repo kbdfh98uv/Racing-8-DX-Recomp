@@ -7,7 +7,8 @@ import json
 import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
-from aarch64 import decode, MASK
+from aarch64 import MASK
+from flow_decode import decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal)
 
@@ -90,6 +91,8 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 if ins.flow!='next' and executable_pc(after):leaders.add(after)
             if ins.flow in ('indirect','indirect_call','return','unsupported','trap'):
                 unresolved.append(dict(pc=pc,target=None,kind=ins.flow))
+            elif ins.op=='UNSUPPORTED':
+                unresolved.append(dict(pc=pc,target=None,kind='unlowered'))
         # Build maximal single-predecessor traces ending at indirect branches.
         predecessors=None
         predecessors=_predecessors(edges)
@@ -175,7 +178,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 relocation_backed_plt=sorted(plt,key=lambda x:x['pc']),
                 inline_link_literals=sorted(inline_link,key=lambda x:x['pc']),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
-                unsupported=sum(i['flow']=='unsupported' for i in seen.values()))
+                unsupported=sum(i['op']=='UNSUPPORTED' for i in seen.values()))
 
 def coverage_summary(image, graph):
     """Account for decoded instruction slots without equating data with code."""
@@ -186,11 +189,16 @@ def coverage_summary(image, graph):
     ops=Counter(i['op'] for i in instructions)
     unresolved=Counter(e['kind'] for e in graph['unresolved'])
     unsupported=[dict(pc=i['pc'],word=i['word']) for i in instructions
-                 if i['flow']=='unsupported']
+                 if i['op']=='UNSUPPORTED']
+    unlowered=Counter(i['operands']['encoding_class'] for i in instructions
+                      if i['op']=='UNSUPPORTED' and 'encoding_class' in i['operands'])
     require(len(instructions)<=slots,'decoded instruction count exceeds executable slots')
     return dict(executable_aligned_slots=slots,decoded_slots=len(instructions),
                 supported_decoded_slots=len(instructions)-len(unsupported),
                 unsupported_decoded_slots=len(unsupported),
+                recognized_unlowered_slots=sum(unlowered.values()),
+                unknown_encoding_slots=len(unsupported)-sum(unlowered.values()),
+                unlowered_encoding_counts=dict(sorted(unlowered.items())),
                 unclassified_slots=slots-len(instructions),
                 opcode_counts=dict(sorted(ops.items())),
                 unresolved_counts=dict(sorted(unresolved.items())),
