@@ -10,6 +10,7 @@ on:
       - 'tests/**'
       - 'tools/low-spec-metrics.py'
       - 'tools/n100-anv-profile.py'
+      - 'tools/n100-anv-shader-stats.py'
       - 'tools/ultimate-n100.sh'
       - 'docs/ULTIMATE_N100.md'
       - 'patches/suyu/**'
@@ -75,6 +76,8 @@ jobs:
         run: python3 tests/test_validate_aot_coverage.py -v
       - name: Intel ANV profile tests (mock devices, no GPU required)
         run: python3 tests/test_n100_anv_profile.py -v
+      - name: Intel ANV shader compiler statistics tests
+        run: python3 tests/test_n100_anv_shader_stats.py -v
       - name: Maxwell shader local CSE tests
         run: python3 tests/test_low_spec_shader_cse.py
       - name: Renderer patch and worker helper tests
