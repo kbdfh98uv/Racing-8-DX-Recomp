@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from inspect_image import require
+from recover_targets import recognize_plt, RelocationIndex
 
 MAX_INDEX_BYTES=32<<20
 MAX_ROWS=500_000
@@ -58,5 +59,32 @@ def read_root_index(directory, module, raw, image, policy="fde"):
             elif policy=="all":
                 roots.add(start)
     require(count>0,"empty function index")
+    selected_functions=len(roots)
+    # The archive records PLT entries separately from indexed functions.
+    # Validate their real instructions and matching parsed relocation first.
+    plt=directory/"plt.tsv"
+    plt_count=0; plt_roots=set(); plt_gots=set()
+    if plt.exists() or plt.is_symlink():
+        require(plt.is_file() and not plt.is_symlink() and
+                plt.stat().st_size<=MAX_INDEX_BYTES,"invalid PLT index")
+        relocations=RelocationIndex(image.relocations)
+        with plt.open(encoding="utf-8",newline="") as file:
+            reader=csv.DictReader(file,delimiter="\t")
+            require(reader.fieldnames is not None and
+                    len(set(reader.fieldnames))==len(reader.fieldnames) and
+                    {"address","got","symbol"}.issubset(reader.fieldnames),"invalid PLT columns")
+            for row in reader:
+                plt_count+=1
+                require(plt_count<=MAX_ROWS and None not in row and
+                        all(v is not None for v in row.values()),"malformed PLT row")
+                start=hex_address(row["address"]); got=hex_address(row["got"])
+                require(start not in plt_roots and got not in plt_gots,"duplicate PLT hint")
+                entry=recognize_plt(image,start,relocations)
+                require(entry is not None and entry["got"]==got and
+                        image.symbols[entry["symbol_index"]]["name"]==row["symbol"],
+                        "PLT hint does not match executable bytes and relocation")
+                plt_roots.add(start);plt_gots.add(got)
+    roots.update(plt_roots)
     return sorted(roots),dict(rows=count,fde_marked=verified,selected=len(roots),
+                             selected_functions=selected_functions,plt_entries=plt_count,
                              policy=policy,provenance="external-hints-not-certified")
