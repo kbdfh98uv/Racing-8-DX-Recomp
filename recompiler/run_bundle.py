@@ -102,11 +102,19 @@ class Bundle:
         regions.extend([(stack_base,stack_size,3),(self.tls_base,0x2000,3)])
         self.mem=(C.c_uint8*len(self.memory)).from_buffer(self.memory)
         self.regions=(Region*len(regions))(*(Region(*row) for row in regions))
+        self.runner=C.CDLL(str(Path(runner).resolve(strict=True)))
         self.libs=[];modules=[];self.expected=0
         for m,path in zip(self.maps,paths):
             lib=C.CDLL(str(path));self.libs.append(lib)
             require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
             validate_layout(lib)
+            if hasattr(lib,'kart_aot_experimental_pair_v1'):
+                args=[C.c_uint32]*3
+                require(hasattr(self.runner,'kart_experimental_pair_v1') and
+                        bind(self.runner,'kart_experimental_pair_v1',C.c_uint,args)(56,64,72)==1,
+                        'runner lacks ABI6 exclusive pair support')
+                require(bind(lib,'kart_aot_experimental_pair_v1',C.c_uint,args)(56,64,72)==1,
+                        'exclusive pair layout mismatch')
             bind(lib,'recomp_image_set_base',None,[U64T])(m.bias)
             require(bind(lib,'recomp_image_entry',U64T,[])()==m.image.entry,'native entry mismatch')
             code=[s for s in m.image.segments if 'x' in s.flags]
@@ -118,7 +126,6 @@ class Bundle:
             modules.append(Module(slot,m.bias+seg.va,len(seg.data),
                                   C.cast(lib.recomp_image_lookup,P),C.cast(lib.recomp_image_run_slice,P)))
         self.modules=(Module*len(modules))(*modules)
-        self.runner=C.CDLL(str(Path(runner).resolve(strict=True)))
         self.run_native=bind(self.runner,'kart_experimental_run',C.c_int,
             [C.POINTER(Module),C.c_size_t,C.c_uint,C.POINTER(Region),C.c_size_t,
              C.POINTER(Context),P,U64T,U64T,U64T])

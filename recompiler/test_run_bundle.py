@@ -75,4 +75,29 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(ImageError,'wrong experimental manifest'):
                 Bundle(exefs,dest,root/'runner.so')
 
+    def test_native_exclusive_pair_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
+            # Branch past MOD0, LDXP X0,X1,[X2], STXP W3,X0,X1,[X2].
+            (exefs/'main').write_bytes(fixture((0x14000002,0x1000,0xc87f0440,0xc8230440)))
+            build(exefs,root/'bundle');compile_runner(root/'runner.so')
+            b=Bundle(exefs,root/'bundle',root/'runner.so')
+            base=b.maps[0].bias;addr=base+0x2080;off=addr-b.base
+            values=(0xfedcba9876543210,0x123456789abcdef0)
+            struct.pack_into('<QQ',b.memory,off,*values)
+            c=b.context(budget=3);c.x[2]=addr
+            self.assertEqual(b.run(c),0)
+            self.assertEqual((c.x[0],c.x[1],c.x[3],c.chain_budget),(*values,0,0))
+            self.assertEqual(struct.unpack_from('<QQ',b.memory,off),values)
+            c=b.context(entry=base+12,budget=1);c.x[2]=addr;c.x[0]=1;c.x[1]=2
+            self.assertEqual(b.run(c),0);self.assertEqual(c.x[3],1)
+            self.assertEqual(struct.unpack_from('<QQ',b.memory,off),values)
+            c=b.context(entry=base+8,budget=2);c.x[2]=addr+8
+            self.assertEqual(b.run(c),3);self.assertEqual(c.pc,base+8)
+            # Read-only rodata: valid reservation, but failed store changes no bytes.
+            ro=base+0x1080;before=bytes(b.memory[ro-b.base:ro-b.base+16])
+            c=b.context(entry=base+8,budget=2);c.x[2]=ro;c.x[3]=99
+            self.assertEqual(b.run(c),3);self.assertEqual((c.pc,c.x[3]),(base+12,99))
+            self.assertEqual(bytes(b.memory[ro-b.base:ro-b.base+16]),before)
+
 if __name__=='__main__':unittest.main()

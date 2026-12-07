@@ -100,6 +100,38 @@ static uint32_t ExclusiveStore(void* user,uint64_t addr,uint32_t len,uint64_t va
     if(!matched)return 1;
     Store(user,addr,len,value);return m.ctx->halted?1:0;
 }
+// The cooperative runner executes exactly one guest thread at a time.
+// Distinguish pair reservations from scalar reservations of equal byte size.
+// Whole-pair bounds and permissions are validated before any memory change.
+static constexpr uint32_t PairReservation=0x100;
+static bool PairAllowed(const Memory& m,uint64_t addr,uint32_t len,unsigned permission){
+    return (len==4||len==8)&&!(addr&(2*len-1))&&m.contains(addr,2*len,permission);
+}
+static void ExclusiveLoadPair(void* user,uint64_t addr,uint32_t len,uint64_t* lo,uint64_t* hi){
+    auto& m=*static_cast<Memory*>(user);
+    m.reservation_size=0;
+    if(!PairAllowed(m,addr,len,1)){m.ctx->halted=2;return;}
+    uint64_t a=0,b=0;
+    const auto* p=m.bytes+(addr-m.base);
+    std::memcpy(&a,p,len);std::memcpy(&b,p+len,len);
+    *lo=a;*hi=b;
+    m.reservation=addr;m.reservation_size=PairReservation|len;
+}
+static uint32_t ExclusiveStorePair(void* user,uint64_t addr,uint32_t len,uint64_t lo,uint64_t hi){
+    auto& m=*static_cast<Memory*>(user);
+    const bool matched=m.reservation_size==(PairReservation|len)&&m.reservation==addr;
+    m.reservation_size=0;
+    if(!PairAllowed(m,addr,len,2)){m.ctx->halted=2;return 1;}
+    if(!matched)return 1;
+    auto* p=m.bytes+(addr-m.base);
+    std::memcpy(p,&lo,len);std::memcpy(p+len,&hi,len);
+    return 0;
+}
+// Explicit extension capability: old runners cannot attest to pair callbacks.
+API unsigned kart_experimental_pair_v1(uint32_t load,uint32_t store,uint32_t bytes){
+    return load==offsetof(RecompHostMem,excl_load_pair)&&
+           store==offsetof(RecompHostMem,excl_store_pair)&&bytes==offsetof(RecompHostMem,page_entries);
+}
 static void ClearExclusive(void* user){static_cast<Memory*>(user)->reservation_size=0;}
 // 0 budget consumed, 1 explicit return, 2 SVC, 3 guest fault,
 // 4 missing native target, 5 invalid setup, 6 no progress.
@@ -137,6 +169,7 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
     try{memory.InitPages();}catch(const std::bad_alloc&){return 5;}
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
+    host.excl_load_pair=ExclusiveLoadPair;host.excl_store_pair=ExclusiveStorePair;
     ctx->host_mem=&host;
     int result=0;
     for(;;){
@@ -199,6 +232,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
     auto now=[&](){return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());};
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
+    host.excl_load_pair=ExclusiveLoadPair;host.excl_store_pair=ExclusiveStorePair;
     const auto valid_entry=[&](uint64_t pc){return dispatch.Resolve(pc).status==AotDispatch::Status::Found;};
     const auto valid_stack=[&](uint64_t sp){return sp>=16&&!(sp&15)&&memory.allowed(sp-8,8,2);};
     const auto handle_service=[&](unsigned i){
