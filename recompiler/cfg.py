@@ -3,7 +3,6 @@
 """Conservative, deterministic reachable instruction graph and block discovery."""
 import argparse
 from collections import deque
-from dataclasses import asdict
 import json
 import struct
 from pathlib import Path
@@ -12,7 +11,25 @@ from aarch64 import decode, MASK
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch)
 
-def discover(image, max_instructions=2_000_000, extra_roots=()):
+def _predecessors(edges):
+    # Edges from each source are contiguous. Single-parent tuples avoid a
+    # separate hash table for nearly every instruction; multi-parent lists
+    # append in amortized constant time and deduplicate same-source edges.
+    result={}
+    for src,targets in edges.items():
+        for edge in targets:
+            dst=edge['target']; parents=result.get(dst)
+            if parents is None:result[dst]=(src,)
+            elif parents[-1]!=src:
+                if isinstance(parents,tuple):result[dst]=[parents[0],src]
+                else:parents.append(src)
+    return result
+
+def _single_parent(predecessors, pc, parent):
+    parents=predecessors.get(pc,())
+    return len(parents)==1 and parents[0]==parent
+
+def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True):
     require(max_instructions>0,'invalid instruction budget')
     executable=[s for s in image.segments if 'x' in s.flags]
     relocations=RelocationIndex(image.relocations)
@@ -22,7 +39,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(len(roots)<=max_instructions,'CFG root budget exhausted')
     require(all(executable_pc(pc) for pc in roots),'invalid executable root')
     queue=deque(sorted(roots)); queued=set(roots)
-    functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]
+    functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]; indirect_pcs=[]
     def add(src,dst,kind):
         if dst is None or not executable_pc(dst):
             unresolved.append(dict(pc=src,target=dst,kind=kind))
@@ -39,7 +56,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
         for count in (5,6,7,8,9):
             pcs=list(range(pc-4*(count-1),pc+1,4))
             if not all(p in seen for p in pcs):continue
-            if any(cur in roots or predecessors.get(cur,set())!={prev}
+            if any(cur in roots or not _single_parent(predecessors,cur,prev)
                    or [e for e in edges[prev] if e['target']==cur]!=[dict(target=cur,kind='fallthrough')]
                    for prev,cur in zip(pcs,pcs[1:])):continue
             if count in (5,6):
@@ -56,7 +73,11 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
             require(len(seen)<max_instructions,'CFG instruction budget exhausted')
             require(executable_pc(pc),f'invalid executable root {pc:#x}')
             word,=struct.unpack('<I',image.read(pc,4))
-            ins=decode(word,pc); seen[pc]=dict(word=word,**asdict(ins));edges[pc]=[]
+            ins=decode(word,pc)
+            seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
+                          flow=ins.flow,target=ins.target)
+            edges[pc]=[]
+            if ins.flow in ('indirect','indirect_call'):indirect_pcs.append(pc)
             after=(pc+4)&MASK
             if ins.flow in ('branch','conditional','call'):
                 add(pc,ins.target,'call' if ins.flow=='call' else 'branch')
@@ -66,12 +87,12 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
             if ins.flow in ('indirect','indirect_call','return','unsupported','trap'):
                 unresolved.append(dict(pc=pc,target=None,kind=ins.flow))
         # Build maximal single-predecessor traces ending at indirect branches.
-        predecessors={}
-        for src,targets in edges.items():
-            for edge in targets:predecessors.setdefault(edge['target'],set()).add(src)
+        predecessors=None
+        predecessors=_predecessors(edges)
         added=False
-        for pc,ins in sorted(seen.items()):
-            if ins['flow'] not in ('indirect','indirect_call') or pc in recovered or pc in recovered_tables:continue
+        for pc in sorted(indirect_pcs):
+            if pc in recovered or pc in recovered_tables:continue
+            ins=seen[pc]
             trace=[pc];cur=pc
             while cur not in leaders and len(trace)<64:
                 parents=predecessors.get(cur,())
@@ -79,7 +100,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
                 prev=next(iter(parents))
                 if prev+4!=cur or seen[prev]['flow']!='next':break
                 trace.append(prev);cur=prev
-            dst=recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc,relocations)
+            dst=recover(image,[seen[p] for p in reversed(trace)],executable_pc,relocations)
             if dst is not None:
                 recovered[pc]=dst
                 add(pc,dst,'call' if ins['flow']=='indirect_call' else 'branch')
@@ -103,7 +124,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
             prev=next(iter(parents))
             if prev+4!=cur or seen[prev]['flow']!='next':break
             trace.append(prev);cur=prev
-        if recover(image,[dict(pc=p,**seen[p]) for p in reversed(trace)],executable_pc,relocations)!=dst:
+        if recover(image,[seen[p] for p in reversed(trace)],executable_pc,relocations)!=dst:
             edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
             del recovered[pc]
     for pc,targets in list(recovered_tables.items()):
@@ -113,9 +134,8 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     resolved_pcs=recovered.keys()|recovered_tables.keys()
     unresolved=[u for u in unresolved if not (u['pc'] in resolved_pcs and u['kind'] in ('indirect','indirect_call'))]
     # Split at every target, including a target into a previously scanned block.
-    predecessors={}
-    for src,targets in edges.items():
-        for edge in targets:predecessors.setdefault(edge['target'],set()).add(src)
+    predecessors=None
+    predecessors=_predecessors(edges)
     # Label unresolved PLT branches separately. The GOT is mutable; this is
     # a relocation-backed dispatch site, not a resolved control-flow edge.
     plt=[]
@@ -123,25 +143,28 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
         if u['kind']!='indirect':continue
         pc=u['pc']; start=pc-12
         if start<0 or not all(p in seen for p in range(start,pc+1,4)):continue
-        if any(cur in roots or predecessors.get(cur,set())!={cur-4}
+        if any(cur in roots or not _single_parent(predecessors,cur,cur-4)
                or edges[cur-4]!=[dict(target=cur,kind='fallthrough')]
                for cur in range(start+4,pc+1,4)):continue
         candidate=recognize_plt(image,start,relocations)
         if candidate is not None:plt.append(candidate)
-    leaders.update(pc for pc in seen if len(predecessors.get(pc,()))!=1)
-    blocks=[];assigned=set()
-    for start in sorted(leaders):
-        if start not in seen or start in assigned:continue
-        pcs=[];pc=start
-        while pc in seen and pc not in assigned:
-            assigned.add(pc);pcs.append(pc)
-            nxt=(pc+4)&MASK
-            if seen[pc]['flow']!='next' or nxt in leaders or nxt not in seen:break
-            pc=nxt
-        blocks.append(dict(start=start,pcs=pcs,successors=edges[pcs[-1]]))
-    require(len(assigned)==len(seen),'unassigned reachable instruction')
+    blocks=[]
+    if build_blocks:
+        leaders.update(pc for pc in seen if len(predecessors.get(pc,()))!=1)
+        blocks=[];assigned=set()
+        for start in sorted(leaders):
+            if start not in seen or start in assigned:continue
+            pcs=[];pc=start
+            while pc in seen and pc not in assigned:
+                assigned.add(pc);pcs.append(pc)
+                nxt=(pc+4)&MASK
+                if seen[pc]['flow']!='next' or nxt in leaders or nxt not in seen:break
+                pc=nxt
+            blocks.append(dict(start=start,pcs=pcs,successors=edges[pcs[-1]]))
+        require(len(assigned)==len(seen),'unassigned reachable instruction')
     return dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
-                instructions=[dict(pc=pc,**seen[pc]) for pc in sorted(seen)],
+                instructions=[seen[pc] for pc in sorted(seen)],
+                blocks_omitted=not build_blocks,
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
                 recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
                 recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
@@ -173,7 +196,7 @@ def main():
     p.add_argument('image',type=Path);p.add_argument('--max-instructions',type=int,default=2_000_000);p.add_argument('--summary',action='store_true',help='report decoded/unsupported/unclassified slots');a=p.parse_args()
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')
-        im=parse(a.image.read_bytes());graph=discover(im,a.max_instructions)
+        im=parse(a.image.read_bytes());graph=discover(im,a.max_instructions,build_blocks=not a.summary)
         print(json.dumps(coverage_summary(im,graph) if a.summary else graph,indent=2,sort_keys=True))
     except (OSError,ImageError) as exc:p.exit(2,f'cfg: {exc}\n')
 
