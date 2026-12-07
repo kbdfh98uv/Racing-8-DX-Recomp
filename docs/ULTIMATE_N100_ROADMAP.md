@@ -259,3 +259,7 @@ Added integer LDNP/STNP and LDPSW, plus S/D/Q SIMD/FP LDP/STP and non-temporal p
 ### Block 2: SIMD permutation lowering
 
 Prior CI 47728766333 passed 124/124 including memory-pair additions. FM1 pair benchmark: 191.945 -> 227.286 million guest instructions/s (+18.4%), binary 44976 -> 49120 bytes. Added SSE2 ZIP/UZP/TRN and contiguous-copy EXT, with independent Python-reference tests for both scalar and optimized paths, plus emitted-code A/B. No new runtime layers or game timing changes. CI pending.
+
+### Block 2: vector table coverage and shift lowering
+
+Added native TBL/TBX with independent Clang raw fixtures, wrapping tables and aliasing tests. Added SSE2 immediate shift fast paths for 16/32-bit and unsigned 64-bit lanes with exact full-width count, rounding and accumulation semantics. Byte and signed 64-bit paths remain scalar. Existing immediate-shift reference suite checks generated code. CI pending; throughput not yet measured.

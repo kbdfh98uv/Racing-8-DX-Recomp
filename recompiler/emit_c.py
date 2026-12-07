@@ -153,6 +153,8 @@ def lower(ins):
     elif op=='VCMP':
         kind=('CMEQ','CMGT','CMGE','CMHI','CMHS','CMTST').index(o['kind'])
         out.append(f'aot_vec_compare(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VTABLE':
+        out.append(f'aot_vec_table(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["count"]},{int(o["extend"])});')
     elif op=='VEXT':
         out.append(f'aot_vec_extract(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["offset"]});')
     elif op=='VPERM':

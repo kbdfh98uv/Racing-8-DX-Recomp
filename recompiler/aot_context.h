@@ -189,11 +189,56 @@ static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+#ifndef KART_AOT_SCALAR_SHIFT
+/* SSE2 shifts with one vector count; n and lane width are AOT constants.
+ * Rounded shifts add the discarded bit, not a possibly overflowing bias.
+ * For 64-bit signed right shifts retain the portable scalar reference. */
+static inline __m128i aot_shift_mask(unsigned bytes,uint64_t bits){
+    if(bytes==2)return _mm_set1_epi16((short)bits);
+    if(bytes==4)return _mm_set1_epi32((int)bits);
+    return _mm_set_epi64x((long long)bits,(long long)bits);
+}
+static inline __m128i aot_shift_left(__m128i a,unsigned bytes,unsigned n){
+    __m128i k=_mm_cvtsi32_si128((int)n);
+    return bytes==2?_mm_sll_epi16(a,k):bytes==4?_mm_sll_epi32(a,k):_mm_sll_epi64(a,k);
+}
+static inline __m128i aot_shift_right(__m128i a,unsigned bytes,unsigned n,int sign){
+    __m128i k=_mm_cvtsi32_si128((int)n);
+    if(sign)return bytes==2?_mm_sra_epi16(a,k):_mm_sra_epi32(a,k);
+    return bytes==2?_mm_srl_epi16(a,k):bytes==4?_mm_srl_epi32(a,k):_mm_srl_epi64(a,k);
+}
+static inline int aot_vec_shift_fast(GuestContext*c,unsigned rd,unsigned rn,unsigned total,unsigned bytes,unsigned n,unsigned op){
+    const int sign=op==1||op==3||op==5||op==7;
+    if(bytes==1||(sign&&bytes==8))return 0;
+    __m128i a,d,v;memcpy(&a,c->vreg[rn],16);memcpy(&d,c->vreg[rd],16);
+    const unsigned bits=bytes*8;
+    const uint64_t mask=UINT64_MAX>>(64-bits);
+    if(op==0||op==9){
+        v=aot_shift_left(a,bytes,n);
+        if(op==9)v=_mm_or_si128(v,_mm_and_si128(d,aot_shift_mask(bytes,(UINT64_C(1)<<n)-1)));
+    }else if(op==10){
+        const uint64_t low=n==bits?0:mask>>n;
+        v=_mm_or_si128(aot_shift_right(a,bytes,n,0),_mm_and_si128(d,aot_shift_mask(bytes,mask^low)));
+    }else{
+        v=aot_shift_right(a,bytes,n,sign);
+        if(op==3||op==4||op==7||op==8){
+            __m128i bit=_mm_and_si128(aot_shift_right(a,bytes,n-1,0),aot_shift_mask(bytes,1));
+            v=bytes==2?_mm_add_epi16(v,bit):bytes==4?_mm_add_epi32(v,bit):_mm_add_epi64(v,bit);
+        }
+        if(op>=5)v=bytes==2?_mm_add_epi16(v,d):bytes==4?_mm_add_epi32(v,d):_mm_add_epi64(v,d);
+    }
+    if(total==8)v=_mm_unpacklo_epi64(v,_mm_setzero_si128());
+    memcpy(c->vreg[rd],&v,16);return 1;
+}
+#endif
 /* Immediate vector shifts. Rounded right shift uses the discarded top
  * bit instead of adding a rounding bias that might overflow a 64-bit lane.
  * Arithmetic shifts use explicit sign fill; shifts by the full width
  * never evaluate a C shift with count >= 64. */
 static inline void aot_vec_shift_imm(GuestContext*c,unsigned rd,unsigned rn,unsigned total,unsigned bytes,unsigned n,unsigned op) {
+#ifndef KART_AOT_SCALAR_SHIFT
+    if(aot_vec_shift_fast(c,rd,rn,total,bytes,n,op))return;
+#endif
     uint64_t result[2]={0,0};
     const unsigned bits=bytes*8;
     const uint64_t mask=UINT64_MAX>>(64-bits),sign=UINT64_C(1)<<(bits-1);
@@ -426,6 +471,19 @@ static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsign
         aot_set_lane(result,bytes,i,yes?UINT64_MAX:0);
     }
     memcpy(c->vreg[rd],result,sizeof result);
+}
+/* TBL/TBX index bytes address 16-byte source registers, wrapping V31 to V0.
+ * Snapshot all inputs before committing the destination. */
+static inline void aot_vec_table(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned count,int extend){
+    uint8_t table[64],indices[16],result[16]={0};
+    for(unsigned j=0;j<count;++j)memcpy(table+16*j,c->vreg[(rn+j)&31],16);
+    memcpy(indices,c->vreg[rm],16);
+    if(extend)memcpy(result,c->vreg[rd],total);
+    for(unsigned i=0;i<total;++i){
+        unsigned k=indices[i];
+        if(k<16*count)result[i]=table[k];
+    }
+    memcpy(c->vreg[rd],result,16);
 }
 static inline void aot_vec_extract(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned offset) {
 #ifndef KART_AOT_SCALAR_PERMUTE

@@ -340,6 +340,11 @@ def decode(w, pc):
         if size!=8 or total==16:
             return Instruction('VCMP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                 'bytes':total,'lane':size,'kind':compare[key]})
+    # AdvSIMD byte table lookup/extension (1–4 consecutive V registers).
+    if w&0xbfe08c00==0x0e000000:
+        return Instruction('VTABLE',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+            'bytes':16 if w&(1<<30) else 8,'count':1+((w>>13)&3),
+            'extend':bool(w&(1<<12))})
     # Vector byte extraction and interleaving/deinterleaving permutations.
     if w&0xbfe08400==0x2e000000:
         total=16 if w&(1<<30) else 8; offset=(w>>11)&15
