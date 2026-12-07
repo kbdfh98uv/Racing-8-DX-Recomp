@@ -103,8 +103,8 @@ new file mode 100644
 diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_translate.cpp
 --- a/src/core/nvn_host/shader_translate.cpp
 +++ b/src/core/nvn_host/shader_translate.cpp
-@@ --1,7 +-1,10 @@
-
+@@ -1,5 +1,8 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
 -#include "core/nvn_host/shader_translate.h"
 +#include "core/nvn_host/shader_translate.h"
 +#include "core/nvn_host/low_spec_shader_cse.h"
