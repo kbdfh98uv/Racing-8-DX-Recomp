@@ -32,7 +32,7 @@ is certified. **Partial** means code exists but the gate remains open.
 | 11 | 2 | Partial | Scalar integer, NEON, FP and atomic coverage; differential tests including rounding, exceptions, exclusive/atomic memory behavior and title opcode inventory; zero unsupported reachable instructions for supported title modules. |
 | 12 | 2 | Partial | Independent bundle builder/runner and coverage reports; replace external paths.exporter only after production manifest, static coverage, runtime and acceptance parity. No silent fallback to Suyu. |
 | 13 | 3 | Partial | Independent scheduler, TLS, heap, events, RomFS and IPC prototypes; finish required services, synchronization, memory/exception semantics, bounded resources and title bring-up. |
-| 14 | 3 | Pending | Independent NVN-to-Vulkan renderer: resources, shaders, synchronization, presentation and image correctness; no reliance on emulator GPU/runtime. Existing legacy renderer patches do not meet this gate. |
+| 14 | 3 | Partial | Independent NVN-to-Vulkan renderer: resources, shaders, synchronization, presentation and image correctness; no reliance on emulator GPU/runtime. Existing legacy renderer patches do not meet this gate. |
 | 15 | 4 | Partial | Gracemont codegen, thread budget, hot/cold compilation and A/B profiling of all four cores; demonstrate reproducible CPU/frame-time gains without regressions. |
 | 16 | 4 | Partial | Intel UHD/Mesa ANV profile, pipeline/descriptor/transfer optimization and shader cache; certify GPU correctness and performance on real N100. |
 | 17 | 4 | Partial | Bound RAM, shared GPU memory, allocations, cache sizes and worker counts; certify no OOM and controlled swap on 4 GB hardware. |
@@ -44,11 +44,11 @@ is certified. **Partial** means code exists but the gate remains open.
 
 - Block 1 (01–07): six scoped implementation milestones closed, one certification open.
 - Block 2 (08–12): five partial; current development priority.
-- Block 3 (13–14): one partial, one pending.
+- Block 3 (13–14): two partial.
 - Block 4 (15–17): three partial; preliminary optimizations are not measurements.
 - Block 5 (18–20): three pending.
 
-Totals: 6 closed / 9 partial / 1 certification / 4 pending. 30% of phase
+Totals: 6 closed / 10 partial / 1 certification / 3 pending. 30% of phase
 milestones closed, not 30% of code, effort or actual game readiness.
 
 ## Current evidence and next work
@@ -289,3 +289,11 @@ Measured a four-independent-accumulator SSE2 maximum-index scan with short-list 
 ### Audit response: benchmark semantics
 
 Added nearest-rank p95/p99 native-frame durations to the existing telemetry tool and regression fixtures. Legacy replay logs are explicitly labeled one-second FPS sample statistics, not frame 1% lows, and no longer discard samples based on an FPS threshold. Actual game comparison still requires matched contiguous frame ranges, equivalent instrumentation and five alternating runs on the target N100. Corrected patch 0032 context after later descriptor helper insertions; extracted renderer ThreadSanitizer CI 47734382137 passed. Complete engine and launcher CI pending.
+
+### December 7: phase 07 synthetic acceptance and phase 14 foundation
+
+Engine CI [47737979395](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47737979395) at 354e375 passed both synthetic actual-engine boots with zero transitions and rejected the modified NSO before dispatch. Phase 07 remains certification pending real title and Windows engine acceptance. Independent CI [47730647923](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47730647923) passed 125 tests. Phase 14 now has a partial implementation, but no title graphics certification.
+
+### Phases 10–11: AdvSIMD element copy
+
+Added native signed SMOV and vector-element DUP, with reserved encoding checks, source/destination alias safety, 32-bit zero-extension and upper-half clearing. Ten encodings independently assembled using Clang; added generated-C regression tests for GCC/Clang against Python reference values. CI pending. No physical-device or game performance claim.

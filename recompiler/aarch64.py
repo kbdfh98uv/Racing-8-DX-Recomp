@@ -359,13 +359,17 @@ def decode(w, pc):
         if size!=8 or total==16:
             return Instruction('VPERM',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                 'bytes':total,'lane':size,'kind':permute[key]})
-    # DUP from general register, UMOV and INS general register forms.
+    # AdvSIMD copy: general-register and vector-element forms.
     key=w&0xbfe0fc00
-    if key in (0x0e000c00,0x0e003c00,0x0e001c00):
+    if key in (0x0e000400,0x0e000c00,0x0e002c00,0x0e003c00,0x0e001c00):
         imm=(w>>16)&31;q=bool(w&(1<<30))
         if imm:
             size=imm&-imm;lane=imm//(2*size)
             if size in (1,2,4,8) and lane<16//size:
+                if key==0x0e000400 and (q or size<8):
+                    return Instruction('VDUP_LANE',{'rd':rd,'rn':rn,'bytes':16 if q else 8,'lane':size,'index':lane})
+                if key==0x0e002c00 and (size<=2 or (q and size==4)):
+                    return Instruction('VSMOV',{'rd':rd,'rn':rn,'lane':size,'index':lane,'width':64 if q else 32})
                 if key==0x0e000c00 and lane==0 and (q or size<8):
                     return Instruction('VDUP',{'rd':rd,'rn':rn,'bytes':16 if q else 8,'lane':size})
                 if key==0x0e003c00 and ((q and size==8) or (not q and size<=4)):

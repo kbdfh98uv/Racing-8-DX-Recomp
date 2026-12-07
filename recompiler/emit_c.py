@@ -164,6 +164,14 @@ def lower(ins):
         rd=o['rd'];size=o['lane']
         out.append(f'uint64_t lane={reg(o["rn"],64 if size==8 else 32)}; c->vreg[{rd}][0]=0;c->vreg[{rd}][1]=0;')
         out.extend(f'aot_set_lane(c->vreg[{rd}],{size},{i},lane);' for i in range(o['bytes']//size))
+    elif op=='VDUP_LANE':
+        rd=o['rd'];size=o['lane']
+        # Capture the source before clearing the destination, including Rd == Rn.
+        out.append(f'uint64_t lane=aot_lane(c->vreg[{o["rn"]}],{size},{o["index"]}); c->vreg[{rd}][0]=0;c->vreg[{rd}][1]=0;')
+        out.extend(f'aot_set_lane(c->vreg[{rd}],{size},{i},lane);' for i in range(o['bytes']//size))
+    elif op=='VSMOV':
+        size=o['lane']
+        out.append(wr(o['rd'],f'aot_extend(aot_lane(c->vreg[{o["rn"]}],{size},{o["index"]}),{size*8},1)',o['width']))
     elif op=='VUMOV':
         size=o['lane'];out.append(wr(o['rd'],f'aot_lane(c->vreg[{o["rn"]}],{size},{o["index"]})',64 if size==8 else 32))
     elif op=='VINS':
