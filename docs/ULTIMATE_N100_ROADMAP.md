@@ -229,3 +229,7 @@ FP throughput follow-up: added native packed/scalar A/B timing of three lane arr
 ### Block 2: bounded native local chaining
 
 N100 profile now groups adjacent direct CFG blocks into bounded regions, using ordinary compiled jumps for proven local successors while retaining every entry PC and per-instruction guard, budget and fault checks. Portable profile remains unchanged. Added budget/conditional/suffix differential fixtures and a production-candidate mutated-code guard test. Native performance benchmark adds a fourth chaining configuration. CI pending; no title execution or physical-device benchmark.
+
+#### FP A/B follow-up: reject regressions, improve classification
+
+[121/121 passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47727150445), including FMA rational and packed/scalar differential tests. The first measured FP A/B on Intel Xeon 6975P-C showed a regression in FP32x2 (46.357 -> 33.241 MIPS) and FP32x4 (26.396 -> 22.190), but a gain in FP64x2 (62.237 -> 92.671). Therefore replace per-lane FP32 classification by integer SSE2 parallel classification, keeping all exception/fallback checks. Remeasure before accepting the FP32 path as a performance improvement; if it still regresses, use scalar FP32 by default. No target-hardware claim.
