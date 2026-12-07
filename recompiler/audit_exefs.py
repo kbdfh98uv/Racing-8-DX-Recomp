@@ -9,8 +9,9 @@ from inspect_image import ImageError, LIMIT, parse, require
 from cfg import discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
+from root_index import read_root_index
 
-def audit(exefs, max_instructions=2_000_000, check_relocations=False):
+def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
@@ -32,11 +33,22 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False):
                 if mapped_bytes>LIMIT:
                     relocation_error='combined mapped images exceed limit';images.clear()
                 else:images.append((name,im))
-            graph=discover(im,max_instructions=max_instructions)
+            roots=[]; root_info=None
+            if root_index is not None:
+                roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots)
             coverage=coverage_summary(im,graph)
             bad_fallthrough=[e for e in graph['unresolved']
                              if e['target'] is not None and e['kind']=='fallthrough']
-            modules.append(dict(name=name,status='blocked' if graph['unsupported'] or bad_fallthrough else 'analyzed',
+            # Returns are dynamic by design; do not count them as missing static
+            # branch targets. Traps need runtime semantics, not an invented edge.
+            missing=[e for e in graph['unresolved'] if e['kind'] in
+                     ('branch','call','indirect','indirect_call','fallthrough')]
+            status='blocked' if graph['unsupported'] or bad_fallthrough or (strict_cfg and missing) else 'analyzed'
+            modules.append(dict(name=name,status=status,
+                                missing_static_targets=len(missing),
+                                missing_target_counts=dict(Counter(e['kind'] for e in missing)),
+                                root_index=root_info,
                                 input_sha256=hashlib.sha256(raw).hexdigest(),coverage=coverage,
                                 unresolved_fallthrough=bad_fallthrough,
                                 recovered_switches=graph['recovered_switches']))
@@ -46,7 +58,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False):
             opcodes.update(coverage['opcode_counts']);unresolved.update(coverage['unresolved_counts'])
             words.update(f"0x{i['word']:08x}" for i in coverage['unsupported_locations'])
             del raw,im,graph
-        except (OSError,ImageError) as exc:
+        except (OSError,ImageError,UnicodeError) as exc:
             modules.append(dict(name=name,status='error',error=str(exc)))
     errors=sum(m['status']=='error' for m in modules)
     blocked=sum(m['status']=='blocked' for m in modules)
@@ -54,7 +66,8 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False):
                 modules_blocked=blocked,modules_error=errors,
                 totals=dict(totals),opcode_counts=dict(opcodes),unresolved_counts=dict(unresolved),
                 unsupported_word_counts=dict(words),coverage_complete=False,
-                production_ready=False)
+                production_ready=False,strict_cfg=strict_cfg,
+                missing_static_targets=sum(m.get('missing_static_targets',0) for m in modules))
     if check_relocations:
         try:
             require(not errors,'relocation preflight requires all modules to parse and analyze')
@@ -70,9 +83,13 @@ def main():
     p.add_argument('--exefs',required=True,type=Path)
     p.add_argument('--max-instructions',type=int,default=2_000_000)
     p.add_argument('--relocations',action='store_true',help='also validate experimental cross-module relocation plan')
+    p.add_argument('--root-index',type=Path,help='private inputs directory containing module metadata.json and functions.tsv')
+    p.add_argument('--root-policy',choices=('fde','all'),default='fde')
+    p.add_argument('--strict-cfg',action='store_true',help='fail on unresolved static branches/calls as well as unsupported instructions')
     a=p.parse_args()
+    if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
     try:
-        result=audit(a.exefs,a.max_instructions,a.relocations)
+        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg)
         print(json.dumps(result,sort_keys=True,indent=2))
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')
