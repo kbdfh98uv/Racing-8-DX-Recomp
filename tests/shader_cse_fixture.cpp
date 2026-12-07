@@ -168,7 +168,27 @@ void TestShapes() {
     }
     std::cout<<"50000 randomized structural cases and directed scenarios PASS\\n";
 }
-int main(){TestShapes();TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
+void TestSpirvFlow() {
+    using KartRecomp::LowSpec::CountSpirvFlow;
+    const std::vector<uint32_t> header{0x07230203u,0x00010300u,0,100,0};
+    auto words=header;
+    auto append=[&](unsigned op,unsigned n){
+        words.push_back((n<<16)|op);
+        for(unsigned i=1;i<n;++i)words.push_back(1);
+    };
+    append(246,4);append(247,3);append(250,4);append(250,6);append(251,3);append(0,1);
+    auto counts=CountSpirvFlow(words);
+    assert(counts.valid&&counts.loops==1&&counts.selections==1&&counts.conditional==2&&counts.switches==1);
+    words.push_back(0);
+    assert(!CountSpirvFlow(words).valid);
+    words=header;words.push_back((4u<<16)|250u);
+    assert(!CountSpirvFlow(words).valid);
+    words=header;append(247,4);
+    assert(!CountSpirvFlow(words).valid);
+    words=header;words[0]=0;
+    assert(!CountSpirvFlow(words).valid);
+}
+int main(){TestSpirvFlow();TestShapes();TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
  for(unsigned t=0;t<100000;++t){Block b;Op op=static_cast<Op>(rng()%16);Inst a{op,{Value{uint32_t(rng())},Value{uint32_t(rng())}}};Inst c=a;unsigned gap=rng()%10;unsigned mode=rng()%7;
  if(mode==1)c.flags=1;
  if(mode==2)c.pseudo=true;
