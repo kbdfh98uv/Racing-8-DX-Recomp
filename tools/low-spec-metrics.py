@@ -201,10 +201,17 @@ def compare_runs(baseline, candidate):
     """
     if len(baseline) < 3 or len(candidate) < 3:
         raise ValueError('at least three independent repetitions per configuration required')
+    runs = baseline + candidate
+    percentile_keys = ('p95_ms', 'p99_ms')
+    has_percentiles = any(key in run for run in runs for key in percentile_keys)
+    duration_keys = percentile_keys + ('worst_ms',) if has_percentiles else ('worst_ms',)
+
     def valid(run):
-        for key in ('mean_fps', 'low_1pct_fps', 'worst_ms'):
+        for key in ('mean_fps', 'low_1pct_fps') + duration_keys:
+            if key not in run:
+                raise ValueError(f'missing {key}; regenerate all summaries with the same metrics version')
             value = run[key]
-            if not isinstance(value, (float, int)) or not math.isfinite(value) or value <= 0:
+            if type(value) not in (float, int) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f'invalid {key}')
         for key in ('frames', 'over_200ms', 'additional_ring_overflows', 'ring_overflows_at_first_frame'):
             value = run[key]
@@ -214,10 +221,14 @@ def compare_runs(baseline, candidate):
             raise ValueError('invalid frame counts')
         if run['additional_ring_overflows'] or run['ring_overflows_at_first_frame']:
             raise ValueError('ring overflow: visual fidelity is not established')
-    for run in baseline + candidate:
+        if has_percentiles and not run['p95_ms'] <= run['p99_ms'] <= run['worst_ms']:
+            raise ValueError('invalid frame duration percentile ordering')
+    for run in runs:
         valid(run)
     report = {}
-    for key, higher in (('mean_fps', True), ('low_1pct_fps', True), ('worst_ms', False)):
+    directions = [('mean_fps', True), ('low_1pct_fps', True)]
+    directions.extend((key, False) for key in duration_keys)
+    for key, higher in directions:
         a = [r[key] for r in baseline]
         b = [r[key] for r in candidate]
         ma, mb = statistics.median(a), statistics.median(b)

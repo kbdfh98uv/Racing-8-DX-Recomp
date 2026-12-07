@@ -173,6 +173,29 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(metrics.compare_runs(a, a)['metrics']['mean_fps']['screen'], 'overlap')
         self.assertEqual(metrics.compare_runs(b, a)['metrics']['mean_fps']['screen'], 'regressed')
 
+    def test_compare_native_frame_percentiles(self):
+        def run(p95, p99):
+            return dict(mean_fps=30, low_1pct_fps=24, worst_ms=100, frames=200,
+                        over_200ms=0, additional_ring_overflows=0,
+                        ring_overflows_at_first_frame=0, p95_ms=p95, p99_ms=p99)
+        a = [run(40 + i, 70 + i) for i in range(3)]
+        b = [run(30 + i, 52 + i) for i in range(3)]
+        result = metrics.compare_runs(a, b)
+        self.assertEqual(result['metrics']['p95_ms']['screen'], 'improved')
+        self.assertEqual(result['metrics']['p99_ms']['baseline_median'], 71)
+        self.assertEqual(result['metrics']['p99_ms']['candidate_median'], 53)
+        self.assertLess(result['metrics']['p99_ms']['delta_percent'], 0)
+        self.assertFalse(result['m3_certified'])
+        self.assertEqual(metrics.compare_runs(b, a)['metrics']['p99_ms']['screen'], 'regressed')
+        incomplete = dict(b[-1])
+        del incomplete['p99_ms']
+        with self.assertRaisesRegex(ValueError, 'missing p99_ms'):
+            metrics.compare_runs(a, b[:-1] + [incomplete])
+        with self.assertRaisesRegex(ValueError, 'percentile ordering'):
+            metrics.compare_runs(a, b[:-1] + [dict(b[-1], p99_ms=110)])
+        with self.assertRaisesRegex(ValueError, 'invalid p95_ms'):
+            metrics.compare_runs(a, b[:-1] + [dict(b[-1], p95_ms=True)])
+
     def test_compare_rejects_inadequate_or_invalid_runs(self):
         run = dict(mean_fps=30, low_1pct_fps=24, worst_ms=50, frames=100,
                    over_200ms=0, additional_ring_overflows=0, ring_overflows_at_first_frame=0)
