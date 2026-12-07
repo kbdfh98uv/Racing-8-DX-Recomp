@@ -90,3 +90,7 @@ CI correction: revision 8bd6335 failed patch application because 0004 already ch
 ## Explicit graphics preset for direct launch
 
 With the game completely stopped, after setup on a dedicated validated profile, run `./run.sh preset-360 "$APPDIR" "$PROFILE"` (or `preset-240` if needed). This saves the existing overlay's native FSR1 spatial upscaler, 720p output, low graphics, no FG/HDR/jitter/ultra, FIFO and 100% speed. Existing SDL2 Core speed settings are also normalized if that file exists; other settings are preserved. The commands are explicit and do not run automatically on play or baseline. Set both comparison profiles to the same preset. Do not run while the game/launcher is writing configuration. No renderer or engine source identity changes. Actual rendering, speed and FPS still need physical verification.
+
+## Prefetch batch metadata reuse (0038)
+
+Reuse the decoded metadata vector across chunks of each prefetch call and use a bounded 16-byte flag array. Each payload is still released after texture creation; the final partial batch only visits active entries. The budget and processing order are unchanged. GCC and Clang each passed 1152 mocked combinations (batch 1, 4, 16; 2–129 textures; all hits, no hits, mixed). A 600-texture burst with batch size 4 and no time-budget cutoff would reduce auxiliary vector backing allocations from 300 to one, not GPU image or texture payload allocations. No title FPS or RAM reduction claim. New engine CI required; retain the previous compatible bundle.

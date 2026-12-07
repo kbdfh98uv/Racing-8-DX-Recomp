@@ -57,7 +57,21 @@ def main():
         apply('texture-output-size.patch', (patches / '0035-low-spec-texture-output-size.patch').read_text())
         apply('texture-input-prefill.patch', (patches / '0036-low-spec-texture-input-prefill.patch').read_text())
         apply('pipeline-cache-io.patch', (patches / '0037-low-spec-pipeline-cache-io.patch').read_text())
+        apply('prefetch-batch-reuse.patch', (patches / '0038-low-spec-prefetch-batch-reuse.patch').read_text())
         source = (root / RENDERER).read_text()
+        start_prefetch = source.index('    void PrefetchTextures(')
+        end_prefetch = source.index('    /// Recorder:', start_prefetch)
+        prefetch_test = root / 'prefetch_batch.cpp'
+        prefetch_test.write_text((ROOT / 'tests/prefetch_batch_fixture.cpp').read_text().replace(
+            '/* PATCHED_PREFETCH */', source[start_prefetch:end_prefetch]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
+                        '-Wall', '-Wextra', '-Werror', '-I', str(root), str(prefetch_test),
+                        '-o', str(root / 'prefetch_batch_test')], check=True)
+        for batch in ('1', '4', '16'):
+            env = dict(os.environ, KARTRECOMP_NATIVE_TEX_BATCH=batch,
+                       KARTRECOMP_NATIVE_TEXTURE_WORKERS='2', KARTRECOMP_NATIVE_TEX_BUDGET_MS='0')
+            subprocess.run([str(root / 'prefetch_batch_test')], env=env, check=True, timeout=120)
+        print('Prefetch batch metadata and payload-order PASS (1152 mocked cases)')
         start = source.index('    static constexpr size_t MaxPipelineCacheBytes')
         end = source.index('    void LoadPipelineCache()', start)
         write_start = source.index('    void WritePipelineCache()')
