@@ -117,6 +117,8 @@ jobs:
         run: bash tests/test_ultimate_n100.sh
       - name: Direct engine CLI exec replacement
         run: bash tests/test_direct_engine_cli.sh build/app/kartrecomp-setup
+      - name: Integrated N100 bundle regression
+        run: python3 tests/test_n100_bundle.py
       - name: Package validated Linux CLI
         run: bash tools/package-low-spec-cli.sh build dist-low-spec
       - uses: actions/upload-artifact@v4

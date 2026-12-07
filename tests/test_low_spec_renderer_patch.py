@@ -53,12 +53,22 @@ def main():
         apply('copy-worker-fallback.patch', (patches / '0019-low-spec-copy-worker-fallback.patch').read_text())
         apply('index-accumulators.patch', (patches / '0032-low-spec-index-accumulators.patch').read_text())
         apply('pitched-row-reuse.patch', (patches / '0033-low-spec-pitched-row-reuse.patch').read_text())
+        apply('staging-lifetime.patch', (patches / '0034-low-spec-staging-lifetime.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
         assert source.count('KARTRECOMP_NATIVE_TEXTURE_WORKERS') == 1
         assert source.count('KARTRECOMP_NATIVE_PRECOMPILE_WORKERS') == 1
         assert source.count('workers.reserve(n);') == 2
+        # Compile the exact patched staging functions with a fault-injecting Vulkan mock.
+        staging_begin = source.index('    std::optional<VkBuffer> CreateStaging(')
+        staging_end = source.index('    SampledTexture UploadTexture(', staging_begin)
+        staging_test = root / 'staging_test.cpp'
+        staging_test.write_text((ROOT / 'tests/staging_lifetime_fixture.cpp').read_text().replace(
+            '/* PATCHED_FUNCTIONS */', source[staging_begin:staging_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(staging_test), '-o', str(root / 'staging_test')], check=True)
+        subprocess.run([str(root / 'staging_test')], check=True)
         sanitizer = os.environ.get('KARTRECOMP_POOL_SANITIZER', '')
         if sanitizer not in ('', 'address,undefined', 'thread'):
             raise ValueError('unsupported pool sanitizer')
