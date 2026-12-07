@@ -75,7 +75,7 @@ class RecoverTests(unittest.TestCase):
         code=struct.pack('<4I',0x90000010,0xf9408211,0x91040210,0xd61f0220)
         im=Image('ELF64',0,[Segment('text',0,code,16,'rx'),
                             Segment('got',0x100,bytes(8),8,'rw')])
-        im.symbols=[{},dict(name='imported')]
+        im.symbols=[dict(defined=False,name=''),dict(defined=False,name='imported')]
         rel=dict(target=0x100,type=1026,symbol_index=1,addend=0)
         im.relocations=[rel]
         expected=dict(start=0,pc=12,got=0x100,symbol_index=1)
