@@ -31,6 +31,19 @@ class BundleTest(unittest.TestCase):
                 self.assertFalse(hasattr(lib,'recomp_image_abi'))
             with self.assertRaises(ImageError):build(src,dest)
             self.assertTrue((dest/'bundle.experimental.json').is_file())
+    def test_n100_profile_preserves_portable_isa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir()
+            (src/'main').write_bytes(nso())
+            result=build(src,root/'n100',profile='n100')
+            self.assertEqual(result['compiler_profile'],'n100')
+            self.assertIn('-march=x86-64',result['compiler_flags'])
+            self.assertIn('-mtune=alderlake',result['compiler_flags'])
+            self.assertIn('-fno-fast-math',result['compiler_flags'])
+            self.assertFalse(result['coverage_complete'])
+            with self.assertRaisesRegex(ImageError,'unknown compilation profile'):
+                build(src,root/'bad',profile='native')
+            self.assertFalse((root/'bad').exists())
     def test_bad_input_does_not_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir()

@@ -30,7 +30,7 @@ def read_module(path):
     return raw
 
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
-          candidate=None):
+          candidate=None, profile='portable'):
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
     require(not output.is_symlink(),'output is a symlink')
     output=output.resolve()
@@ -74,6 +74,8 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         _,size,_,writes=plan(images)
         relocation_report=dict(mapped_bytes=size,writes=len(writes))
         del images,im,writes,_
+    # Keep the portable ISA baseline even for the N100 tuning profile.
+    require(profile in ('portable','n100'),'unknown compilation profile')
     # This tool targets the portable x86-64 baseline with GCC or Clang.
     compiler=shutil.which(cc)
     require(compiler is not None,'C compiler not found')
@@ -82,6 +84,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             f'unsupported compiler target: {triple}')
     suffix='.dll' if 'mingw' in triple else '.so'
     flags=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared']
+    if profile=='n100':flags+=['-mtune=alderlake']
     if suffix=='.so':flags+=['-fPIC','-fvisibility=hidden']
     output.mkdir(parents=True,exist_ok=False)
     try:
@@ -113,7 +116,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             del raw,im,code,graph,metadata
         manifest=dict(format='kart-experimental-aot-1',guest_context_abi=6,
                       engine_compatible=False,coverage_complete=False,
-                      compiler_target=triple,compiler_flags=flags,modules=entries)
+                      compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         report_name='bundle.experimental.json'
         if candidate is not None:
@@ -135,6 +138,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--exefs',type=Path,required=True);p.add_argument('--out',type=Path,required=True)
     p.add_argument('--cc',default=os.environ.get('CC','cc'))
+    p.add_argument('--profile',choices=('portable','n100'),default='portable',help='N100 uses Alder Lake scheduling tune without raising the x86-64 ISA baseline')
     p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
     p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
     p.add_argument('--candidate',action='store_true',help='build ABI6 candidates, not launchable production modules')
@@ -156,7 +160,7 @@ def main():
         else:
             require(a.engine_version is None and a.update is None and not a.expected_module,
                     'candidate options require --candidate')
-        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate)
+        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

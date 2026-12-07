@@ -316,7 +316,7 @@ def compact_entries(code,instructions):
                 '    while(lo<hi){size_t m=lo+(hi-lo)/2;if(pc_runs[m].pc<=off)lo=m+1;else hi=m;}',
                 '    if(!lo){return NULL;}',
                 '    const PcRun*r=&pc_runs[lo-1];']
-    lookup.extend(('    if(off<r->pc){return NULL;}',
+    lookup.extend(('    if(off<r->pc||(off&3)){return NULL;}',
                    '    const uint64_t slot=(off-r->pc)>>2;',
                    '    return slot<r->count?entry_functions[r->first+slot]:NULL;'))
     code[pos:pos+3]=lookup

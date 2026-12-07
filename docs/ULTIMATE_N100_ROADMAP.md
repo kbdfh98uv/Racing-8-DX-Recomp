@@ -202,3 +202,5 @@ Added eight scalar FCVT families with nearest-even, nearest-away and directed ro
 ### Block 2 performance consolidation
 
 FRINT CI 47724213976 failed GCC misleading-indentation on generated C; fixed with an explicit braced return. Prior baseline remains 115/115. Replaced dense per-PC dispatch metadata with adaptive contiguous-run index and separate function/word arrays (12N+16R bytes versus 24N), preserving sparse fallback, exact code guards and full ABI6. Lowered selected integer NEON operations directly to baseline SSE2, preserving scalar differential path. No FPS claims; synthetic A/B benchmark and full CI required, then physical N100 validation. Block 3 unchanged.
+
+Performance follow-up: added repeatable emitted-code A/B benchmark with semantic checksums, separate lookup/dispatch/vector workloads, six measured repetitions after warm-up, compiler/file-size metadata, and an informational CI step. Added adaptive dispatch/ABI tests and scalar/SSE2 byte-for-byte context comparisons. Optional N100 Alder Lake tuning keeps portable ISA baseline and strict FP flags. No measured game performance or physical N100 certification inferred.

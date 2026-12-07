@@ -20,3 +20,6 @@ jobs:
           clang --version
           ld.lld --version
       - run: python3 -m unittest discover -s recompiler -v
+
+      - name: Native synthetic performance A/B (informational)
+        run: python3 recompiler/benchmark_native.py --cc gcc
