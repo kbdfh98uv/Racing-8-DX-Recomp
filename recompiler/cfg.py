@@ -10,7 +10,8 @@ from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import MASK
 from flow_decode import decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
-                             prove_address_before, recover_hoisted_switch, prove_inline_link_literal)
+                             prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
+                             closed_branch_region, indirect_origin)
 
 def _predecessors(edges):
     # Edges from each source are contiguous. Single-parent tuples avoid a
@@ -54,7 +55,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if kind!='fallthrough':leaders.add(dst)
         if kind=='call':functions.add(dst)
     # Repeat reachability as new proven indirect destinations appear.
-    recovered={}; recovered_tables={}; inline_link=[]
+    recovered={}; recovered_tables={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
         for count in (5,6,7,8,9):
@@ -101,9 +102,15 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
             if ins.op=='BL' and ins.target==pc+8:
                 inline=prove_inline_link_literal(image,pc,ins.target,executable_pc,relocations)
                 if inline is not None:inline_link.append(inline)
+            nonreturn=False
+            if ins.op=='BL' and inline is None and executable_pc(ins.target):
+                if ins.target not in nonreturn_cache:
+                    nonreturn_cache[ins.target]=closed_branch_region(image,ins.target,executable_pc,relocations)
+                nonreturn=nonreturn_cache[ins.target]
+                if nonreturn:nonreturn_calls.append(dict(pc=pc,target=ins.target))
             if ins.flow in ('branch','conditional','call'):
                 add(pc,ins.target,'call' if ins.flow=='call' and inline is None else 'branch')
-            if ins.flow in ('next','conditional','call','indirect_call','trap') and inline is None:
+            if ins.flow in ('next','conditional','call','indirect_call','trap') and inline is None and not nonreturn:
                 add(pc,after,'fallthrough')
                 if ins.flow!='next' and executable_pc(after):leaders.add(after)
             if ins.flow in ('indirect','indirect_call','return','unsupported','trap'):
@@ -158,6 +165,18 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                for cur in range(start+4,pc+1,4)):continue
         candidate=recognize_plt(image,start,relocations)
         if candidate is not None:plt.append(candidate)
+    from collections import Counter
+    plt_pcs={p['pc'] for p in plt}
+    origins=Counter()
+    for u in unresolved:
+        if u['kind'] not in ('indirect','indirect_call'):continue
+        pc=u['pc']
+        label='plt' if pc in plt_pcs else indirect_origin(image,pc,seen,predecessors,roots,relocations)
+        origins[label]+=1
+    # A direct B to a distinct known entry is a tail-call candidate only.
+    # Do not assume FDE bounds, function ownership or LR conventions here.
+    entry_branches=sum(i['op']=='B' and i['target']!=pc and i['target'] in functions
+                       for pc,i in seen.items())
     blocks=[]
     if build_blocks:
         leaders.update(pc for pc in seen if len(predecessors.get(pc,()))!=1)
@@ -181,6 +200,9 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
                 relocation_backed_plt=sorted(plt,key=lambda x:x['pc']),
                 inline_link_literals=sorted(inline_link,key=lambda x:x['pc']),
+                proven_nonreturn_calls=sorted(nonreturn_calls,key=lambda x:x['pc']),
+                branch_to_entry_candidates=entry_branches,
+                indirect_origin_counts=dict(sorted(origins.items())),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['op']=='UNSUPPORTED' for i in seen.values()))
 
