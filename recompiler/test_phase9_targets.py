@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import struct
+import unittest
+from audit_exefs import is_nso_metadata_entry
+from cfg import discover,coverage_summary
+from flow_decode import known_fallthrough,decode_for_cfg
+from inspect_image import Image,Segment,ImageError
+from emit_c import generate
+
+def fixture(words, kind='ELF64'):
+    code=struct.pack('<'+'I'*len(words),*words)
+    return Image(kind,0,[Segment('text',0,code,len(code),'rx'),
+                         Segment('data',0x100,bytes(16),16,'r')])
+
+class Phase9TargetTests(unittest.TestCase):
+    def test_new_fallthrough_classes_keep_lowering_blocked(self):
+        for word,name in ((0x5e0c0420,'DUP_SCALAR_ELEMENT'),(0x5f809020,'FMUL_SCALAR_ELEMENT_S'),
+                          (0x4f000420,'MOVI_4S'),(0x4f016400,'MOVI_4S_LSL24'),
+                          (0x4f008400,'MOVI_8H'),(0x4f03f600,'FMOV_4S_IMM'),
+                          (0x2e20d400,'FADDP_2S'),(0x4ea00800,'REV64_4S'),
+                          (0x6e200800,'REV32_16B'),(0x4ea0d800,'FCMEQ_ZERO_4S'),
+                          (0x4ea09800,'CMEQ_ZERO_4S'),(0x6ee0f800,'FNEG_2D'),
+                          (0x4e61d800,'SCVTF_2D'),(0x0c9f8800,'ST2_2S_POST'),
+                          (0x0c008800,'ST2_2S'),(0x4c408c00,'LD2_2D'),
+                          (0x4c408000,'LD2_16B'),(0x4e284800,'AESE'),
+                          (0x4e285800,'AESD'),(0x4e286800,'AESMC'),(0x4e287800,'AESIMC'),
+                          (0x0ee0e000,'PMULL_1D'),(0x1ac04000,'CRC32B'),
+                          (0x9ac04c00,'CRC32X'),(0x1ac05000,'CRC32CB'),
+                          (0x9ac05c00,'CRC32CX'),(0x6e601c00,'BSL_16B'),
+                          (0x0f208400,'SHRN'),(0x0f209c00,'SQRSHRN'),
+                          (0xf9800003,'PRFM_UNSIGNED'),(0xd50b7e20,'DC_CACHE_MAINTENANCE'),
+                          (0xd5033b9f,'DSB_ISH'),(0xd503203f,'YIELD')):
+            with self.subTest(word=hex(word)):
+                self.assertEqual(known_fallthrough(word),name)
+                self.assertEqual(decode_for_cfg(word,0).flow,'next')
+                im=fixture([word,0xd65f03c0]);g=discover(im)
+                self.assertEqual(g['unsupported'],1)
+                self.assertEqual(coverage_summary(im,g)['recognized_unlowered_slots'],1)
+                with self.assertRaises(ImageError):generate(im)
+        for word in (0x5e000400,0x5e100400,0x0f008400,0x0f408400,0x0f009c00,0x0f409c00,
+                     0xffffffff,0x00000000):
+            self.assertIsNone(known_fallthrough(word),hex(word))
+
+    def test_joined_address_proof_and_revalidation(self):
+        # CBZ W0,+12; ADR X3,target; B join; ADR X3,target;
+        # BR X3; data; target RET; another RET.
+        words=[0x34000060,0x100000a3,0x14000002,0x10000063,
+               0xd61f0060,0xffffffff,0xd65f03c0,0xd65f03c0]
+        im=fixture(words)
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=16,target=24)])
+        self.assertEqual(discover(im,extra_roots=(16,))['recovered_indirect'],[])
+        words[3]=0x10000083 # other arm targets 28
+        self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
+        words[3]=0xd2800003 # clobbered register
+        self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
+
+    def test_inline_literal_indirect_link_and_stack_store(self):
+        # BL+8; literal; LDR W0,[LR]; SXTW; ADD; STP X0,X1,[SP,#-16]!;
+        # BLR X3; RET. BLR stays unresolved.
+        words=[0x94000002,0x100,0xb94003c0,0x93407c00,0x8b1e0000,
+               0xa9bf07e0,0xd63f0060,0xd65f03c0]
+        im=fixture(words);g=discover(im)
+        self.assertEqual(g['inline_link_literals'],[dict(pc=0,literal=4,address=0x104,link_overwritten_at=24)])
+        self.assertNotIn(4,[i['pc'] for i in g['instructions']])
+        self.assertIn(dict(pc=24,target=None,kind='indirect_call'),g['unresolved'])
+        words[6]=0xd63f03c0 # BLR LR reads the old link as target
+        self.assertEqual(discover(fixture(words))['inline_link_literals'],[])
+        words[6]=0xd63f0060;words[5]=0xa9bf7be0 # STP X0,LR,[SP,#-16]!
+        self.assertEqual(discover(fixture(words))['inline_link_literals'],[])
+
+    def test_metadata_implicit_root_is_not_an_explicit_exclusion(self):
+        im=fixture([0,8,0x30444f4d,0xd65f03c0],kind='NSO0')
+        self.assertTrue(is_nso_metadata_entry(im,'main'))
+        self.assertFalse(is_nso_metadata_entry(im,'rtld'))
+        g=discover(im,extra_roots=(12,),seed_entry=False)
+        self.assertEqual([i['pc'] for i in g['instructions']],[12])
+        self.assertIn(0,[i['pc'] for i in discover(im,extra_roots=(0,12),seed_entry=False)['instructions']])
+        im.symbols=[dict(defined=True,type=2,value=0)]
+        self.assertIn(0,[i['pc'] for i in discover(im,extra_roots=(12,),seed_entry=False)['instructions']])
+        im=fixture([0,8,0x30444f4e,0xd65f03c0],kind='NSO0')
+        self.assertFalse(is_nso_metadata_entry(im,'main'))
+
+if __name__=='__main__':unittest.main()
