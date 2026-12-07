@@ -180,7 +180,11 @@ def decode(w, pc):
         width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
         if width==32 or total==16:
             return Instruction('VFP_SQRT',{'rd':rd,'rn':rn,'width':width,'bytes':total})
-    # Scalar FP single/double. No half-precision or fused arithmetic yet.
+    # Scalar FP single/double fused multiply-add/subtract.
+    if w&0xff800000==0x1f000000:
+        return Instruction('FP_FUSED',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31,
+            'width':64 if w&(1<<22) else 32,'kind':((w>>20)&2)|((w>>15)&1)})
+    # Scalar FP single/double. Half precision remains unsupported.
     key=w&0xffa0fc00
     fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV'}
     if key in fpbin:

@@ -219,3 +219,7 @@ Performance follow-up: added repeatable emitted-code A/B benchmark with semantic
 | Native benchmark executable, bytes | 219328 | 215256 | 215304 |
 
 All three versions produced identical benchmark state checksums `[1024000,16557819151151915142,7378833629891838617]`. This is an actual timed benchmark of generated native code, not a projected game result. The dense lookup represents one contiguous run and is not representative of arbitrary sparse modules; the vector benchmark exercises a selected integer instruction mix. No title data, graphics workload, real-device N100 frame times, or physical 4 GB memory budget was measured. Block 2 remains partial pending required private ExeFS coverage, complete FP/atomic semantics and production exporter/runtime acceptance. Future optimization must preserve exact state and demonstrate A/B improvement; the N100 tuning profile itself is not yet benchmarked on target hardware.
+
+### Block 2: FP throughput and fused semantics
+
+Added packed vector FP32/64 SSE/SSE2 arithmetic with one MXCSR transaction per active vector, neutralized inactive Q=0 lanes, and transactional fallback to the existing scalar path for exceptional conditions. Added scalar fused FMADD/FMSUB/FNMADD/FNMSUB via runtime-checked hardware FMA3 on the N100-class ISA, with finite normal/zero operands and FPCR.RMode. Other FP modes/operands fail closed. Representative encodings assembled with Clang AArch64; full-context scalar/packed differential fixtures and rational FMA tests added. CI pending; no title or target-device speed claim.

@@ -633,7 +633,111 @@ static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned 
     if(!aot_fp_bits(c->vreg[rn][0],c->vreg[rm][0],width,op,c->fpcr,&flags,&value)){c->halted=2;return 0;}
     c->fpsr=flags;aot_fp_write(c,rd,width,value);return 1;
 }
+/* FMA3 is available on Gracemont, but not on every x86-64 host.
+ * Isolate AVX/FMA instructions in a target-specific function and check
+ * the OS-enabled AVX feature before calling it. Do not globally raise ISA.
+ * Finite normal/zero operands only; unsupported exception cases fail closed.
+ * Sign changes implement the ARM addend/product signs before ONE rounding. */
+static inline int aot_fma_available(void){
+    return __builtin_cpu_supports("avx")&&__builtin_cpu_supports("fma");
+}
+__attribute__((target("avx,fma")))
+static inline int aot_fma_native(uint64_t a,uint64_t b,uint64_t z,unsigned width,
+                          unsigned rm,uint64_t* flags,uint64_t* output){
+    const unsigned map[4]={0,2,1,3};
+    const unsigned saved=_mm_getcsr();_mm_setcsr(0x1f80|(map[rm]<<13));
+    uint64_t result;
+    if(width==32){
+        uint32_t aa=(uint32_t)a,bb=(uint32_t)b,zz=(uint32_t)z,rr;
+        float x,y,v;memcpy(&x,&aa,4);memcpy(&y,&bb,4);memcpy(&v,&zz,4);
+        __asm__ volatile("vfmadd231ss %2,%1,%0":"+x"(v):"x"(x),"x"(y):"memory");
+        memcpy(&rr,&v,4);result=rr;
+    }else{
+        double x,y,v;memcpy(&x,&a,8);memcpy(&y,&b,8);memcpy(&v,&z,8);
+        __asm__ volatile("vfmadd231sd %2,%1,%0":"+x"(v):"x"(x),"x"(y):"memory");
+        memcpy(&result,&v,8);
+    }
+    const unsigned exceptions=_mm_getcsr()&63;_mm_setcsr(saved);
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    if((exceptions&19)||aot_fp_denormal(result,exp,frac))return 0;
+    *flags|=(exceptions&60)>>1;*output=result;return 1;
+}
+static inline int aot_fp_fused(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned ra,unsigned width,unsigned op){
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    const uint64_t mask=width==32?UINT32_MAX:UINT64_MAX,sign=UINT64_C(1)<<(width-1);
+    uint64_t a=c->vreg[rn][0]&mask,b=c->vreg[rm][0]&mask,z=c->vreg[ra][0]&mask;
+    if((c->fpcr&~(UINT64_C(3)<<22))||!aot_fma_available()||
+       (a&exp)==exp||(b&exp)==exp||(z&exp)==exp||
+       aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)||aot_fp_denormal(z,exp,frac)){
+        c->halted=2;return 0;
+    }
+    if(((op&1)!=0)!=((op&2)!=0))a^=sign;
+    if(op&2)z^=sign;
+    uint64_t flags=c->fpsr,value=0;
+    if(!aot_fma_native(a,b,z,width,(unsigned)(c->fpcr>>22)&3,&flags,&value)){
+        c->halted=2;return 0;
+    }
+    c->fpsr=flags;aot_fp_write(c,rd,width,value);return 1;
+}
+/* Packed FP fast path, with exactly one MXCSR save/restore for all active
+ * lanes. NaNs/infinities/subnormals and invalid/underflow results fall back
+ * to the existing precise per-lane implementation; no partial state commit.
+ * Inactive Q=0 lanes are neutralized, including the divisor for FDIV. */
+#ifndef KART_AOT_SCALAR_FP
+static inline int aot_vec_fp_packed(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op){
+    if(c->fpcr)return 0;
+    const unsigned bytes=width/8;
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    for(unsigned i=0;i<total/bytes;++i){
+        const uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=op==4?0:aot_lane(c->vreg[rm],bytes,i);
+        if((a&exp)==exp||(b&exp)==exp||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac))return 0;
+    }
+    __m128i a,b=_mm_setzero_si128(),v;
+    memcpy(&a,c->vreg[rn],16);if(op!=4)memcpy(&b,c->vreg[rm],16);
+    if(total==8){
+        a=_mm_unpacklo_epi64(a,_mm_setzero_si128());
+        b=_mm_unpacklo_epi64(b,op==3?_mm_set1_epi32(0x3f800000):_mm_setzero_si128());
+    }
+    const unsigned saved=_mm_getcsr();_mm_setcsr(0x1f80);
+    if(width==32){
+        __m128 x=_mm_castsi128_ps(a),y=_mm_castsi128_ps(b);
+        switch(op){
+        case 0:__asm__ volatile("addps %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 1:__asm__ volatile("subps %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 2:__asm__ volatile("mulps %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 3:__asm__ volatile("divps %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 4:__asm__ volatile("sqrtps %0,%0":"+x"(x)::"memory");break;
+        default:abort();
+        }
+        v=_mm_castps_si128(x);
+    }else{
+        __m128d x=_mm_castsi128_pd(a),y=_mm_castsi128_pd(b);
+        switch(op){
+        case 0:__asm__ volatile("addpd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 1:__asm__ volatile("subpd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 2:__asm__ volatile("mulpd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 3:__asm__ volatile("divpd %1,%0":"+x"(x):"x"(y):"memory");break;
+        case 4:__asm__ volatile("sqrtpd %0,%0":"+x"(x)::"memory");break;
+        default:abort();
+        }
+        v=_mm_castpd_si128(x);
+    }
+    const unsigned exceptions=_mm_getcsr()&63;_mm_setcsr(saved);
+    if(exceptions&19)return 0;
+    uint64_t result[2];memcpy(result,&v,16);
+    for(unsigned i=0;i<total/bytes;++i)
+        if(aot_fp_denormal(aot_lane(result,bytes,i),exp,frac))return 0;
+    if(total==8)result[1]=0;
+    memcpy(c->vreg[rd],result,16);c->fpsr|=(exceptions&1)|((exceptions&60)>>1);return 1;
+}
+#endif
 static inline int aot_vec_fp(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op) {
+#ifndef KART_AOT_SCALAR_FP
+    if(aot_vec_fp_packed(c,rd,rn,rm,width,total,op))return 1;
+#endif
     uint64_t result[2]={0,0},flags=c->fpsr;
     const unsigned bytes=width/8;
     for(unsigned i=0;i<total/bytes;++i){
