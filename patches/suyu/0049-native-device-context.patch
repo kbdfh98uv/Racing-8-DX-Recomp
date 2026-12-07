@@ -25,7 +25,7 @@ diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.cpp b/src/core/arm
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,328 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "core/arm/recomp/graphics/DeviceContextBridge.h"
 +
@@ -313,17 +313,19 @@ new file mode 100644
 +    for (unsigned i = 0; i < original.size(); ++i)
 +        original[i] = mem.Read32(cfg + 4 * i);
 +    auto reduced = original;
-+    if (!GraphicsBudget::Apply(reduced, Flag("KARTRECOMP_LOW_SPEC_QUEUE"))) return false;
++    const char* buffers = std::getenv("KARTRECOMP_LOW_SPEC_DOUBLE_BUFFER");
++    const bool double_buffer = !buffers || std::strcmp(buffers, "0") != 0;
++    if (!GraphicsBudget::Apply(reduced, Flag("KARTRECOMP_LOW_SPEC_QUEUE"), double_buffer)) return false;
 +    // The guest's temporary config is edited BEFORE the derived constructor
 +    // invokes DeviceContext_ctor; all other fields and original alignment
 +    // arguments remain untouched. Repeated block checks are idempotent.
 +    for (unsigned i = 0; i < reduced.size(); ++i)
 +        if (reduced[i] != original[i]) mem.Write32(cfg + 4 * i, reduced[i]);
-+    LOG_INFO(Core_ARM, "N100 graphics config: {}x{}, staging {:#x}, scratch {:#x}, units {}, queue {:#x}/{:#x}",
++    LOG_INFO(Core_ARM, "N100 graphics config: {}x{}, staging {:#x}, scratch {:#x}, units {}, queue {:#x}/{:#x}, flagBD {}",
 +        reduced[GraphicsBudget::Width], reduced[GraphicsBudget::Height],
 +        reduced[GraphicsBudget::Staging], reduced[GraphicsBudget::Scratch],
 +        reduced[GraphicsBudget::PoolUnits], reduced[GraphicsBudget::QueueCommand],
-+        reduced[GraphicsBudget::QueueControl]);
++        reduced[GraphicsBudget::QueueControl], (reduced[GraphicsBudget::Flags] >> 8) & 0xff);
 +    return false;
 +}
 +} // namespace
@@ -356,7 +358,7 @@ diff --git a/src/core/arm/recomp/graphics/GraphicsBudget.h b/src/core/arm/recomp
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/GraphicsBudget.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,45 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
@@ -366,6 +368,8 @@ new file mode 100644
 +// DeviceContextConfig is 19 little-endian words (0x4c bytes), not a host struct.
 +using Words = std::array<std::uint32_t, 19>;
 +inline constexpr unsigned Width = 0x14 / 4, Height = 0x18 / 4;
++inline constexpr unsigned Flags = 0x1c / 4;
++inline constexpr std::uint32_t PresentationFlag = 0xff00;
 +inline constexpr unsigned Staging = 0x20 / 4, Scratch = 0x24 / 4;
 +inline constexpr unsigned PoolUnits = 0x28 / 4, QueueCommand = 0x38 / 4, QueueControl = 0x3c / 4;
 +inline constexpr std::uint32_t MainPoolBytes(std::uint32_t capacity) {
@@ -374,21 +378,22 @@ new file mode 100644
 +static_assert(MainPoolBytes(0x280000) == 0x281000);
 +static_assert(MainPoolBytes(0x140000) == 0x141000);
 +
-+// Exact observed config only. Never resize arbitrary contexts or change flags.
++// Exact observed config only. Only flagBD may change, never its neighbors.
 +// The queue minima are device-dependent; require a separate opt-in for them.
-+inline bool Apply(Words& w, bool queue) {
++inline bool Apply(Words& w, bool queue, bool double_buffer = true) {
 +    const bool full_hd = w[Width] == 1920 && w[Height] == 1080;
 +    const bool hd = w[Width] == 1280 && w[Height] == 720;
 +    if ((!full_hd && !hd) || w[0] != 1 ||
 +        w[1] != 0x3f000000 || w[2] != 0x3f000000 ||
 +        w[3] != 0x3f000000 || w[4] != 0x3f800000 ||
-+        w[7] != 0x00000100 || w[Staging] != 0x280000 ||
++        w[Flags] != 0x00000100 || w[Staging] != 0x280000 ||
 +        w[Scratch] != 0x80000 || w[PoolUnits] != 0x1000 ||
 +        w[11] != 0x1000000 || w[12] != 0 || w[13] != 0xffffffff ||
 +        w[QueueCommand] != 0x40000 || w[QueueControl] != 0x10000 ||
 +        w[16] != 0 || w[17] != 0x212c || w[18] != 2) return false;
 +    w[Width] = 1280;
 +    w[Height] = 720;
++    if (double_buffer) w[Flags] &= ~PresentationFlag;
 +    w[Staging] = 0x140000;
 +    w[Scratch] = 0x40000;
 +    w[PoolUnits] = 0x800;
@@ -399,6 +404,42 @@ new file mode 100644
 +    return true;
 +}
 +} // namespace Core::NativeGameFns::GraphicsBudget
+diff --git a/src/core/arm/recomp/graphics/RenderTargetBudget.h b/src/core/arm/recomp/graphics/RenderTargetBudget.h
+new file mode 100644
+--- /dev/null
++++ b/src/core/arm/recomp/graphics/RenderTargetBudget.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstdint>
++#include <string_view>
++
++namespace Core::NativeGameFns::RenderTargetBudget {
++struct Extent { std::uint32_t width, height; };
++constexpr unsigned Mode(std::string_view value) {
++    return value == "720" ? 720 : value == "540" ? 540 : 0;
++}
++// Only the user-identified dimension sites; not a broad function range.
++constexpr bool Candidate(std::uint64_t callsite) {
++    return callsite == 0x71343c || callsite == 0x713440 ||
++           callsite == 0xad476c || callsite == 0xad4770 ||
++           callsite == 0xad4774 || callsite == 0xad4778;
++}
++constexpr bool IsIndirectCall(std::uint32_t instruction) {
++    return (instruction & 0xfffffc1f) == 0xd63f0000; // BLR Xn
++}
++// Deliberately fail closed unless the resolved Size2D API was reached directly
++// from a listed BLR, on an unbound single-level non-MSAA 2D builder. Other
++// callers, including presentation, UI, fonts and shadow maps, are untouched.
++constexpr bool Scale(unsigned mode, std::uint64_t callsite, std::uint32_t instruction,
++                     bool unbound_2d, Extent& e) {
++    if ((mode != 720 && mode != 540) || !Candidate(callsite) ||
++        !IsIndirectCall(instruction) || !unbound_2d ||
++        e.width != 1920 || e.height != 1080) return false;
++    e = mode == 720 ? Extent{1280, 720} : Extent{960, 540};
++    return true;
++}
++} // namespace Core::NativeGameFns::RenderTargetBudget
 diff --git a/src/core/arm/recomp/native_game_fns.cpp b/src/core/arm/recomp/native_game_fns.cpp
 --- a/src/core/arm/recomp/native_game_fns.cpp
 +++ b/src/core/arm/recomp/native_game_fns.cpp
@@ -425,11 +466,12 @@ diff --git a/src/core/arm/recomp/native_game_fns.cpp b/src/core/arm/recomp/nativ
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
 --- a/src/core/CMakeLists.txt
 +++ b/src/core/CMakeLists.txt
-@@ -26,4 +26,7 @@
+@@ -26,4 +26,8 @@
      arm/recomp/native_hid.h
 +    arm/recomp/graphics/DeviceContextBridge.cpp
 +    arm/recomp/graphics/DeviceContextBridge.h
 +    arm/recomp/graphics/GraphicsBudget.h
++    arm/recomp/graphics/RenderTargetBudget.h
      arm/recomp/native_game_fns.cpp
      arm/recomp/native_game_fns.h
      arm/recomp/native_libc.cpp

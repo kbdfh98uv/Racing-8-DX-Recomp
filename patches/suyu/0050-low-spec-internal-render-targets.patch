@@ -1,0 +1,50 @@
+diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
+--- a/src/core/nvn_host/nvn_host.cpp
++++ b/src/core/nvn_host/nvn_host.cpp
+@@ -30,4 +30,6 @@
+ #include "common/logging/log.h"
+ #include "core/arm/recomp/host_hooks.h"
++#include "core/arm/recomp/kart_hook_trace.h"
++#include "core/arm/recomp/graphics/RenderTargetBudget.h"
+ #include "core/core.h"
+ #include "core/memory.h"
+@@ -624,5 +626,39 @@
+     h["nvnTextureBuilderSetSize2D"] = [](HookContext& ctx, State& s) {
+         auto& b = s.texture_builders[ctx.x[0]];
++        // Experimental and separately opt-in: do not resize arbitrary 1080p textures.
++        // Modify the actual guest setter arguments before NVN computes storage.
++        namespace RT = Core::NativeGameFns::RenderTargetBudget;
++        static const unsigned mode = [] {
++            const char* low = std::getenv("KARTRECOMP_LOW_SPEC");
++            const char* bridge = std::getenv("KARTRECOMP_NATIVE_DEVICE_CONTEXT");
++            const char* scale = std::getenv("KARTRECOMP_LOW_SPEC_RT");
++            return low && std::strcmp(low, "1") == 0 && bridge &&
++                   std::strcmp(bridge, "1") == 0 && scale ? RT::Mode(scale) : 0u;
++        }();
++        static const bool trace = [] {
++            const char* value = std::getenv("KARTRECOMP_LOW_SPEC_RT_TRACE");
++            return value && std::strcmp(value, "1") == 0;
++        }();
++        if ((mode || trace) && Arg32(ctx, 1) == 1920 && Arg32(ctx, 2) == 1080) {
++            const u64 base = Core::KartHookTrace::MainBase();
++            const u64 lr = ctx.x[30];
++            const u64 site = base && lr >= base && lr - base >= 4 ? lr - base - 4 : 0;
++            const bool unbound = b.pool == 0 && b.offset == 0 && b.target == 1 &&
++                                 b.depth == 1 && b.levels == 1 && b.samples <= 1;
++            u32 instruction = 0;
++            if (RT::Candidate(site) && Mem(ctx).IsValidVirtualAddressRange(lr - 4, 4))
++                instruction = Mem(ctx).Read32(lr - 4);
++            RT::Extent extent{Arg32(ctx, 1), Arg32(ctx, 2)};
++            const bool scaled = RT::Scale(mode, site, instruction, unbound, extent);
++            if (scaled) {
++                ctx.x[1] = extent.width;
++                ctx.x[2] = extent.height;
++            }
++            static std::atomic<unsigned> reported{0};
++            if (scaled || ((trace || mode) && reported.fetch_add(1, std::memory_order_relaxed) < 128))
++                LOG_INFO(Core_ARM, "N100 RT Size2D main+{:#x}, instruction {:#x}, target {}, format {}, unbound {}, {}x{}, scaled {}",
++                         site, instruction, b.target, b.format, unbound, extent.width, extent.height, scaled);
++        }
+         b.width = Arg32(ctx, 1);
+         b.height = Arg32(ctx, 2);
+     };

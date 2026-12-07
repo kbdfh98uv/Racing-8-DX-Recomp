@@ -75,16 +75,23 @@ def main():
         graphics = 'src/core/arm/recomp/graphics/GraphicsBudget.h'
         bridge = (patches / '0049-native-device-context.patch').read_text()
         apply('graphics-budget.patch', section(bridge, graphics))
+        apply('render-target-budget.patch', section(bridge, 'src/core/arm/recomp/graphics/RenderTargetBudget.h'))
         for cxx in ('g++', 'clang++'):
             exe = root / ('graphics-budget-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror',
                             '-I', str(root / 'src'), str(ROOT / 'tests/test_graphics_budget.cpp'),
                             '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
-        print('Graphics budget PASS (GCC and Clang; no real NVN workload)')
+        exe = root / 'graphics-budget-sanitized'
+        subprocess.run(['clang++', '-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-I', str(root / 'src'),
+                        str(ROOT / 'tests/test_graphics_budget.cpp'), '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+        print('Graphics budget PASS (GCC, Clang, ASan/UBSan; no real NVN workload)')
         hook = 'src/core/nvn_host/nvn_host.cpp'
         apply('nvn-hook-base.patch', section(second, hook))
         apply('clear-aspects.patch', (patches / '0048-low-spec-clear-aspects.patch').read_text())
+        apply('internal-rt.patch', (patches / '0050-low-spec-internal-render-targets.patch').read_text())
         assert 'c.index = Arg32(ctx, 3); // ClearDepthStencil' in (root / hook).read_text()
         clear_test = root / 'clear_aspects.cpp'
         clear_test.write_text('''#include "src/suyu_cmd/native_gpu/low_spec_clear_aspects.h"
