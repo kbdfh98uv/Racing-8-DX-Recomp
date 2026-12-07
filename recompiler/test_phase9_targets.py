@@ -39,7 +39,11 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x0c000800,'ST4_2S'),(0x4c008000,'ST2_16B'),
                           (0x0f802000,'SMLAL_ELEMENT_S'),(0x4f808000,'MUL_ELEMENT_S'),
                           (0x0f006400,'MOVI_2S_LSL24'),(0x4f002400,'MOVI_4S_LSL8'),
-                          (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB')):
+                          (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB'),
+                          (0x0e21d800,'SCVTF_2S'),(0x5e281800,'SHA1SU1'),
+                          (0x0c408800,'LD2_2S'),(0x4e20fc00,'FRECPS_4S'),
+                          (0x4ea0fc00,'FRSQRTS_4S'),(0x5e000000,'SHA1C'),
+                          (0x5e004000,'SHA256H')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')
@@ -120,5 +124,31 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(discover(im)['indirect_origin_counts'],{'memory-loaded':1})
         self.assertEqual(discover(fixture([0xd61f0060]))['indirect_origin_counts'],{'incoming-register':1})
         self.assertEqual(discover(im,extra_roots=(12,))['indirect_origin_counts'],{'incoming-register':1})
+
+    def test_shared_switch_requires_upper_half_proof(self):
+        # MOV W0,W0; CMP W0,#2; B.HI case1; ADRP X1,0;
+        # ADD X1,X1,#256; LDRSW X3,[X1,X0,LSL #2]; ADD X3,X3,X1; BR X3.
+        words=[0x2a0003e0,0x7100081f,0x54000108,0x90000001,
+               0x91040021,0xb8a07823,0x8b010063,0xd61f0060,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,0xd2800060,0xd65f03c0]
+        def make(ws,flags='r'):
+            code=struct.pack('<'+'I'*len(ws),*ws);data=struct.pack('<iii',32-256,40-256,48-256)
+            return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                                   Segment('table',256,data,len(data),flags)])
+        expected=[dict(pc=28,targets=[32,40,48])]
+        im=make(words);self.assertEqual(discover(im)['recovered_switches'],expected)
+        self.assertEqual(discover(im,extra_roots=(4,))['recovered_switches'],[])
+        self.assertEqual(discover(im,extra_roots=(16,))['recovered_switches'],[])
+        changed=words.copy();changed[0]=0xaa0003e0 # MOV X0,X0 cannot prove the upper half
+        self.assertEqual(discover(make(changed))['recovered_switches'],[])
+        changed[1]=0xf100081f # CMP X0,#2 proves full-width bound
+        self.assertEqual(discover(make(changed))['recovered_switches'],expected)
+        changed[1]=words[1];changed[5]=0xb8a05823 # UXTW index ignores the upper half
+        self.assertEqual(discover(make(changed))['recovered_switches'],expected)
+        self.assertEqual(discover(make(words,'rw'))['recovered_switches'],[])
+        im.relocations=[dict(target=256,type=1027,symbol_index=0,addend=32)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+        im.relocations=[];im.segments[1].data=struct.pack('<iii',32-256,41-256,48-256)
+        self.assertEqual(discover(im)['recovered_switches'],[])
 
 if __name__=='__main__':unittest.main()
