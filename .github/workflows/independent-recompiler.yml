@@ -23,3 +23,6 @@ jobs:
 
       - name: Native synthetic performance A/B (informational)
         run: python3 recompiler/benchmark_native.py --cc gcc
+
+      - name: Native FP performance A/B (informational)
+        run: python3 recompiler/benchmark_fp.py --cc gcc
