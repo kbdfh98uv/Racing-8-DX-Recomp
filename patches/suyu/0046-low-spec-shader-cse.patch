@@ -2,7 +2,7 @@ diff --git a/src/core/nvn_host/low_spec_shader_cse.h b/src/core/nvn_host/low_spe
 new file mode 100644
 --- /dev/null
 +++ b/src/core/nvn_host/low_spec_shader_cse.h
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,369 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
@@ -176,6 +176,165 @@ new file mode 100644
 +    }
 +    return counts;
 +}
++// Exact structural simplification, isolated from the earlier CSE modes.
++// No floating-point reassociation, speculative reads, derivative changes,
++// branch motion, or numeric precision changes. The optional opcode checks
++// tolerate revisions whose IR does not expose a particular operation.
++struct ShapeCseCounts { std::size_t extract{}, construct{}, conversion{}, address{}, select{}; };
++
++template <typename Opcode>
++int ShapeKind(Opcode op) {
++#define N100_SHAPE_CASE(name, kind) \
++    if constexpr (requires { Opcode::name; }) { if (op == Opcode::name) return kind; }
++    N100_SHAPE_CASE(CompositeConstructU32x2, 12)
++    N100_SHAPE_CASE(CompositeConstructU32x3, 13)
++    N100_SHAPE_CASE(CompositeConstructU32x4, 14)
++    N100_SHAPE_CASE(CompositeConstructF32x2, 22)
++    N100_SHAPE_CASE(CompositeConstructF32x3, 23)
++    N100_SHAPE_CASE(CompositeConstructF32x4, 24)
++    N100_SHAPE_CASE(CompositeExtractU32x2, 32)
++    N100_SHAPE_CASE(CompositeExtractU32x3, 33)
++    N100_SHAPE_CASE(CompositeExtractU32x4, 34)
++    N100_SHAPE_CASE(CompositeExtractF32x2, 42)
++    N100_SHAPE_CASE(CompositeExtractF32x3, 43)
++    N100_SHAPE_CASE(CompositeExtractF32x4, 44)
++    N100_SHAPE_CASE(BitCastU32F32, 50)
++    N100_SHAPE_CASE(BitCastF32U32, 50)
++    N100_SHAPE_CASE(ConvertS32F32, 50)
++    N100_SHAPE_CASE(ConvertU32F32, 50)
++    N100_SHAPE_CASE(ConvertF32S32, 50)
++    N100_SHAPE_CASE(ConvertF32U32, 50)
++    N100_SHAPE_CASE(IAdd64, 60)
++    N100_SHAPE_CASE(ISub64, 60)
++    N100_SHAPE_CASE(IMul64, 60)
++    N100_SHAPE_CASE(ShiftLeftLogical32, 60)
++    N100_SHAPE_CASE(ShiftRightLogical32, 60)
++    N100_SHAPE_CASE(ShiftRightArithmetic32, 60)
++    N100_SHAPE_CASE(PackUint2x32, 60)
++    N100_SHAPE_CASE(UnpackUint2x32, 60)
++    N100_SHAPE_CASE(SelectU32, 70)
++    N100_SHAPE_CASE(SelectF32, 70)
++    N100_SHAPE_CASE(SelectU1, 70)
++#undef N100_SHAPE_CASE
++    return 0;
++}
++
++template <typename Opcode, typename Program, typename Value>
++ShapeCseCounts SimplifyLocalShapes(Program& program) {
++    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
++    constexpr std::size_t Window = 8;
++    ShapeCseCounts counts{};
++    for (auto* block : program.blocks) {
++        LocalReuseGuard<Inst> pressure;
++        pressure.Build(*block);
++        std::array<Inst*, Window> recent{};
++        std::size_t cursor = 0;
++        const auto safe = [](const Inst& inst) {
++            return !inst.MayHaveSideEffects() && !inst.HasAssociatedPseudoOperation();
++        };
++        const auto local = [&](const Inst* inst) {
++            return inst && std::find(recent.begin(), recent.end(), inst) != recent.end();
++        };
++        const auto plain = [&](const Inst* inst) {
++            return local(inst) && safe(*inst) && inst->template Flags<std::uint32_t>() == 0;
++        };
++        const auto can_forward = [&](const Value& v, const Inst* target) {
++            if (const auto* def = v.TryInstRecursive())
++                return local(def) && pressure.Allows(def, target);
++            // Only known immediate encodings, not void/opaque operands.
++            using Type = decltype(v.Type());
++            return v.Type() == Type::U32 || v.Type() == Type::F32 || v.Type() == Type::U1;
++        };
++        const auto index_is = [](const Value& v, std::size_t n) {
++            using Type = decltype(v.Type());
++            return !v.TryInstRecursive() && v.Type() == Type::U32 && v.U32() == n;
++        };
++        for (auto& inst : block->Instructions()) {
++            if (inst.MayHaveSideEffects() || inst.HasAssociatedPseudoOperation()) recent.fill(nullptr);
++            const int kind = ShapeKind(inst.GetOpcode());
++            bool folded = false;
++            if (kind && safe(inst) && inst.HasUses()) {
++                const bool no_flags = inst.template Flags<std::uint32_t>() == 0;
++                // Extract(Construct(a,b,...), immediate_index) -> exact original component.
++                if (no_flags && kind >= 32 && kind <= 44 && inst.NumArgs() == 2) {
++                    const auto* producer = inst.Arg(0).TryInstRecursive();
++                    if (plain(producer) && ShapeKind(producer->GetOpcode()) == kind - 20 &&
++                        producer->NumArgs() == static_cast<std::size_t>(kind % 10)) {
++                        for (std::size_t i = 0; i < producer->NumArgs(); ++i) {
++                            if (!index_is(inst.Arg(1), i)) continue;
++                            const auto component = producer->Arg(i);
++                            if (can_forward(component, &inst)) {
++                                inst.ReplaceUsesWith(component); ++counts.extract; folded = true;
++                            }
++                            break;
++                        }
++                    }
++                }
++                // Construct(Extract(v,0), Extract(v,1), ...) -> v only in original order.
++                if (!folded && no_flags && kind >= 12 && kind <= 24 &&
++                    inst.NumArgs() == static_cast<std::size_t>(kind % 10)) {
++                    const Inst* vector = nullptr;
++                    bool exact = true;
++                    for (std::size_t i = 0; i < inst.NumArgs(); ++i) {
++                        const auto* ext = inst.Arg(i).TryInstRecursive();
++                        if (!plain(ext) || ShapeKind(ext->GetOpcode()) != kind + 20 ||
++                            ext->NumArgs() != 2 || !index_is(ext->Arg(1), i)) { exact = false; break; }
++                        const auto* src = ext->Arg(0).TryInstRecursive();
++                        if (!local(src) || (vector && src != vector)) { exact = false; break; }
++                        vector = src;
++                    }
++                    if (exact && vector && pressure.Allows(vector, &inst)) {
++                        // Arg(0) of an extraction carries the original typed SSA value.
++                        const auto original = inst.Arg(0).TryInstRecursive()->Arg(0);
++                        inst.ReplaceUsesWith(original); ++counts.construct; folded = true;
++                    }
++                }
++                // Constant-condition select: no branch hoisting and no evaluating
++                // an unselected expression. Dynamic selects are not rewritten.
++                if (!folded && no_flags && kind == 70 && inst.NumArgs() == 3) {
++                    const auto cond = inst.Arg(0);
++                    using Type = decltype(cond.Type());
++                    if (!cond.TryInstRecursive() && cond.Type() == Type::U1) {
++                        const auto chosen = inst.Arg(cond.U1() ? 1 : 2);
++                        if (can_forward(chosen, &inst)) {
++                            inst.ReplaceUsesWith(chosen); ++counts.select; folded = true;
++                        }
++                    }
++                }
++                // Exact duplicates of pure shape/conversion/address instructions.
++                // Same opcode and flags; comparison preserves raw F32 bit patterns.
++                if (!folded) {
++                    for (std::size_t d = 1; d <= Window; ++d) {
++                        auto* prior = recent[(cursor + Window - d) % Window];
++                        if (!prior || !safe(*prior) || !prior->HasUses() ||
++                            prior->GetOpcode() != inst.GetOpcode() ||
++                            prior->NumArgs() != inst.NumArgs() ||
++                            prior->template Flags<std::uint32_t>() != inst.template Flags<std::uint32_t>() ||
++                            !pressure.Allows(prior, &inst)) continue;
++                        bool exact = true;
++                        for (std::size_t i = 0; i < inst.NumArgs(); ++i)
++                            if (!SameReadOperand(prior->Arg(i), inst.Arg(i))) { exact = false; break; }
++                        if (!exact) continue;
++                        inst.ReplaceUsesWith(Value{prior});
++                        if (kind == 50) ++counts.conversion;
++                        else if (kind == 60) ++counts.address;
++                        else if (kind == 70) ++counts.select;
++                        else if (kind >= 32) ++counts.extract;
++                        else ++counts.construct;
++                        folded = true;
++                        break;
++                    }
++                }
++            }
++            // Retain nearby safe definitions for structural forwarding, including
++            // producers not themselves eligible for elimination.
++            recent[cursor] = folded || !safe(inst) ? nullptr : &inst;
++            cursor = (cursor + 1) % Window;
++        }
++    }
++    return counts;
++}
++
 +// Diagnostic only: peak number of SSA definitions with a later use in the
 +// same block. Ignore phi edge operands and values live across blocks. This is
 +// a local scalar-value proxy, NOT a physical register or spill count.
@@ -226,7 +385,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
  
  #include <algorithm>
  #include <exception>
-@@ -23,7 +26,26 @@
+@@ -23,7 +26,28 @@
  
  namespace Core::NvnHost {
  namespace {
@@ -236,25 +395,27 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
 +std::vector<u32> EmitN100Spirv(const Shader::Profile& profile, const Shader::RuntimeInfo& runtime,
 +                              Shader::IR::Program& program, Shader::Backend::Bindings& bindings) {
 +    using namespace KartRecomp::LowSpec;
-+    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both, 4=both with local lifetime guard; default remains off.
++    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both, 4=both with local lifetime guard, 5=shapes only, 6=guarded CSE + shapes; default off.
 +    static const char mode = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE"); return v && *v ? *v : '0'; }();
-+    const bool enabled = mode == '1' || mode == '3' || mode == '4';
-+    const bool reads_enabled = mode == '2' || mode == '3' || mode == '4';
-+    const bool guard_pressure = mode == '4';
++    const bool enabled = mode == '1' || mode == '3' || mode == '4' || mode == '6';
++    const bool reads_enabled = mode == '2' || mode == '3' || mode == '4' || mode == '6';
++    const bool guard_pressure = mode == '4' || mode == '6';
++    const bool shapes_enabled = mode == '5' || mode == '6';
 +    static const bool stats = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE_STATS"); return v && *v == '1'; }();
 +    const auto before = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    const auto removed = enabled ? EliminateLocalIntegerDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program, guard_pressure) : 0;
 +    const auto reads = reads_enabled ? EliminateLocalReadDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program, guard_pressure) : ReadCseCounts{};
++    const auto shapes = shapes_enabled ? SimplifyLocalShapes<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : ShapeCseCounts{};
 +    const auto after = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
-+    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu\n",
-+                            static_cast<int>(program.stage), removed, before, after, words.size(), reads.uniforms, reads.textures);
++    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu extract=%zu construct=%zu conversion=%zu address=%zu select=%zu\n",
++                            static_cast<int>(program.stage), removed, before, after, words.size(), reads.uniforms, reads.textures, shapes.extract, shapes.construct, shapes.conversion, shapes.address, shapes.select);
 +    return words;
 +}
  } // namespace
  
  void SetThreadTextureTypes(const std::unordered_map<u32, Shader::TextureType>* types) {
-@@ -241,7 +263,7 @@
+@@ -241,7 +265,7 @@
          Shader::Backend::Bindings bindings;
          const Shader::Profile profile = DesktopProfile();
          Shader::RuntimeInfo runtime{};
@@ -263,7 +424,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
          out.stage = program.stage;
          out.info = program.info;
          out.ok = !out.spirv.empty();
-@@ -384,7 +406,7 @@
+@@ -384,7 +408,7 @@
              if (st.program.stage == Shader::Stage::VertexB) {
                  runtime.convert_depth_mode = true; // NVN default depth range is GL-style [-1, 1]
              }
@@ -272,7 +433,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
              if (st.program.stage == Shader::Stage::VertexB) t.far_plane = DrawsOnFarPlane(t.spirv);
              // Vertex + fragment only: the vertex stage's position is what reaches the rasterizer, so it can be captured.
              if (st.program.stage == Shader::Stage::VertexB && stages.size() == 2 &&
-@@ -422,7 +444,7 @@
+@@ -422,7 +446,7 @@
          host_info.min_ssbo_alignment = 16;
          auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
          Shader::Backend::Bindings bindings;
