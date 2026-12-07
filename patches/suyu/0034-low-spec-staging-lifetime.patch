@@ -1,7 +1,7 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -5554,44 +5554,55 @@
+@@ -5554,52 +5554,55 @@
      std::optional<VkBuffer> CreateStaging(const void* data, u64 size) {
          VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
          bci.size = size;
@@ -22,21 +22,20 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
              vk.vkDestroyBuffer(device, buffer, nullptr);
              return std::nullopt;
          }
--        vk.vkBindBufferMemory(device, buffer, memory, 0);
-+        if (vk.vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
-+            vk.vkDestroyBuffer(device, buffer, nullptr);
-+            vk.vkFreeMemory(device, memory, nullptr);
-+            return std::nullopt;
-+        }
+         if (vk.vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
+             vk.vkDestroyBuffer(device, buffer, nullptr);
+             vk.vkFreeMemory(device, memory, nullptr);
+             return std::nullopt;
+         }
          void* mapped = nullptr;
--        vk.vkMapMemory(device, memory, 0, size, 0, &mapped);
+-        if (vk.vkMapMemory(device, memory, 0, size, 0, &mapped) != VK_SUCCESS || !mapped) {
 +        const auto result = vk.vkMapMemory(device, memory, 0, size, 0, &mapped);
 +        if (result != VK_SUCCESS || !mapped) {
 +            if (result == VK_SUCCESS) vk.vkUnmapMemory(device, memory);
-+            vk.vkDestroyBuffer(device, buffer, nullptr);
-+            vk.vkFreeMemory(device, memory, nullptr);
-+            return std::nullopt;
-+        }
+             vk.vkDestroyBuffer(device, buffer, nullptr);
+             vk.vkFreeMemory(device, memory, nullptr);
+             return std::nullopt;
+         }
          std::memcpy(mapped, data, size);
          vk.vkUnmapMemory(device, memory);
          staging_retired.push_back({buffer, memory});
