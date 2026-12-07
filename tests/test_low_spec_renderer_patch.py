@@ -56,7 +56,18 @@ def main():
         apply('staging-lifetime.patch', (patches / '0034-low-spec-staging-lifetime.patch').read_text())
         apply('texture-output-size.patch', (patches / '0035-low-spec-texture-output-size.patch').read_text())
         apply('texture-input-prefill.patch', (patches / '0036-low-spec-texture-input-prefill.patch').read_text())
+        apply('pipeline-cache-io.patch', (patches / '0037-low-spec-pipeline-cache-io.patch').read_text())
         source = (root / RENDERER).read_text()
+        start = source.index('    static constexpr size_t MaxPipelineCacheBytes')
+        end = source.index('    void LoadPipelineCache()', start)
+        write_start = source.index('    void WritePipelineCache()')
+        write_end = source.index('    void Shutdown()', write_start)
+        cache_test = root / 'pipeline_cache_io.cpp'
+        cache_test.write_text((ROOT / 'tests/pipeline_cache_io_fixture.cpp').read_text().replace(
+            '/* PATCHED_CACHE_IO */', source[start:end] + source[write_start:write_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(cache_test), '-o', str(root / 'pipeline_cache_io_test')], check=True)
+        subprocess.run([str(root / 'pipeline_cache_io_test'), str(root / 'pipeline-cache')], check=True)
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
         assert source.count('KARTRECOMP_NATIVE_TEXTURE_WORKERS') == 1

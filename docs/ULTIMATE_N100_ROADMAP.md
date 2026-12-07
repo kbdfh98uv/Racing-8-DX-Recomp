@@ -369,3 +369,14 @@ tested with mocked mappings and partial failures. Linear texture packing,
 which can transfer ownership of its input vector, is unchanged. This
 eliminates one zero-write pass of up to 64 MiB per eligible decode;
 it does not change buffer capacity or certify in-game performance.
+
+### Existing engine: bounded bulk I/O for the Vulkan pipeline cache
+
+Patch 0037 loads the optional driver cache with one sized read instead
+of growing a vector byte by byte. Read and save scratch space is capped
+at 128 MiB. Failed/short reads use an empty cache, while failed or oversized
+saves retain the previous cache. Local tests exercised the exact helpers
+with binary data, short reads, oversized files, and mocked Vulkan results.
+For four repeated reads of an 8 MiB synthetic cached file, the median on the
+cloud host was 49.6 -> 6.4 ms over seven alternating trials. That excludes
+real disk variance, driver setup, shader compilation and race FPS.

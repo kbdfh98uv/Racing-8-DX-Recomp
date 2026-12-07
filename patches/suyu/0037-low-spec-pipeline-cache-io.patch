@@ -1,0 +1,76 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -10333,21 +10333,38 @@
+         return Common::FS::GetSuyuPath(Common::FS::SuyuPath::CacheDir) / "kartrecomp" / "vk_pipelines.bin";
+     }
+ 
++    // This optional cache must not compete with the game for unbounded RAM.
++    static constexpr size_t MaxPipelineCacheBytes = 128u << 20;
++    struct PipelineCacheBlob {
++        std::unique_ptr<char[]> data;
++        size_t size = 0;
++    };
++
++    static PipelineCacheBlob ReadPipelineCacheBlob(std::istream& in) {
++        in.seekg(0, std::ios::end);
++        const auto end = in.tellg();
++        if (end <= 0 || end > static_cast<std::streamoff>(MaxPipelineCacheBytes)) return {};
++        const auto size = static_cast<size_t>(end);
++        in.seekg(0, std::ios::beg);
++        if (!in) return {};
++        auto data = std::make_unique_for_overwrite<char[]>(size);
++        if (!in.read(data.get(), static_cast<std::streamsize>(size))) return {};
++        return {std::move(data), size};
++    }
++
+     void LoadPipelineCache() {
+-        std::vector<char> blob;
+-        if (std::ifstream in{PipelineCachePath(), std::ios::binary}) {
+-            blob.assign(std::istreambuf_iterator<char>(in), {});
+-        }
++        std::ifstream in{PipelineCachePath(), std::ios::binary};
++        const auto blob = ReadPipelineCacheBlob(in);
+         VkPipelineCacheCreateInfo pcci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+-        pcci.initialDataSize = blob.size();
+-        pcci.pInitialData = blob.empty() ? nullptr : blob.data();
++        pcci.initialDataSize = blob.size;
++        pcci.pInitialData = blob.data.get();
+         if (vk.vkCreatePipelineCache(device, &pcci, nullptr, &pipeline_cache) != VK_SUCCESS) {
+             pcci.initialDataSize = 0;
+             pcci.pInitialData = nullptr;
+             vk.vkCreatePipelineCache(device, &pcci, nullptr, &pipeline_cache);
+         }
+         LOG_INFO(Frontend, "nvn-host vulkan: pipeline cache {} ({} bytes loaded)",
+-                 Common::FS::PathToUTF8String(PipelineCachePath()), blob.size());
++                 Common::FS::PathToUTF8String(PipelineCachePath()), blob.size);
+     }
+ 
+     /// During play: reading out and writing tens of MB must not stall the render thread.
+@@ -10372,9 +10389,14 @@
+             return;
+         }
+         size_t size = 0;
+-        vk.vkGetPipelineCacheData(device, pipeline_cache, &size, nullptr);
+-        std::vector<char> blob(size);
+-        if (size && vk.vkGetPipelineCacheData(device, pipeline_cache, &size, blob.data()) == VK_SUCCESS) {
++        if (vk.vkGetPipelineCacheData(device, pipeline_cache, &size, nullptr) != VK_SUCCESS ||
++            size == 0 || size > MaxPipelineCacheBytes) {
++            return;
++        }
++        const size_t capacity = size;
++        auto blob = std::make_unique_for_overwrite<char[]>(capacity);
++        if (vk.vkGetPipelineCacheData(device, pipeline_cache, &size, blob.get()) == VK_SUCCESS &&
++            size > 0 && size <= capacity) {
+             std::error_code ec;
+             std::filesystem::create_directories(PipelineCachePath().parent_path(), ec);
+             // Replaced in one step, so a crash or a closed window mid-write cannot leave half a file.
+@@ -10383,7 +10405,7 @@
+             bool written = false;
+             {
+                 std::ofstream out{temp, std::ios::binary | std::ios::trunc};
+-                out.write(blob.data(), static_cast<std::streamsize>(size));
++                out.write(blob.get(), static_cast<std::streamsize>(size));
+                 written = out.good();
+             }
+             if (written) {
