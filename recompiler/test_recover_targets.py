@@ -69,6 +69,33 @@ class RecoverTests(unittest.TestCase):
         im.relocations=[dict(rel,target=0xfc)]
         self.assertEqual(discover(im)['recovered_indirect'],[])
 
+    def test_relocation_backed_plt_is_not_a_proven_branch(self):
+        import struct
+        from recover_targets import recognize_plt
+        code=struct.pack('<4I',0x90000010,0xf9408211,0x91040210,0xd61f0220)
+        im=Image('ELF64',0,[Segment('text',0,code,16,'rx'),
+                            Segment('got',0x100,bytes(8),8,'rw')])
+        im.symbols=[{},dict(name='imported')]
+        rel=dict(target=0x100,type=1026,symbol_index=1,addend=0)
+        im.relocations=[rel]
+        expected=dict(start=0,pc=12,got=0x100,symbol_index=1)
+        self.assertEqual(recognize_plt(im,0),expected)
+        g=discover(im)
+        self.assertEqual(g['relocation_backed_plt'],[expected])
+        self.assertEqual(g['recovered_indirect'],[])
+        self.assertIn(dict(pc=12,target=None,kind='indirect'),g['unresolved'])
+        self.assertEqual(discover(im,extra_roots=(4,))['relocation_backed_plt'],[])
+        for bad in ([dict(rel,type=1025)],[rel,dict(rel)],
+                    [dict(rel,target=0x104)],[dict(rel,symbol_index=0)]):
+            im.relocations=bad
+            self.assertIsNone(recognize_plt(im,0))
+        im.relocations=[rel]
+        im.segments[1].flags='r'
+        self.assertIsNone(recognize_plt(im,0))
+        im.segments[1].flags='rw'
+        im.segments[0].data=code[:8]+struct.pack('<I',0x91040610)+code[12:]
+        self.assertIsNone(recognize_plt(im,0))
+
     def test_relocation_index_equivalence(self):
         import random
         from recover_targets import RelocationIndex
