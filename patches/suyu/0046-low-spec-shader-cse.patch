@@ -2,7 +2,7 @@ diff --git a/src/core/nvn_host/low_spec_shader_cse.h b/src/core/nvn_host/low_spe
 new file mode 100644
 --- /dev/null
 +++ b/src/core/nvn_host/low_spec_shader_cse.h
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,397 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
@@ -335,6 +335,34 @@ new file mode 100644
 +    return counts;
 +}
 +
++// Structural SPIR-V diagnostics only: conditional branch instructions are
++// not evidence of dynamic SIMD divergence. Reject malformed streams rather
++// than reporting partial counts as real measurements.
++struct SpirvFlowCounts {
++    std::size_t conditional{}, selections{}, loops{}, switches{};
++    bool valid{};
++};
++
++template <typename Words>
++SpirvFlowCounts CountSpirvFlow(const Words& words) {
++    if (words.size() < 5 || words[0] != 0x07230203u) return {};
++    SpirvFlowCounts out{};
++    for (std::size_t at = 5; at < words.size();) {
++        const std::size_t n = words[at] >> 16;
++        if (!n || n > words.size() - at) return {};
++        switch (words[at] & 0xffffu) {
++        case 246: if (n < 4) return {}; ++out.loops; break; // OpLoopMerge
++        case 247: if (n != 3) return {}; ++out.selections; break; // OpSelectionMerge
++        case 250: if (n != 4 && n != 6) return {}; ++out.conditional; break;
++        case 251: if (n < 3) return {}; ++out.switches; break;
++        default: break;
++        }
++        at += n;
++    }
++    out.valid = true;
++    return out;
++}
++
 +// Diagnostic only: peak number of SSA definitions with a later use in the
 +// same block. Ignore phi edge operands and values live across blocks. This is
 +// a local scalar-value proxy, NOT a physical register or spill count.
@@ -385,7 +413,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
  
  #include <algorithm>
  #include <exception>
-@@ -23,7 +26,28 @@
+@@ -23,7 +26,30 @@
  
  namespace Core::NvnHost {
  namespace {
@@ -408,14 +436,16 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
 +    const auto shapes = shapes_enabled ? SimplifyLocalShapes<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : ShapeCseCounts{};
 +    const auto after = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
-+    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu extract=%zu construct=%zu conversion=%zu address=%zu select=%zu\n",
-+                            static_cast<int>(program.stage), removed, before, after, words.size(), reads.uniforms, reads.textures, shapes.extract, shapes.construct, shapes.conversion, shapes.address, shapes.select);
++    const auto flow = stats ? CountSpirvFlow(words) : SpirvFlowCounts{};
++    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu extract=%zu construct=%zu conversion=%zu address=%zu select=%zu flow_valid=%u conditional=%zu selections=%zu loops=%zu switches=%zu\n",
++                            static_cast<int>(program.stage), removed, before, after, words.size(), reads.uniforms, reads.textures, shapes.extract, shapes.construct, shapes.conversion, shapes.address, shapes.select,
++                            unsigned(flow.valid), flow.conditional, flow.selections, flow.loops, flow.switches);
 +    return words;
 +}
  } // namespace
  
  void SetThreadTextureTypes(const std::unordered_map<u32, Shader::TextureType>* types) {
-@@ -241,7 +265,7 @@
+@@ -241,7 +267,7 @@
          Shader::Backend::Bindings bindings;
          const Shader::Profile profile = DesktopProfile();
          Shader::RuntimeInfo runtime{};
@@ -424,7 +454,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
          out.stage = program.stage;
          out.info = program.info;
          out.ok = !out.spirv.empty();
-@@ -384,7 +408,7 @@
+@@ -384,7 +410,7 @@
              if (st.program.stage == Shader::Stage::VertexB) {
                  runtime.convert_depth_mode = true; // NVN default depth range is GL-style [-1, 1]
              }
@@ -433,7 +463,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
              if (st.program.stage == Shader::Stage::VertexB) t.far_plane = DrawsOnFarPlane(t.spirv);
              // Vertex + fragment only: the vertex stage's position is what reaches the rasterizer, so it can be captured.
              if (st.program.stage == Shader::Stage::VertexB && stages.size() == 2 &&
-@@ -422,7 +446,7 @@
+@@ -422,7 +448,7 @@
          host_info.min_ssbo_alignment = 16;
          auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
          Shader::Backend::Bindings bindings;
