@@ -9,7 +9,7 @@ import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import decode, MASK
-from recover_targets import recover, RelocationIndex, recover_bounded_switch
+from recover_targets import recover, RelocationIndex, recover_bounded_switch, recognize_plt
 
 def discover(image, max_instructions=2_000_000, extra_roots=()):
     require(max_instructions>0,'invalid instruction budget')
@@ -111,6 +111,18 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
     predecessors={}
     for src,targets in edges.items():
         for edge in targets:predecessors.setdefault(edge['target'],set()).add(src)
+    # Label unresolved PLT branches separately. The GOT is mutable; this is
+    # a relocation-backed dispatch site, not a resolved control-flow edge.
+    plt=[]
+    for u in unresolved:
+        if u['kind']!='indirect':continue
+        pc=u['pc']; start=pc-12
+        if start<0 or not all(p in seen for p in range(start,pc+1,4)):continue
+        if any(cur in roots or predecessors.get(cur,set())!={cur-4}
+               or edges[cur-4]!=[dict(target=cur,kind='fallthrough')]
+               for cur in range(start+4,pc+1,4)):continue
+        candidate=recognize_plt(image,start,relocations)
+        if candidate is not None:plt.append(candidate)
     leaders.update(pc for pc in seen if len(predecessors.get(pc,()))!=1)
     blocks=[];assigned=set()
     for start in sorted(leaders):
@@ -128,6 +140,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=()):
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
                 recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
                 recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
+                relocation_backed_plt=sorted(plt,key=lambda x:x['pc']),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['flow']=='unsupported' for i in seen.values()))
 
