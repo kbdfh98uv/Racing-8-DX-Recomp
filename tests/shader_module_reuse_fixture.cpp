@@ -7,6 +7,12 @@
 #include <iostream>
 using Cache=KartRecomp::LowSpec::ShaderModuleReuse<unsigned>;
 int main(){
+    using KartRecomp::LowSpec::NormalizeDepthKey;
+    for(unsigned raw=0;raw<65536;++raw){
+        assert(NormalizeDepthKey(false,raw,true)==0);
+        assert(NormalizeDepthKey(true,raw,false)==(raw&0xF3));
+        assert(NormalizeDepthKey(true,raw,true)==((raw&1)?(raw&0xF3):0));
+    }
     Cache c;
     unsigned created=0,destroyed=0;
     auto create=[&](){return ++created;};
