@@ -65,7 +65,15 @@ def main():
         apply('descriptor-sync-reuse.patch', (patches / '0043-low-spec-descriptor-sync-reuse.patch').read_text())
         apply('image-init-and-cache.patch', (patches / '0044-low-spec-image-init-and-cache.patch').read_text())
         apply('full-present-write.patch', (patches / '0045-low-spec-full-present-write.patch').read_text())
+        apply('shader-module-reuse.patch', (patches / '0047-low-spec-shader-module-reuse.patch').read_text())
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', '-I', str(root),
+                        str(ROOT / 'tests/shader_module_reuse_fixture.cpp'),
+                        '-o', str(root / 'shader_module_reuse_test')], check=True)
+        subprocess.run([str(root / 'shader_module_reuse_test')], check=True, timeout=120)
         source = (root / RENDERER).read_text()
+        assert source.count('shader_module_reuse.Acquire(') == 1
+        assert source.count('shader_module_reuse.Release(') == 2
         begin_present = source.index('    static bool FullPresentWrite(')
         end_present = source.index('    void PresentBody(', begin_present)
         present_test = root / 'present_write.cpp'
