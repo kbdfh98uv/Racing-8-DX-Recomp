@@ -66,9 +66,18 @@ def main():
         apply('image-init-and-cache.patch', (patches / '0044-low-spec-image-init-and-cache.patch').read_text())
         apply('full-present-write.patch', (patches / '0045-low-spec-full-present-write.patch').read_text())
         apply('shader-module-reuse.patch', (patches / '0047-low-spec-shader-module-reuse.patch').read_text())
+        # Compile the actual patched member declaration from a const owner,
+        # matching BuildProgram's qualifier instead of testing only a bare cache.
+        cache_members = [line.strip() for line in (root / RENDERER).read_text().splitlines()
+                         if 'ShaderModuleReuse<VkShaderModule, u32> shader_module_reuse;' in line]
+        assert len(cache_members) == 1
+        shader_fixture = (ROOT / 'tests/shader_module_reuse_fixture.cpp').read_text()
+        assert shader_fixture.count('/* EXACT_CACHE_MEMBER */') == 1
+        shader_test = root / 'shader_module_reuse_fixture.cpp'
+        shader_test.write_text(shader_fixture.replace('/* EXACT_CACHE_MEMBER */', cache_members[0]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-pthread', '-I', str(root),
-                        str(ROOT / 'tests/shader_module_reuse_fixture.cpp'),
+                        str(shader_test),
                         '-o', str(root / 'shader_module_reuse_test')], check=True)
         subprocess.run([str(root / 'shader_module_reuse_test')], check=True, timeout=120)
         # Build the exact budget policy from the integration patch (not a copy).

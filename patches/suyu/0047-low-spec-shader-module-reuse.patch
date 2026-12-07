@@ -131,5 +131,5 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  if (s.module_xfb) vk.vkDestroyShaderModule(device, s.module_xfb, nullptr);
 @@ -10217,2 +10237,3 @@
      VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
-+    KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32> shader_module_reuse;
++    mutable KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32> shader_module_reuse; // synchronized cache used by const BuildProgram
      std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging_retired, staging_retired_prev;
