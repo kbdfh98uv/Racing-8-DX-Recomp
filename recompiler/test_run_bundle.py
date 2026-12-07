@@ -79,7 +79,16 @@ class RunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
             # Branch past MOD0, LDXP X0,X1,[X2], STXP W3,X0,X1,[X2].
-            (exefs/'main').write_bytes(fixture((0x14000002,0x1000,0xc87f0440,0xc8230440)))
+            raw=bytearray(fixture((0x14000002,0x1000,0xc87f0440,0xc8230440)))
+            # Append RET, expanding the text and shifting the file offsets
+            # of rodata/data while preserving all guest virtual addresses.
+            raw[272:272]=struct.pack('<I',0xd65f03c0)
+            struct.pack_into('<I',raw,0x18,20)
+            struct.pack_into('<I',raw,0x60,20)
+            struct.pack_into('<I',raw,0x20,276)
+            struct.pack_into('<I',raw,0x30,532)
+            raw[0xa0:0xc0]=hashlib.sha256(raw[256:276]).digest()
+            (exefs/'main').write_bytes(raw)
             build(exefs,root/'bundle');compile_runner(root/'runner.so')
             b=Bundle(exefs,root/'bundle',root/'runner.so')
             base=b.maps[0].bias;addr=base+0x2080;off=addr-b.base
