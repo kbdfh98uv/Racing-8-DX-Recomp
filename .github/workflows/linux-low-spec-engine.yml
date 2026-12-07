@@ -8,6 +8,8 @@ on:
       # This is the expensive engine/exporter build. Run it when any source or integration input changes, not just when this workflow does.
       - '.github/workflows/linux-low-spec-engine.yml'
       - 'packaging/build-engine.sh'
+      - 'packaging/engine_source_id.py'
+      - 'tests/test_engine_source_id.py'
       - 'packaging/windows/fetch-fork.sh'
       - 'packaging/linux/build-release-ubuntu2204.sh'
       - 'patches/suyu/**'
@@ -47,6 +49,8 @@ jobs:
         run: |
           VERSION="$(cat patches/suyu/*.patch | sha256sum | cut -c1-10)-abi6"
           echo "ENGINE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          python3 tests/test_engine_source_id.py
+          echo "ENGINE_SOURCE_SHA256=$(python3 packaging/engine_source_id.py)" >> "$GITHUB_ENV"
           CC=gcc-12 CXX=g++-12 cmake -S fork -B eng -GNinja -DCMAKE_BUILD_TYPE=Release -DCPM_SOURCE_CACHE="$PWD/cpm" -DCMAKE_LINKER:FILEPATH=/usr/bin/gcc-12 "-DCMAKE_CXX_STANDARD_LIBRARIES=-lva-drm -lva-x11 -lva -lvdpau -ldrm -lX11" -DENABLE_QT=OFF -DYUZU_TESTS=OFF -DENABLE_WEB_SERVICE=OFF -DUSE_DISCORD_PRESENCE=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF -DSUYU_NO_JIT=ON -DKARTRECOMP_ENGINE=ON -DKARTRECOMP_ENGINE_VERSION="$VERSION" -DCPMUTIL_FORCE_BUNDLED=ON -DYUZU_USE_BUNDLED_FFMPEG=OFF -DYUZU_USE_EXTERNAL_FFMPEG=ON -DYUZU_USE_BUNDLED_SDL3=OFF -DYUZU_USE_BUNDLED_OPENSSL=OFF
       - name: Compile engine and exporter
         run: cmake --build eng --parallel 3 --target mk8d-engine kartrecomp-export
@@ -80,10 +84,12 @@ jobs:
           mkdir -p stage
           cp eng/bin/mk8d-engine eng/bin/kartrecomp-export stage/
           printf '%s\n' "$ENGINE_VERSION" > stage/ENGINE_VERSION
+          printf '%s\n' "$ENGINE_SOURCE_SHA256" > stage/ENGINE_SOURCE_SHA256
+          git rev-parse HEAD > stage/SOURCE_COMMIT
           cp LICENSE LEGAL.md stage/
           ldd stage/mk8d-engine > stage/engine-dependencies.txt
           ldd stage/kartrecomp-export > stage/exporter-dependencies.txt
-          (cd stage && sha256sum mk8d-engine kartrecomp-export > SHA256SUMS)
+          (cd stage && sha256sum mk8d-engine kartrecomp-export ENGINE_VERSION ENGINE_SOURCE_SHA256 SOURCE_COMMIT > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: linux-low-spec-engine-validation

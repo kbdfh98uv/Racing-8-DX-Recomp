@@ -29,9 +29,10 @@ cp "$here/LICENSE" "$here/LEGAL.md" "$stage/"
 } > "$stage/BUILD_INFO.txt"
 # Record the exact intended engine patchset separately from the official engine stamp.
 {
-  printf 'engine_binary_included=no\nengine_status=blocked_missing_authored_static_loader\n'
+  printf 'engine_binary_included=no\nengine_status=external_engine_required_pending_full_validation\n'
   printf 'pinned_engine_source=5949cab3ba93233ddd1c319bfc6f010f6cfa910a\n'
   printf 'candidate_patch_stamp=%s-abi6\n' "$(cat "$here"/patches/suyu/*.patch | sha256sum | cut -c1-10)"
+  printf 'candidate_source_sha256=%s\n' "$(python3 "$here/packaging/engine_source_id.py")"
   (cd "$here" && sha256sum patches/suyu/*.patch)
 } > "$stage/ENGINE_PATCHSET.txt"
 # The complete exact corresponding source is published with the archive.

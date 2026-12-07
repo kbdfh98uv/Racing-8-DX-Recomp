@@ -8,7 +8,7 @@ Target: Intel N100 (4 Gracemont cores), Intel UHD integrated GPU, 4 GB RAM, Arch
 
 * Compiled fork CLI Setup/Build tools, original-engine bridge, N100 profile wrapper, RAM/DRM/frame-time diagnostics, checksums, exact tracked source tarball including all 19 engine patches.
 * An opt-in generated-C tuning profile for the bundled compiler, and a separate opt-in ANV worker profile.
-* No game files, firmware, keys, generated game modules, Qt binaries, or new engine binary. The strict-static loader source is missing from the pinned upstream tree/patch set. Do not bypass it or edit ABI stamps. The official engine cannot execute patches 0003–0019 merely by using this kit.
+* No game files, firmware, keys, generated game modules, Qt binaries, or new engine binary. Patch 0020 restores the authored strict-static loader; the complete engine must pass its positive and negative startup gates before distribution. Do not bypass it or edit ABI stamps. The official engine cannot execute patches 0003–0019 merely by using this kit.
 
 ## Installation
 
@@ -67,4 +67,4 @@ The wrapper rejects conflicting launch.env keys; the launcher can also override 
 
 ## Acceptance status
 
-All eight optimization phases and the regression/packaging phases are represented in source. The full patched engine is blocked by missing authored src/frontend_common/kart_static_recomp.cpp and .h. CI checks extracted renderer helpers, not the whole renderer. Actual hardware boot/menu, 3-lap race without OOM/crash, mean >=30 native FPS and 1% low >=24 FPS at normal game speed are pending. No measured improvement versus the original game or promised FPS. Compare at least three alternating matched runs with FG off and log native frame times, swap, memory and fidelity.
+All eight optimization phases and the regression/packaging phases are represented in source. The full patched engine compiles and passes synthetic positive native boots, but the corrupt-image termination gate failed on the audited revision. CI also tests isolated renderer helpers; actual title rendering remains uncertified. Actual hardware boot/menu, 3-lap race without OOM/crash, mean >=30 native FPS and 1% low >=24 FPS at normal game speed are pending. No measured improvement versus the original game or promised FPS. Compare at least three alternating matched runs with FG off and log native frame times, swap, memory and fidelity.

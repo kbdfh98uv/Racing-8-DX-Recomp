@@ -16,7 +16,7 @@ A frame-rate result is meaningful only after all of the following are true:
 4. The CPU backend is independent of Suyu/Yuzu runtime, kernel and GPU-emulation code. The final graphics backend is native NVN-to-Vulkan, not Maxwell emulation.
 5. The same game build, settings, content version and benchmark scenario can be reproduced between A/B runs.
 
-**Current blocker:** the branch's pinned engine pipeline does not reach CMake. The expected `kart_static_recomp.cpp/.h` and `kartrecomp_static_recomp.cmake` files are absent from the pinned source revision. See [STRICT_STATIC_LOADER_BLOCKER.md](STRICT_STATIC_LOADER_BLOCKER.md) and [STATIC_MODULE_LOADER_SPEC.md](STATIC_MODULE_LOADER_SPEC.md). This means the acceptance gates above are not currently met, so no current branch FPS claim is valid.
+**Current blocker:** patch 0020 restored the required loader and the full engine compiles. CI 47730647894 passed both positive synthetic guest boots but failed the corrupt-image termination gate. A terminal GW1 rejection is implemented and awaits full engine CI. Real title and N100 measurements remain unavailable, so no current branch FPS claim is valid.
 
 ## 2. CPU ISA policy
 

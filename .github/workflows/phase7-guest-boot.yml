@@ -25,6 +25,8 @@ jobs:
         run: |
           (cd engine && sha256sum -c SHA256SUMS)
           test "$(cat engine/ENGINE_VERSION)" = "$(cat patches/suyu/*.patch | sha256sum | cut -c1-10)-abi6"
+          test "$(cat engine/ENGINE_SOURCE_SHA256)" = "$(python3 packaging/engine_source_id.py)"
+          printf "Engine built from %s; test checkout %s\n" "$(cat engine/SOURCE_COMMIT)" "$(git rev-parse HEAD)"
           chmod +x engine/mk8d-engine engine/kartrecomp-export
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libudev1 libva-drm2 libva-x11-2 libva2 libvdpau1 libdrm2 libx11-6 libxext6 libxfixes3
