@@ -1,6 +1,6 @@
 # ULTIMATE N100 — 20-phase development roadmap
 
-Snapshot: 2026-12-07, reviewed source through `4a15fdd`, active branch `low-spec-optimization`.
+Snapshot: 2026-12-07, reviewed source through `79b209b`, active branch `low-spec-optimization`.
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -633,3 +633,73 @@ paths, and independently verify all required native entries. Known
 unlowered instructions belong to the semantic lowering gates (10/11);
 the emitter still rejects them. No JIT or interpreter fallback, no
 private addresses, title data or raw reports committed.
+
+
+### Phase 09 — finite target sets, double-pointer diagnostics and FDE coverage
+
+Independent CI [47843810205](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47843810205)
+passed at 4a15fdd. Extended bounded address proof to return a finite set of
+up to 16 candidates over all known predecessor paths, including 64-bit CSEL
+of independently proven image-relative values. Reject unknown paths,
+unproven values, relocated instruction bytes, invalid targets and excessive
+work; revalidate against final predecessors. This discovers conservative
+native entry candidates, not arbitrary computed incoming edges. Preserve
+actual BR/BLR runtime dispatch. One additional finite target set was recovered
+in the private title audit.
+
+Separate double-memory-loaded, indexed-memory-loaded and stack-loaded
+origins from generic memory-loaded transfers. A double load can represent
+virtual dispatch but does not establish class identity or a finite target
+set. The initial relocated slot is not immutable. Audit actual external and
+relocation candidate entry counts (supported, unlowered, unknown, missing),
+and merged external FDE interval coverage without treating every word inside
+an FDE interval as code. The 30 private external noreturn hints were reviewed;
+many are PLT entries and none was accepted simply from its label.
+
+Additional fallthrough masks cover observed FNEG, SCVTF, FCMLT, FCMGT, SHA1P,
+SHA256H2, SHA1M, SHA256SU1 and BSL forms. LLVM independently disassembled all
+101,376 combinations of the first six narrow masks, then 98,304 combinations
+of the three remaining masks, without unknown encodings. Semantic lowering
+is still required. The exact source archive at a5e9662 passed 43 focused local
+tests and the full private four-module strict audit:
+
+| Module | Decoded slots | Known unlowered | Unknown slots | Unclassified within external FDE ranges |
+|---|---:|---:|---:|---:|
+| rtld | 1,494 | 0 | 1 | 0 |
+| main | 2,927,946 | 9,878 | 1 | 43,367 |
+| subsdk0 | 760,587 | 372 | 3 | 36,084 |
+| sdk | 987,673 | 2,442 | 6 | 75,019 |
+| Total | 4,677,700 | 12,692 | 11 | 154,470 |
+
+Total 4,832,742 aligned slots, 4,664,997 supported-lowering slots, 155,042
+unclassified; 4,763,748 slots in the union of external FDE intervals.
+906 recovered switch sites and one finite indirect target set; 66,389
+unresolved branch/call sites, including 42,584 double-memory-loaded, 16,801
+PLT, 2,511 other memory-loaded, 85 indexed-memory-loaded and 60 stack-loaded.
+All 104,609 selected external candidate entries and all 55,806 initial
+relocation candidate entries decoded (sets overlap); the latter have 55,795
+supported-lowering entries, 6 recognized unlowered and 5 unknown. All 16,800
+non-null initial PLT destinations decoded, one null; 207,399 relocations
+validated. Four analyzed, four blocked, zero analysis errors, strict exit 1.
+Peak offline RSS 3,553,492 KiB, zero swap. No actual title execution.
+
+A final valid vector FCVTZU was exposed by expanded SHA/SIMD reachability.
+Added six FCVTZS/FCVTZU vector arrangements, independently verified all
+6,144 register combinations with LLVM; code/test Git blob identities matched
+79b209b. The 9 focused target tests passed. A targeted rerun of sdk using the
+same all-module relocation preflight and exact root policy yielded 987,685
+decoded (+12), 985,236 supported-lowering, 2,444 unlowered, five unknown,
+75,523 unclassified. The previously observed unknowns in the other modules
+do not match the added masks; the combined latest complete four-module audit
+has not been rerun. Ten residual unknown occurrences across that incremental
+comparison consist of null words, an inline-link literal candidate, and
+unallocated A64 marker words. Do not treat these as valid instructions or
+suppress them without evidence of data or exception behavior.
+
+Phase 09 remains partial: the initial candidate entry inventory is covered
+as decoded slots, but this is not a proof of dynamic native entry coverage.
+Required next work is evidence-driven classification of the residual data /
+exception candidates and proof of dynamic dispatch coverage (especially the
+double-pointer sites), remaining FDE interval gaps and tail/nonreturn paths.
+Never mark the phase closed based on slot percentages or bypass strict CFG
+and emitter rejection. No private code or addresses committed.
