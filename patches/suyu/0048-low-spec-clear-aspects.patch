@@ -41,9 +41,8 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 @@ -23,3 +23,4 @@
- #include <algorithm>
--#include <array>
-+#include <array>
+ #include <array>
+ #include "suyu_cmd/native_gpu/low_spec_shader_modules.h"
 +#include "suyu_cmd/native_gpu/low_spec_clear_aspects.h"
  #include <atomic>
 @@ -9557,12 +9558,27 @@
