@@ -12,6 +12,7 @@ class CoverageTests(unittest.TestCase):
         result=coverage_summary(im,discover(im))
         self.assertEqual(result,dict(executable_aligned_slots=4,decoded_slots=3,
             supported_decoded_slots=3,unsupported_decoded_slots=0,unclassified_slots=1,
+            recognized_unlowered_slots=0,unknown_encoding_slots=0,unlowered_encoding_counts={},
             opcode_counts={'B':1,'MOVZ':1,'RET':1},unresolved_counts={'return':1},
             unsupported_locations=[],coverage_complete=False))
 
