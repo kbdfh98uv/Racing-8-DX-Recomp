@@ -1,0 +1,295 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
+new file mode 100644
+--- /dev/null
++++ b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <optional>
++
++namespace KartRecomp::LowSpec {
++// One frame only. A hit must cover the requested prefix with identical padding
++// and meet the caller's alignment. Collision means miss, never false reuse.
++class ReadOnlyUploads {
++    struct Entry { std::uint64_t key=0, size=0, avail=0, offset=0; bool valid=false; };
++    std::array<Entry, 256> entries{};
++    Entry& Slot(std::uint64_t key) {
++        return entries[(key ^ (key >> 8) ^ (key >> 16) ^ (key >> 32)) & 255];
++    }
++public:
++    std::optional<std::uint64_t> Find(std::uint64_t key, std::uint64_t size,
++                                     std::uint64_t avail, std::uint64_t align) {
++        const auto& e=Slot(key);
++        if (align && e.valid && e.key==key && e.size>=size &&
++            std::min(e.avail,size)==avail && e.offset%align==0) return e.offset;
++        return std::nullopt;
++    }
++    void Store(std::uint64_t key, std::uint64_t size, std::uint64_t avail, std::uint64_t offset) {
++        Slot(key)={key,size,avail,offset,true};
++    }
++    void Invalidate(std::uint64_t key) {
++        auto& e=Slot(key); if(e.valid && e.key==key)e.valid=false;
++    }
++    void Clear() { for(auto& e:entries)e.valid=false; }
++};
++
++// Read the guest again on every draw; only reuse the ring copy and index maximum
++// after exact CPU-memory comparison. Two bounded slots avoid a third copy on miss.
++class LastIndexUpload {
++public:
++    static constexpr std::size_t Limit=64*1024;
++    struct Result {std::uint64_t offset; std::uint32_t highest;};
++    std::uint8_t* Scratch() {return buffers[slot].data();}
++    std::optional<Result> Find(std::uint64_t address, std::size_t bytes, std::uint32_t width) const {
++        if(valid && bytes<=Limit && address==key && bytes==length && width==type &&
++           std::memcmp(buffers[slot].data(),buffers[slot^1].data(),bytes)==0)return result;
++        return std::nullopt;
++    }
++    void Store(std::uint64_t address,std::size_t bytes,std::uint32_t width,Result value) {
++        if(bytes>Limit)return;
++        key=address;length=bytes;type=width;result=value;valid=true;slot^=1;
++    }
++    void Clear(){valid=false;}
++private:
++    alignas(std::uint32_t) std::array<std::array<std::uint8_t,Limit>,2> buffers;
++    std::uint64_t key=0;
++    std::size_t length=0;
++    std::uint32_t type=0,slot=0;
++    Result result{};
++    bool valid=false;
++};
++} // namespace KartRecomp::LowSpec
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4,6 +4,7 @@
+ #include "suyu_cmd/native_gpu/native_surface.h"
+ #include "suyu_cmd/native_gpu/upscaler.h"
+ #include "suyu_cmd/native_gpu/low_spec_parallel.h"
++#include "suyu_cmd/native_gpu/low_spec_readonly_upload.h"
+ #include "suyu_cmd/native_gpu/overlay_menu.h"
+ #include "suyu_cmd/native_gpu/overlay_font.h"
+ #include "suyu_cmd/native_gpu/fg_spv.h"
+@@ -3171,6 +3172,29 @@
+         if (scratch.size() < count) scratch.resize(count);
+     }
+ 
++    static bool ReadOnlyReuse() {
++        static const bool enabled = [] {
++            const char* v = std::getenv("KARTRECOMP_NATIVE_READONLY_REUSE");
++            return v && *v == '1';
++        }();
++        return enabled;
++    }
++
++    std::optional<u64> UploadReadOnly(LowSpec::ReadOnlyUploads& cache, u64 key,
++                                      const u8* src, u64 size, u64 avail, u64 align) {
++        avail = std::min(avail, size);
++        if (const auto hit = cache.Find(key, size, avail, align)) {
++            ++upload_cache_hits;
++            return hit;
++        }
++        const auto off = Allocate(std::max<u64>(size, 4), align);
++        if (!off) return std::nullopt;
++        if (avail) std::memcpy(ring_ptr + *off, src, avail);
++        if (avail < size) std::memset(ring_ptr + *off + avail, 0, size - avail);
++        cache.Store(key, size, avail, *off);
++        return off;
++    }
++
+     /// defer: the copy is queued and done, spread over the upload threads, before the commands are handed to the GPU (FlushUploads).
+     /// Only for data the render thread never reads back itself (vertex buffers; constants are read by FindCamera and others).
+     std::optional<u64> UploadGpu(u64 gpu, u64 size, u64 align, bool defer = false) {
+@@ -4945,18 +4969,28 @@
+             // Read and scan in ordinary memory: the upload ring is host-coherent
+             // (write-combined) and reading it back is very slow.
+             const u64 bytes = static_cast<u64>(count) * isize;
+-            GrowIndexScratch(index_scratch, bytes);
++            const bool reuse = ReadOnlyReuse() && bytes <= LowSpec::LastIndexUpload::Limit;
++            if (!reuse) GrowIndexScratch(index_scratch, bytes);
++            u8* const index_data = reuse ? last_index_upload.Scratch() : index_scratch.data();
++            bool read_ok;
+             {
+                 Profile::Scope ps_up{prof, Profile::Upload};
+                 upload_bytes += bytes;
+-                if (!Core::NvnHost::ReadGpuMemory(index_address, index_scratch.data(), bytes)) {
+-                    std::memset(index_scratch.data(), 0, bytes);
++                read_ok = Core::NvnHost::ReadGpuMemory(index_address, index_data, bytes);
++                if (!read_ok) {
++                    std::memset(index_data, 0, bytes);
+                     ++unmapped_reads;
+                 }
+             }
+             u32 highest = 0;
+             Profile::Scope ps_scan{prof, Profile::IndexScan};
+-            if (isize == 1) {
++            const auto hit = reuse && read_ok ? last_index_upload.Find(index_address, bytes, isize) : std::nullopt;
++            if (hit) {
++                index_offset = hit->offset;
++                highest = hit->highest;
++                if (isize == 4) vk_index = VK_INDEX_TYPE_UINT32;
++                ++upload_cache_hits;
++            } else if (isize == 1) {
+                 // No native 8-bit indices without an extension: widen to 16 bits.
+                 const auto wide = Allocate(static_cast<u64>(count) * 2, 4);
+                 if (!wide) {
+@@ -4964,7 +4998,7 @@
+                 }
+                 GrowIndexScratch(index_wide, count);
+                 for (u32 i = 0; i < count; ++i) {
+-                    index_wide[i] = index_scratch[i];
++                    index_wide[i] = index_data[i];
+                     highest = std::max<u32>(highest, index_wide[i]);
+                 }
+                 std::memcpy(ring_ptr + *wide, index_wide.data(), static_cast<u64>(count) * 2);
+@@ -4975,17 +5009,19 @@
+                     return false;
+                 }
+                 if (isize == 2) {
+-                    highest = HighestIndex16(index_scratch.data(), count);
++                    highest = HighestIndex16(index_data, count);
+                 } else {
+-                    const auto* src = reinterpret_cast<const u32*>(index_scratch.data());
+                     for (u32 i = 0; i < count; ++i) {
+-                        if (src[i] != 0xFFFFFFFF) highest = std::max<u32>(highest, src[i]);
++                        u32 value;
++                        std::memcpy(&value, index_data + i * sizeof(u32), sizeof(value));
++                        if (value != 0xFFFFFFFF) highest = std::max(highest, value);
+                     }
+                     vk_index = VK_INDEX_TYPE_UINT32;
+                 }
+-                std::memcpy(ring_ptr + *raw, index_scratch.data(), bytes);
++                std::memcpy(ring_ptr + *raw, index_data, bytes);
+                 index_offset = *raw;
+             }
++            if (reuse && read_ok && !hit) last_index_upload.Store(index_address, bytes, isize, {index_offset, highest});
+             max_vertex = static_cast<u32>(std::max<s64>(0, static_cast<s64>(highest) + base_vertex)) + 1;
+         }
+ 
+@@ -5036,15 +5072,20 @@
+                             LOG_INFO(Frontend, "vb late check: {} of {} vertex buffer uses changed after submit", late_vb_changed, late_vb_checked);
+                     }
+                 }
+-                const u64 snap_key = (vb.snapshot << 1) * 0xC2B2AE3D27D4EB4FULL ^ bytes ^ 0xA5A5;
+-                if (const auto it = upload_cache.find(snap_key);
+-                    it != upload_cache.end() && it->second.gpu == ~vb.snapshot && it->second.size == bytes) {
+-                    off = it->second.offset;
+-                } else if ((off = Allocate(bytes, 16))) {
+-                    const u64 avail = std::min<u64>(bytes, vb.size);
+-                    std::memcpy(ring_ptr + *off, current_frame->snapshot.data() + (vb.snapshot - 1), avail);
+-                    if (avail < bytes) std::memset(ring_ptr + *off + avail, 0, bytes - avail);
+-                    upload_cache[snap_key] = {~vb.snapshot, bytes, *off};
++                if (ReadOnlyReuse() && vb.address) {
++                    off = UploadReadOnly(snapshot_uploads, vb.snapshot,
++                                         current_frame->snapshot.data() + (vb.snapshot - 1), bytes, vb.size, 16);
++                } else {
++                    const u64 snap_key = (vb.snapshot << 1) * 0xC2B2AE3D27D4EB4FULL ^ bytes ^ 0xA5A5;
++                    if (const auto it = upload_cache.find(snap_key);
++                        it != upload_cache.end() && it->second.gpu == ~vb.snapshot && it->second.size == bytes) {
++                        off = it->second.offset;
++                    } else if ((off = Allocate(bytes, 16))) {
++                        const u64 avail = std::min<u64>(bytes, vb.size);
++                        std::memcpy(ring_ptr + *off, current_frame->snapshot.data() + (vb.snapshot - 1), avail);
++                        if (avail < bytes) std::memset(ring_ptr + *off + avail, 0, bytes - avail);
++                        upload_cache[snap_key] = {~vb.snapshot, bytes, *off};
++                    }
+                 }
+             } else {
+                 off = vb.address ? UploadGpu(vb.address, bytes, 16, true) : Allocate(bytes, 16);
+@@ -5099,13 +5140,19 @@
+                     const auto& u = st.uniforms[nvn_stage][cb.index - 3];
+                     if (const auto sh = ubo_shadow.find(u.address); sh != ubo_shadow.end()) {
+                         // Updated in-stream earlier this frame: the shadow is current.
+-                        off = Allocate(size, ubo_align);
+-                        if (off) {
+-                            const u64 avail = std::min<u64>(size, sh->second.size());
+-                            std::memcpy(ring_ptr + *off, sh->second.data(), avail);
+-                            if (avail < size) std::memset(ring_ptr + *off + avail, 0, size - avail);
++                        if (ReadOnlyReuse()) {
++                            off = UploadReadOnly(shadow_uploads, u.address, sh->second.data(), size,
++                                                 sh->second.size(), ubo_align);
++                        } else {
++                            off = Allocate(size, ubo_align);
++                            if (off) {
++                                const u64 avail = std::min<u64>(size, sh->second.size());
++                                std::memcpy(ring_ptr + *off, sh->second.data(), avail);
++                                if (avail < size) std::memset(ring_ptr + *off + avail, 0, size - avail);
++                            }
+                         }
+-                    } else if (u.snapshot && current_frame) {
++                    } else if (u.snapshot && current_frame && u.snapshot - 1 <= current_frame->snapshot.size() &&
++                               u.size <= current_frame->snapshot.size() - (u.snapshot - 1)) {
+                         // KARTRECOMP_UBO_LATE_CHECK=1 (diagnostic): does the game change a uniform buffer between its submit (when
+                         // the snapshot was taken) and now? The console's GPU reads such memory when it executes, which is later.
+                         static const bool late_check = [] { const char* v = std::getenv("KARTRECOMP_UBO_LATE_CHECK"); return v && *v == '1'; }();
+@@ -5127,19 +5174,25 @@
+                             }
+                             if (late_checked % 200000 == 0) LOG_INFO(Frontend, "ubo late check: {} of {} uniform binds changed after submit", late_changed, late_checked);
+                         }
+-                        // Same snapshot bytes, same size: reuse this frame's copy.
+-                        const u64 snap_key = (u.snapshot << 1) * 0xC2B2AE3D27D4EB4FULL ^ size ^ 0x5A5A;
+-                        if (const auto it = upload_cache.find(snap_key);
+-                            it != upload_cache.end() && it->second.gpu == ~u.snapshot && it->second.size == size) {
+-                            off = it->second.offset;
+-                            ++upload_cache_hits;
++                        // Snapshot data is immutable for the current frame.
++                        if (ReadOnlyReuse()) {
++                            off = UploadReadOnly(snapshot_uploads, u.snapshot,
++                                                 current_frame->snapshot.data() + (u.snapshot - 1), size, u.size, ubo_align);
+                         } else {
+-                            off = Allocate(size, ubo_align);
+-                            if (off) {
+-                                const u64 avail = std::min<u64>(size, u.size);
+-                                std::memcpy(ring_ptr + *off, current_frame->snapshot.data() + (u.snapshot - 1), avail);
+-                                if (avail < size) std::memset(ring_ptr + *off + avail, 0, size - avail);
+-                                upload_cache[snap_key] = {~u.snapshot, size, *off};
++                            // Same snapshot bytes, same size: reuse this frame's copy.
++                            const u64 snap_key = (u.snapshot << 1) * 0xC2B2AE3D27D4EB4FULL ^ size ^ 0x5A5A;
++                            if (const auto it = upload_cache.find(snap_key);
++                                it != upload_cache.end() && it->second.gpu == ~u.snapshot && it->second.size == size) {
++                                off = it->second.offset;
++                                ++upload_cache_hits;
++                            } else {
++                                off = Allocate(size, ubo_align);
++                                if (off) {
++                                    const u64 avail = std::min<u64>(size, u.size);
++                                    std::memcpy(ring_ptr + *off, current_frame->snapshot.data() + (u.snapshot - 1), avail);
++                                    if (avail < size) std::memset(ring_ptr + *off + avail, 0, size - avail);
++                                    upload_cache[snap_key] = {~u.snapshot, size, *off};
++                                }
+                             }
+                         }
+                     } else {
+@@ -9714,6 +9767,11 @@
+         hook_color = hook_depth = nullptr;
+         hook_done = false;
+         upload_cache.clear();
++        if (ReadOnlyReuse()) {
++            snapshot_uploads.Clear();
++            shadow_uploads.Clear();
++            last_index_upload.Clear();
++        }
+         g_desc_generation.fetch_add(1, std::memory_order_relaxed); // descriptors are read again this frame
+         descriptor_cache.clear(); // the pool is reset with the frame
+         cmd = flights[flight].cmds[0];
+@@ -9958,6 +10016,7 @@
+                 break;
+             case Op::UpdateUniformBuffer: {
+                 // Shadow copy of the buffer, seeded from its submit-time contents.
++                if (ReadOnlyReuse()) shadow_uploads.Invalidate(c.address);
+                 auto& shadow = ubo_shadow[c.address];
+                 if (shadow.empty() && fc.snap && current_frame) {
+                     // First update this frame: seed from the submit-time snapshot.
+@@ -11083,6 +11142,8 @@
+     struct UploadEntry {
+         u64 gpu, size, offset;
+     };
++    LowSpec::ReadOnlyUploads snapshot_uploads, shadow_uploads;
++    LowSpec::LastIndexUpload last_index_upload;
+     std::unordered_map<u64, UploadEntry> upload_cache; ///< this frame's uploads by guest range
+     std::unordered_map<u64, SnapSeen> snap_dedupe;     ///< Submit(): ranges already copied by this submit
+     std::vector<SnapshotCopyPool::Job> snap_jobs;     ///< Submit(): copies queued for the end of the submit

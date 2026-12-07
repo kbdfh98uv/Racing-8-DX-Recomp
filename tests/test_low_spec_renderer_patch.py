@@ -61,7 +61,16 @@ def main():
         apply('texture-id-bitmap.patch', (patches / '0039-low-spec-texture-id-bitmap.patch').read_text())
         apply('vertex-layout-cache.patch', (patches / '0040-low-spec-vertex-layout-cache.patch').read_text())
         apply('pipeline-prebuild-settle.patch', (patches / '0041-low-spec-pipeline-prebuild-settle.patch').read_text())
+        apply('readonly-upload-reuse.patch', (patches / '0042-low-spec-readonly-upload-reuse.patch').read_text())
         source = (root / RENDERER).read_text()
+        assert 'snapshot_uploads.Clear();' in source and 'shadow_uploads.Clear();' in source
+        assert 'shadow_uploads.Invalidate(c.address);' in source and 'last_index_upload.Clear();' in source
+        assert 'reuse && read_ok ? last_index_upload.Find' in source
+        upload_test = root / 'readonly_upload_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(ROOT / 'tests/readonly_upload_fixture.cpp'),
+                        '-o', str(upload_test)], check=True)
+        subprocess.run([str(upload_test)], check=True, timeout=120)
         layout_begin = source.index('    static constexpr u32 kZeroStream')
         layout_end = source.index('    // ------------------------------------------------------------- programs', layout_begin)
         bitmap_begin = source.index('    class TextureIdSet {')

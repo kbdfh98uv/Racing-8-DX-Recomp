@@ -17,6 +17,7 @@ CANDIDATE = {
     "KARTRECOMP_NATIVE_PRECOMPILE_WORKERS": "2",
     "KARTRECOMP_NATIVE_TEX_BATCH": "4",
     "KARTRECOMP_NATIVE_LAYOUT_CACHE": "1",
+    "KARTRECOMP_NATIVE_READONLY_REUSE": "1",
 }
 # Clear presence-sensitive switches and isolate other existing experiment knobs.
 CLEAR = set(CANDIDATE) | {
