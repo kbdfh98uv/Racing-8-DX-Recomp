@@ -12,7 +12,7 @@ from flow_decode import decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
                              closed_branch_region, indirect_origin,
-                             prove_zero_extended_before, recover_shared_switch)
+                             prove_zero_extended_before, recover_shared_switch, prove_address_set_before)
 
 def _predecessors(edges):
     # Edges from each source are contiguous. Single-parent tuples avoid a
@@ -56,7 +56,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if kind!='fallthrough':leaders.add(dst)
         if kind=='call':functions.add(dst)
     # Repeat reachability as new proven indirect destinations appear.
-    recovered={}; recovered_tables={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
+    recovered={}; recovered_tables={}; recovered_sets={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
         for count in (5,6,7,8,9):
@@ -90,6 +90,11 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         # Require every known predecessor path to prove the same address.
         dst=prove_address_before(pc,seen[pc]['operands']['rn'],seen,predecessors,roots)
         return dst if dst is not None and executable_pc(dst) else None
+    def indirect_set(pc, predecessors):
+        if relocations.overlap(pc,4):return None
+        targets=prove_address_set_before(pc,seen[pc]['operands']['rn'],seen,predecessors,roots,
+                                         relocations=relocations)
+        return targets if targets is not None and all(executable_pc(t) for t in targets) else None
     while True:
         while queue:
             pc=queue.popleft();queued.remove(pc)
@@ -127,14 +132,21 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         predecessors=_predecessors(edges)
         added=False
         for pc in sorted(indirect_pcs):
-            if pc in recovered or pc in recovered_tables:continue
+            if pc in recovered or pc in recovered_tables or pc in recovered_sets:continue
             ins=seen[pc]
             dst=indirect_target(pc,predecessors)
             if dst is not None:
                 recovered[pc]=dst
                 add(pc,dst,'call' if ins['flow']=='indirect_call' else 'branch')
                 added=True
-            elif ins['flow']=='indirect':
+            else:
+                targets=indirect_set(pc,predecessors)
+                if targets is not None:
+                    recovered_sets[pc]=targets
+                    for target in targets:add(pc,target,'call' if ins['flow']=='indirect_call' else 'branch')
+                    added=True
+                    continue
+            if dst is None and ins['flow']=='indirect':
                 targets=switch_targets(pc,predecessors)
                 if targets is not None:
                     recovered_tables[pc]=targets
@@ -153,7 +165,11 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if switch_targets(pc,predecessors)!=targets:
             edges[pc]=[e for e in edges[pc] if e['kind']!='branch' or e['target'] not in targets]
             del recovered_tables[pc]
-    resolved_pcs=recovered.keys()|recovered_tables.keys()
+    for pc,targets in list(recovered_sets.items()):
+        if indirect_set(pc,predecessors)!=targets:
+            edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target'] not in targets]
+            del recovered_sets[pc]
+    resolved_pcs=recovered.keys()|recovered_tables.keys()|recovered_sets.keys()
     unresolved=[u for u in unresolved if not (u['pc'] in resolved_pcs and u['kind'] in ('indirect','indirect_call'))]
     # Split at every target, including a target into a previously scanned block.
     predecessors=None
@@ -203,6 +219,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
                 recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
                 recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
+                recovered_target_sets=[dict(pc=p,targets=t) for p,t in sorted(recovered_sets.items())],
                 relocation_backed_plt=sorted(plt,key=lambda x:x['pc']),
                 inline_link_literals=sorted(inline_link,key=lambda x:x['pc']),
                 proven_nonreturn_calls=sorted(nonreturn_calls,key=lambda x:x['pc']),
