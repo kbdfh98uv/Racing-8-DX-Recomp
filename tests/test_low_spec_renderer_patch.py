@@ -74,6 +74,12 @@ def main():
         # Build the exact budget policy from the integration patch (not a copy).
         graphics = 'src/core/arm/recomp/graphics/GraphicsBudget.h'
         bridge = (patches / '0049-native-device-context.patch').read_text()
+        rt_bridge = section(bridge, 'src/core/arm/recomp/graphics/DeviceContextBridge.cpp')
+        rt_bridge = rt_bridge[rt_bridge.index('+namespace RT = RenderTargetBudget;'):]
+        assert 'base + RT::StrideSite' in rt_bridge
+        assert 'RT::MatchesSignatures(read)' in rt_bridge
+        assert 'Write16(' not in rt_bridge and 'TrapReturn(' not in rt_bridge
+        assert '+    return 0;\n+}' in rt_bridge  # no effective mode before early-site proof
         apply('graphics-budget.patch', section(bridge, graphics))
         apply('render-target-budget.patch', section(bridge, 'src/core/arm/recomp/graphics/RenderTargetBudget.h'))
         for cxx in ('g++', 'clang++'):

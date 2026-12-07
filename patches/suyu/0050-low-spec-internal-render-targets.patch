@@ -35,7 +35,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
      std::unordered_map<u64, MemoryPool> pool_builders;
      std::unordered_map<u64, MemoryPool> pools;
      /// Pools the game has finalized, kept readable for a moment (see the nvnMemoryPoolFinalize hook): key in `pools`, time of the finalize.
-@@ -610,24 +617,42 @@
+@@ -610,24 +617,43 @@
      };
  
      // Texture builders and textures
@@ -53,6 +53,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
 +        return [width](HookContext& ctx, State& s) {
 +            auto& b = s.texture_builders[ctx.x[0]];
 +            (width ? b.width : b.height) = Arg32(ctx, 1);
++            // Effective mode: no RT tracking while the pre-stride hook is unverified.
 +            if (!InternalTargetMode()) return;
 +            const auto change = Core::NativeGameFns::ScaledSetter(ctx, width);
 +            if (!RT::Active(change)) {
@@ -86,7 +87,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
          b.width = Arg32(ctx, 1);
          b.height = Arg32(ctx, 2);
          b.depth = Arg32(ctx, 3);
-@@ -640,17 +665,32 @@
+@@ -640,17 +666,32 @@
      h["nvnTextureInitialize"] = [](HookContext& ctx, State& s) {
          TextureDesc d = s.texture_builders[ctx.x[1]];
          d.valid = true;
@@ -124,7 +125,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
                  auto& bases = it->second.gpu_bases;
                  const u64 derived = gpu - d.offset;
                  const bool agree = std::find(bases.begin(), bases.end(), derived) != bases.end();
-@@ -662,7 +702,10 @@
+@@ -662,7 +703,10 @@
              }
          });
      };
@@ -136,7 +137,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
  
      // Window
      h["nvnWindowBuilderSetTextures"] = [](HookContext& ctx, State& s) {
-@@ -687,15 +730,24 @@
+@@ -687,15 +731,24 @@
      };
  
      // Command recording
@@ -166,7 +167,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
          for (u32 i = 0; i < count && i < 8; ++i) {
              c.MutableEx().colors.push_back(ResolveTexture(ctx, s, Mem(ctx).Read64(ctx.x[2] + i * 8)));
              // NVNtextureView (learned from its setters): word0 = flags (bit0 levels,
-@@ -712,7 +764,8 @@
+@@ -712,7 +765,8 @@
              }
              c.MutableEx().color_levels.push_back(level);
              c.MutableEx().color_view_formats.push_back(view_format);
@@ -176,7 +177,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
              if (KartRe::Enabled() && ctx.x[3]) {
                  static std::atomic<int> shown{0};
                  const u64 view = Mem(ctx).Read64(ctx.x[3] + i * 8);
-@@ -728,15 +781,21 @@
+@@ -728,15 +782,21 @@
                  }
              }
          }
@@ -204,7 +205,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
          Command c{.op = Op::ClearColor};
          c.index = Arg32(ctx, 1);
          for (int i = 0; i < 4; ++i) {
-@@ -754,8 +813,9 @@
+@@ -754,8 +814,9 @@
          Append(s, ctx.x[0], std::move(c));
      };
      // CallCommands is expanded at record time: the nested lists exist already.
@@ -216,7 +217,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
          if (it == s.recording.end()) {
              return;
          }
-@@ -1158,31 +1218,44 @@
+@@ -1158,31 +1219,44 @@
          }
          Append(s, ctx.x[0], std::move(c));
      };
@@ -272,7 +273,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
          Append(s, ctx.x[0], std::move(c));
      };
      h["nvnDeviceSetWindowOriginMode"] = [](HookContext& ctx, State& s) {
-@@ -1294,7 +1367,8 @@
+@@ -1294,7 +1368,8 @@
              RecompHooks::TrapReturn(ctx, [cmdbuf](HookContext& ret) {
                  auto& s = S();
                  std::scoped_lock lock{s.lock};
@@ -282,7 +283,7 @@ diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
                  s.recording_generation.fetch_add(1, std::memory_order_release);
                  if (!node.empty()) {
                      s.recorded_size[cmdbuf] = node.mapped().size();
-@@ -1549,7 +1623,10 @@
+@@ -1549,7 +1624,10 @@
      const Handler& handler = it->second;
      const bool present = name == "nvnQueuePresentTexture";
      const bool replaced = Replaced(name);

@@ -36,23 +36,25 @@ The existing nvnWindowInitialize log reports the actual image count.
 One RGBA8 image is 7.91 MiB at 1920x1080 or 3.52 MiB at 1280x720, before
 alignment, tiling, or other storage overhead.
 
-Internal RT mode (720 or 540) now uses the five supplied callers of
-main+0x680c04, not presentation SetSize2D. The runtime signature requires
-each BL to target the helper, two direct LDRH W1 loads from descriptor
-offsets 8 and 10 into the respective setter calls, and a MOV from an
-argument register into their shared preserved base register.
-A mismatch does not modify guest memory. TRACE=1 logs signature status
-and recognized descriptor extents; no original instruction dump was supplied.
-Only native exclusive mode with the experimental bridge and low-spec enabled
-can modify descriptors. Half-size targets scale by the same ratio (960x540
-to 640x360 or 480x270). Probes 128x128 are never selected. A scoped record
-correlates both setters; only successfully initialized, decoded matching
-2D textures are tagged. The original NVN sizing/alignment is unchanged.
-A descriptor changed at helper entry cannot shrink a pool allocated before
-that entry; actual allocation order and size need a title trace. Pool bytes
-are logged, not represented as individual texture storage size.
+Internal RT mode (720 or 540) is currently fail-closed. The five original
+candidate BL instructions call wrappers at main+0x64a59c, 0x64ae4c and
+0x6827bc, not main+0x680c04. Their exact opcodes and both LDRH W1,[X20]
+setter loads are validated, as are both direct calls to the builder helper
+(0x680b90 for sizing and 0x634aec for initialization). The stride calculation
+starts at 0x680b68, before the sizing call. Writing at the shared helper
+can produce a stale stride and double scaling; 960x540 is ambiguous between
+an original half target and a previously scaled full target.
 
-The four viewport/scissor handlers use per-command-buffer attachment
+The late descriptor write has been removed. KARTRECOMP_LOW_SPEC_RT_TRACE=1
+installs read-only diagnostics for the wrapper callers, dumps the pre-stride
+instruction window, attempts a hook at 0x680b68, and reports sizing versus
+initialization helper extents. A successful signature check is not proof
+that 0x680b68 is an instrumented AOT block or that the pre-stride descriptor
+register/lifetime is known. Until those are verified and a single-write
+scope is implemented, effective RT mode is zero even when 720/540 is
+requested; the DeviceContext budget and double-buffering path are unchanged.
+
+When an effective RT mode becomes available, the four viewport/scissor handlers use per-command-buffer attachment
 provenance. Mixed, unknown or nontrivial views disable scaling. Begin/end
 recording and nested command calls invalidate the bound state. Full original
 rectangles are transformed, already reduced full rectangles are untouched.

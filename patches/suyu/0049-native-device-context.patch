@@ -29,7 +29,7 @@ diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.cpp b/src/core/arm
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,416 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "core/arm/recomp/graphics/DeviceContextBridge.h"
 +
@@ -39,8 +39,7 @@ new file mode 100644
 +#include <array>
 +#include <cstring>
 +#include <limits>
-+#include <mutex>
-+#include <map>
++#include <atomic>
 +#include "core/nvn_host/nvn_host.h"
 +#include "core/arm/recomp/host_hooks.h"
 +#include "core/core.h"
@@ -365,54 +364,8 @@ new file mode 100644
 +namespace Core::NativeGameFns {
 +namespace {
 +namespace RT = RenderTargetBudget;
-+constexpr u64 kRtHelper = 0x680c04, kWidthReturn = 0x680ca0, kHeightReturn = 0x680cb8;
-+struct DescriptorScope { int reg; u64 base; RT::Change change; };
-+std::mutex rt_scope_lock;
-+std::map<std::pair<Core::System*, u64>, DescriptorScope> rt_scopes;
 +
-+// Accept only simple MOV argument -> preserved register and direct LDRH
-+// W1 loads at both supplied setter sites. Unknown code generation fails closed.
-+template <typename Read>
-+int DescriptorRegister(Read read, int& arg) {
-+    const auto source = [&](u64 ret, unsigned offset) {
-+        if (!RT::IsIndirectCall(read(ret - 4))) return -1;
-+        int reg = -1;
-+        for (u64 at = ret - 8; at >= ret - 20; at -= 4) {
-+            const int r = RT::LoadBase(read(at), offset);
-+            if (r >= 0) {
-+                if (reg >= 0) return -1;
-+                reg = r;
-+            }
-+        }
-+        return reg;
-+    };
-+    const int reg = source(kWidthReturn, 8);
-+    if (reg < 0 || source(kHeightReturn, 10) != reg) return -1;
-+    u64 moved = 0;
-+    for (u64 at = kRtHelper; at < kRtHelper + 0x28; at += 4) {
-+        const u32 w = read(at);
-+        if ((w & 0x7c000000) == 0x14000000 || (w & 0xff000010) == 0x54000000 ||
-+            (w & 0x7e000000) == 0x34000000 || (w & 0x7e000000) == 0x36000000 ||
-+            (w & 0xfe000000) == 0xd6000000) break;
-+        const int a = RT::MoveArg(w, reg);
-+        if (a >= 0) {
-+            if (moved) return -1;
-+            moved = at;
-+            arg = a;
-+        }
-+    }
-+    if (!moved) return -1;
-+    for (u64 at = moved + 4; at < kHeightReturn; at += 4) {
-+        const u32 w = read(at);
-+        if ((w & 31) == static_cast<u32>(reg) ||
-+            ((w & 0x3a400000) == 0x28400000 && ((w >> 10) & 31) == static_cast<u32>(reg)))
-+            return -1;
-+    }
-+    return reg;
-+}
-+} // namespace
-+
-+unsigned InternalTargetMode() {
++unsigned RequestedTargetMode() {
 +    static const unsigned mode = [] {
 +        const char* scale = std::getenv("KARTRECOMP_LOW_SPEC_RT");
 +        return Flag("KARTRECOMP_LOW_SPEC") && Flag("KARTRECOMP_NATIVE_DEVICE_CONTEXT") &&
@@ -421,69 +374,75 @@ new file mode 100644
 +    }();
 +    return mode;
 +}
++} // namespace
++
++unsigned InternalTargetMode() {
++    // Fail closed until the pre-stride descriptor register, its lifetime across
++    // sizing/initialization, and the AOT entry at StrideSite are proven.
++    // Never scale at BuilderHelper: the original calls it twice per texture.
++    return 0;
++}
 +
 +void InstallInternalTargetHooks(std::span<const u8> image, u64 base) {
-+    if (!InternalTargetMode() && !Flag("KARTRECOMP_LOW_SPEC_RT_TRACE")) return;
-+    if (image.size() < 0xad47c8) return;
++    const auto requested = RequestedTargetMode();
++    const bool trace = Flag("KARTRECOMP_LOW_SPEC_RT_TRACE");
++    if (!requested && !trace) return;
++    if (image.size() < RT::RequiredImageSize ||
++        base > std::numeric_limits<u64>::max() - RT::RequiredImageSize) {
++        LOG_INFO(Core_ARM, "N100 RT: image range mismatch; no guest writes");
++        return;
++    }
 +    const auto read = [&](u64 at) {
 +        u32 w;
 +        std::memcpy(&w, image.data() + at, sizeof w);
 +        return w;
 +    };
-+    int arg = -1;
-+    const int reg = DescriptorRegister(read, arg);
-+    if (reg < 0) {
-+        LOG_INFO(Core_ARM, "N100 RT: descriptor signature mismatch; no guest writes");
++    if (!RT::MatchesSignatures(read)) {
++        LOG_INFO(Core_ARM, "N100 RT: NSO signature mismatch; no guest writes");
 +        return;
 +    }
-+    for (const u64 site : {0x713738ULL, 0x714afcULL, 0xad47c4ULL, 0xac162cULL, 0xac184cULL})
-+        if (!RT::CallsHelper(site, read(site))) {
-+            LOG_INFO(Core_ARM, "N100 RT: helper caller signature mismatch; no guest writes");
-+            return;
-+        }
-+    RecompHooks::Install(base + kRtHelper, [base, reg, arg](HookContext& ctx) {
-+        const u64 lr = ctx.x[30];
-+        if (lr < base + 4 || !RT::Candidate(lr - base - 4)) return false;
-+        auto& mem = ctx.system.ApplicationMemory();
-+        const u64 desc = ctx.x[arg];
-+        if (!desc || desc > std::numeric_limits<u64>::max() - 12 ||
-+            !mem.IsValidVirtualAddressRange(desc, 12)) return false;
-+        const RT::Extent before{mem.Read16(desc + 8), mem.Read16(desc + 10)};
-+        const auto change = RT::Plan(InternalTargetMode(), lr - base - 4, before);
-+        if (Flag("KARTRECOMP_LOW_SPEC_RT_TRACE"))
-+            LOG_INFO(Core_ARM, "N100 RT: helper caller {:#x}, descriptor x{}, {}x{} -> {}x{}",
-+                     lr - base - 4, arg, before.width, before.height, change.to.width, change.to.height);
-+        if (!RT::Active(change)) return false;
-+        const auto key = std::make_pair(&ctx.system, desc);
-+        {
-+            std::scoped_lock lock{rt_scope_lock};
-+            if (!rt_scopes.emplace(key, DescriptorScope{reg, base, change}).second) return false;
-+        }
-+        RecompHooks::TrapReturn(ctx, [key, lr](HookContext& ret) {
-+            std::scoped_lock lock{rt_scope_lock};
-+            rt_scopes.erase(key);
-+            ret.x[30] = lr;
-+        });
-+        if (ctx.x[30] == lr) {
-+            std::scoped_lock lock{rt_scope_lock};
-+            rt_scopes.erase(key);
++    LOG_INFO(Core_ARM, "N100 RT: NSO signatures accepted; requested mode {}, early scaling not certified; no guest writes", requested);
++    if (!trace) return;
++    // Capture the exact pre-stride instruction window even when the existing
++    // generated AOT module cannot dispatch a hook at this interior address.
++    for (u64 at = RT::StrideSite; at <= RT::SizingCall; at += 4)
++        LOG_INFO(Core_ARM, "N100 RT: stride signature main+{:#x} = {:#010x}", at, read(at));
++
++    // The five original callsites call three wrappers, NOT BuilderHelper.
++    for (const auto& call : RT::CandidateCalls) {
++        RecompHooks::Install(base + call.target, [base, call](HookContext& ctx) {
++            if (ctx.x[30] == base + call.site + 4)
++                LOG_INFO(Core_ARM, "N100 RT: candidate main+{:#x}, sp {:#x}, x0 {:#x}, x1 {:#x}",
++                         call.site, ctx.x[31], ctx.x[0], ctx.x[1]);
 +            return false;
-+        }
-+        mem.Write16(desc + 8, static_cast<u16>(change.to.width));
-+        mem.Write16(desc + 10, static_cast<u16>(change.to.height));
++        });
++    }
++    RecompHooks::Install(base + RT::StrideSite, [](HookContext& ctx) {
++        static std::atomic<unsigned> hits{0};
++        if (hits.fetch_add(1, std::memory_order_relaxed) < 64)
++            LOG_INFO(Core_ARM, "N100 RT: pre-stride hit sp {:#x}, lr {:#x}, x0 {:#x}, x1 {:#x}, x19 {:#x}, x20 {:#x}",
++                     ctx.x[31], ctx.x[30], ctx.x[0], ctx.x[1], ctx.x[19], ctx.x[20]);
 +        return false;
 +    });
-+    LOG_INFO(Core_ARM, "N100 RT: helper signature accepted, descriptor x{} -> x{}", arg, reg);
++    RecompHooks::Install(base + RT::BuilderHelper, [base](HookContext& ctx) {
++        const auto lr = ctx.x[30];
++        const bool sizing = lr == base + RT::SizingCall + 4;
++        if (!sizing && lr != base + RT::InitCall + 4) return false;
++        static std::atomic<unsigned> hits{0};
++        if (hits.fetch_add(1, std::memory_order_relaxed) >= 128) return false;
++        const u64 desc = ctx.x[0];
++        auto& mem = ctx.system.ApplicationMemory();
++        if (!desc || desc > std::numeric_limits<u64>::max() - 12 ||
++            !mem.IsValidVirtualAddressRange(desc, 12)) return false;
++        LOG_INFO(Core_ARM, "N100 RT: {} helper, desc {:#x}, builder {:#x}, sp {:#x}, {}x{}",
++                 sizing ? "sizing" : "initialize", desc, ctx.x[1], ctx.x[31],
++                 mem.Read16(desc + 8), mem.Read16(desc + 10));
++        return false;
++    });
 +}
 +
-+RT::Change ScaledSetter(HookContext& ctx, bool width) {
-+    if (!InternalTargetMode()) return {};
-+    std::scoped_lock lock{rt_scope_lock};
-+    for (const auto& [key, scope] : rt_scopes) {
-+        if (key.first != &ctx.system || ctx.x[scope.reg] != key.second ||
-+            ctx.x[30] != scope.base + (width ? kWidthReturn : kHeightReturn)) continue;
-+        if (RT::SetterMatches(scope.change, width, static_cast<u32>(ctx.x[1]))) return scope.change;
-+    }
++RT::Change ScaledSetter(HookContext&, bool) {
++    // No provenance may be published from an unmodified descriptor.
 +    return {};
 +}
 +} // namespace Core::NativeGameFns
@@ -541,7 +500,7 @@ diff --git a/src/core/arm/recomp/graphics/RenderTargetBudget.h b/src/core/arm/re
 new file mode 100644
 --- /dev/null
 +++ b/src/core/arm/recomp/graphics/RenderTargetBudget.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,91 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <cstdint>
@@ -552,8 +511,42 @@ new file mode 100644
 +struct Extent { std::uint32_t width{}, height{}; constexpr bool operator==(const Extent&) const = default; };
 +struct Change { Extent from{}, to{}; constexpr bool operator==(const Change&) const = default; };
 +constexpr unsigned Mode(std::string_view value) { return value == "720" ? 720 : value == "540" ? 540 : 0; }
++struct CallSignature { std::uint64_t site; std::uint32_t word; std::uint64_t target; };
++inline constexpr CallSignature CandidateCalls[] = {
++    {0x713738, 0x97fcdb99, 0x64a59c}, {0x714afc, 0x97fcd6a8, 0x64a59c},
++    {0xad47c4, 0x97edd9a2, 0x64ae4c}, {0xac162c, 0x97ef0464, 0x6827bc},
++    {0xac184c, 0x97ef03dc, 0x6827bc},
++};
++inline constexpr std::uint64_t StrideSite = 0x680b68, BuilderHelper = 0x680c04;
++inline constexpr std::uint64_t SizingCall = 0x680b90, InitCall = 0x634aec;
++inline constexpr std::uint64_t WidthLoad = 0x680c8c, HeightLoad = 0x680ca4;
++inline constexpr std::uint64_t RequiredImageSize = 0xad47c8;
++constexpr std::uint64_t BlTarget(std::uint64_t site, std::uint32_t w) {
++    if ((w & 0xfc000000) != 0x94000000) return 0;
++    const auto imm = static_cast<std::int64_t>(w & 0x03ffffff);
++    const auto delta = (imm & 0x02000000) ? imm - 0x04000000 : imm;
++    return static_cast<std::uint64_t>(static_cast<std::int64_t>(site) + 4 * delta);
++}
 +constexpr bool Candidate(std::uint64_t site) {
-+    return site == 0x713738 || site == 0x714afc || site == 0xad47c4 || site == 0xac162c || site == 0xac184c;
++    for (const auto& c : CandidateCalls) if (site == c.site) return true;
++    return false;
++}
++constexpr bool MatchesCandidateCall(std::uint64_t site, std::uint32_t word) {
++    for (const auto& c : CandidateCalls)
++        if (site == c.site) return word == c.word && BlTarget(site, word) == c.target;
++    return false;
++}
++constexpr bool MatchesSetterLoads(std::uint32_t width, std::uint32_t height) {
++    // Exact LDRH W1,[X20,#8] and LDRH W1,[X20,#10].
++    return width == 0x79401281 && height == 0x79401681;
++}
++template <typename Read>
++constexpr bool MatchesSignatures(Read read) {
++    for (const auto& c : CandidateCalls)
++        if (!MatchesCandidateCall(c.site, read(c.site))) return false;
++    return MatchesSetterLoads(read(WidthLoad), read(HeightLoad)) &&
++           BlTarget(SizingCall, read(SizingCall)) == BuilderHelper &&
++           BlTarget(InitCall, read(InitCall)) == BuilderHelper;
 +}
 +constexpr Change Plan(unsigned mode, std::uint64_t site, Extent e) {
 +    if (!Candidate(site) || (mode != 720 && mode != 540)) return {};
@@ -565,25 +558,6 @@ new file mode 100644
 +    return {e,out};
 +}
 +constexpr bool Active(Change c) { return c.from.width && c.from.height && c.to.width && c.to.height && c.from != c.to; }
-+constexpr bool IsIndirectCall(std::uint32_t w) { return (w & 0xfffffc1f) == 0xd63f0000; }
-+constexpr bool CallsHelper(std::uint64_t site, std::uint32_t w) {
-+    if (!Candidate(site) || (w & 0xfc000000) != 0x94000000) return false;
-+    const auto imm = static_cast<std::int64_t>(w & 0x03ffffff);
-+    const auto delta = (imm & 0x02000000) ? imm - 0x04000000 : imm;
-+    return static_cast<std::int64_t>(site) + 4 * delta == 0x680c04;
-+}
-+// LDRH W1,[Xn,#byte_offset]. Only a preserved register may identify a
-+// descriptor at the resolved NVN function entry.
-+constexpr int LoadBase(std::uint32_t w, unsigned offset) {
-+    if ((w & 0xffc0001f) != 0x79400001 || ((w >> 10) & 0xfff) * 2 != offset) return -1;
-+    const int reg = (w >> 5) & 31;
-+    return reg >= 19 && reg <= 28 ? reg : -1;
-+}
-+constexpr int MoveArg(std::uint32_t w, int reg) {
-+    if ((w & 0xffe0ffe0) != 0xaa0003e0 || static_cast<int>(w & 31) != reg) return -1;
-+    const int src = (w >> 16) & 31;
-+    return src <= 7 ? src : -1;
-+}
 +constexpr bool SetterMatches(Change c, bool width, std::uint32_t value) {
 +    return Active(c) && value == (width ? c.to.width : c.to.height);
 +}
