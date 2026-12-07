@@ -73,7 +73,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             roots=[]; root_info=None
             if root_index is not None:
                 roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
-            graph=discover(im,max_instructions=max_instructions,extra_roots=roots)
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False)
             coverage=coverage_summary(im,graph)
             if check_relocations and relocation_error is None:
                 graphs[name]=(array('Q',(i['pc'] for i in graph['instructions'])),graph['relocation_backed_plt'])
