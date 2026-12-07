@@ -62,7 +62,34 @@ def main():
         apply('vertex-layout-cache.patch', (patches / '0040-low-spec-vertex-layout-cache.patch').read_text())
         apply('pipeline-prebuild-settle.patch', (patches / '0041-low-spec-pipeline-prebuild-settle.patch').read_text())
         apply('readonly-upload-reuse.patch', (patches / '0042-low-spec-readonly-upload-reuse.patch').read_text())
+        apply('descriptor-sync-reuse.patch', (patches / '0043-low-spec-descriptor-sync-reuse.patch').read_text())
         source = (root / RENDERER).read_text()
+        descriptor_fixture = (ROOT / 'tests/descriptor_sync_fixture.cpp').read_text()
+        for marker, start, end in (
+            ('EXACT_BINDERS', '    void BindDrawDescriptorSet(', '    bool DrawImpl('),
+            ('EXACT_WAIT', '    void WaitPrevFrame()', '    /// Hands the GPU'),
+            ('EXACT_FSR', '    void FsrRun(', '    /// FSR 1 at the upscale point'),
+        ):
+            begin = source.index(start)
+            finish = source.index(end, begin)
+            descriptor_fixture = descriptor_fixture.replace('/* ' + marker + ' */', source[begin:finish])
+        descriptor_test = root / 'descriptor_sync.cpp'
+        descriptor_test.write_text(descriptor_fixture)
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(descriptor_test), '-o', str(root / 'descriptor_sync_test')], check=True)
+        desc_options = dict(os.environ)
+        for name in ('KARTRECOMP_NATIVE_PUSH_REUSE', 'KARTRECOMP_NATIVE_FSR_FLIGHT_SETS',
+                     'KARTRECOMP_NATIVE_NO_BIND_REUSE'):
+            desc_options.pop(name, None)
+        for mode in ('baseline', 'reuse', 'force'):
+            env_desc = dict(desc_options)
+            if mode != 'baseline':
+                env_desc.update(KARTRECOMP_NATIVE_PUSH_REUSE='1', KARTRECOMP_NATIVE_FSR_FLIGHT_SETS='1')
+            if mode == 'force':
+                env_desc['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
+            subprocess.run([str(root / 'descriptor_sync_test')], env=env_desc, check=True, timeout=120)
+        assert 'if (!fsr_barrier_done) MemoryBarrier();' in source
+        print('Descriptor and synchronization tests PASS (three modes, FSR allocation fallback)')
         assert 'snapshot_uploads.Clear();' in source and 'shadow_uploads.Clear();' in source
         assert 'shadow_uploads.Invalidate(c.address);' in source and 'last_index_upload.Clear();' in source
         assert 'reuse && read_ok ? last_index_upload.Find' in source
@@ -451,16 +478,17 @@ int main() {
         dyn_env['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
         subprocess.run([str(root / 'dynamic_test')], env=dyn_env, check=True)
         assert 'BindDrawDescriptorSet(prog->layout, set);' in source
-        assert 'if (prog->push) {\n            InvalidateDrawDescriptorSet();' in source
+        assert 'if (prog->push) {\n            PushDrawDescriptors(prog->layout, writes);' in source
         assert 'put(&w.descriptorCount, sizeof(w.descriptorCount));' in source
         assert 'sizeof(VkDescriptorImageInfo)' not in source[source.index('std::string& key = draw_descriptor_key;'):source.index('if (const auto it = descriptor_cache.find(key);')]
         desc_begin = source.index('    void BindDrawDescriptorSet(')
-        desc_end = source.index('    bool DrawImpl(', desc_begin)
+        desc_end = source.index('    // Only ordinary consecutive pushes', desc_begin)
         desc_helpers = source[desc_begin:desc_end]
         desc_test = root / 'desc_test.cpp'
         desc_test.write_text(r'''
 #include <cassert>
 #include <cstdlib>
+#include <string>
 using VkPipeline = unsigned;
 using VkPipelineLayout = unsigned;
 using VkDescriptorSet = unsigned;
@@ -472,6 +500,7 @@ struct Harness {
     struct { unsigned valid = 0; } draw_dynamic;
     VkPipelineLayout last_draw_descriptor_layout = 0;
     VkDescriptorSet last_draw_descriptor_set = 0;
+    std::string last_push_descriptor_key;
     struct Api {
         unsigned pipeline_calls = 0, descriptor_calls = 0;
         void vkCmdBindPipeline(unsigned, unsigned, VkPipeline) { ++pipeline_calls; }
@@ -565,7 +594,7 @@ int main() {
         subprocess.run([str(root / 'bind_test')], env=env_bind, check=True)
         env_bind['KARTRECOMP_NATIVE_NO_BIND_REUSE'] = '1'
         subprocess.run([str(root / 'bind_test')], env=env_bind, check=True)
-        assert 'highest = HighestIndex16(index_scratch.data(), count);' in source
+        assert 'highest = HighestIndex16(index_data, count);' in source
         begin = source.index('static u32 HighestIndex16(')
         end = source.index('\n}', begin) + len('\n}')
         scan = source[begin:end]
