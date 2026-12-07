@@ -172,3 +172,7 @@ Added ten vector instruction families (SMAX/SMIN/UMAX/UMIN/ABS/NEG/CNT/NOT/CLZ/C
 Added SQADD/UQADD/SQSUB/UQSUB and SSHL/USHL vector forms, unsigned overflow-safe lowering and sticky QC, with differential edge/random fixtures. Verified representative instruction encodings with Clang AArch64 assembler; full synthetic CI pending. No live title execution.
 
 Phases 09–11 follow-up: added ten widening/narrowing NEON families including *2 variants and sticky QC. Representative encodings cross-checked with Clang AArch64 assembler; edge/random Python-reference native fixtures cover overlap, upper-half semantics and reserved arrangements. CI pending.
+
+### Phases 09–11: immediate NEON shifts
+
+[108/108 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47720282090) for prior saturating and widening/narrowing operations. Added eleven immediate shift families including rounded, accumulated and bit-insert forms; checked representative encodings with Clang AArch64 assembler. All legal immediate counts decoded in fixtures, with representative edge counts compiled and compared against Python integer semantics. CI pending. No title execution or renderer changes.

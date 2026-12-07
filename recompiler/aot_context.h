@@ -139,6 +139,36 @@ static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* Immediate vector shifts. Rounded right shift uses the discarded top
+ * bit instead of adding a rounding bias that might overflow a 64-bit lane.
+ * Arithmetic shifts use explicit sign fill; shifts by the full width
+ * never evaluate a C shift with count >= 64. */
+static inline void aot_vec_shift_imm(GuestContext*c,unsigned rd,unsigned rn,unsigned total,unsigned bytes,unsigned n,unsigned op) {
+    uint64_t result[2]={0,0};
+    const unsigned bits=bytes*8;
+    const uint64_t mask=UINT64_MAX>>(64-bits),sign=UINT64_C(1)<<(bits-1);
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),d=aot_lane(c->vreg[rd],bytes,i),v=0;
+        if(op==0||op==9){
+            v=(a<<n)&mask;
+            if(op==9)v|=d&((UINT64_C(1)<<n)-1);
+        }else if(op==10){
+            uint64_t low=n==bits?0:mask>>n;
+            v=(d&(mask^low))|(n==bits?0:a>>n);
+        }else{
+            const int signed_shift=(op==1||op==3||op==5||op==7);
+            const int rounded=(op==3||op==4||op==7||op==8);
+            const int accumulate=op>=5;
+            const int negative=signed_shift&&(a&sign);
+            if(n==bits)v=negative?mask:0;
+            else {v=a>>n;if(negative)v|=mask^(mask>>n);}
+            if(rounded)v+=(a>>(n-1))&1;
+            if(accumulate)v+=d;
+        }
+        aot_set_lane(result,bytes,i,v&mask);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 /* Widen from either 64-bit half; narrowing *2 preserves the destination's
  * low 64 bits. Local result storage permits source/destination overlap. */
 static inline void aot_vec_widen(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned bytes,int upper,unsigned op) {

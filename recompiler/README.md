@@ -183,3 +183,5 @@ Phases 09–11: NEON integer SMAX/SMIN/UMAX/UMIN and ABS/NEG/CNT/NOT/CLZ/CLS now
 Phases 09–11: vector SQADD/UQADD/SQSUB/UQSUB and SSHL/USHL now decode and lower for all legal 8/16/32/64-bit arrangements, including sticky FPSR.QC and signed low-byte shift counts. Differential fixtures cover saturation, overshifts, aliasing, inactive high-half zeroing and unchanged NZCV. No rounded/saturating shift or scalar saturating forms claimed.
 
 Phases 09–11: widening SADDL/UADDL/SSUBL/USUBL/SMULL/UMULL and narrowing XTN/SQXTN/UQXTN/SQXTUN, including upper-half *2 forms. Sticky QC, preserved low half for narrow *2, alias-safe results, bounded shifts and unsigned arithmetic. No scalar narrowing or other widening families claimed.
+
+Phases 09–11: immediate vector SHL/SSHR/USHR/SRSHR/URSHR/SSRA/USRA/SRSRA/URSRA/SLI/SRI. All valid immediate counts decoded; full-width shifts and rounded 64-bit lanes avoid undefined shifts and rounding overflow. Alias-safe, preserved flags. Representative encodings checked with Clang AArch64 assembler; differential native edge tests added.

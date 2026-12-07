@@ -207,6 +207,21 @@ def decode(w, pc):
         size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
         if not (size==8 and (total==8 or integer[key]=='MUL')):
             return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # AdvSIMD immediate shifts; immh determines lane width, immb the count.
+    key=w&0xbf80fc00
+    shifts={0x0f005400:'SHL',0x0f000400:'SSHR',0x2f000400:'USHR',
+            0x0f002400:'SRSHR',0x2f002400:'URSHR',0x0f001400:'SSRA',
+            0x2f001400:'USRA',0x0f003400:'SRSRA',0x2f003400:'URSRA',
+            0x2f005400:'SLI',0x2f004400:'SRI'}
+    if key in shifts:
+        imm=(w>>16)&127
+        if imm>=8:
+            bits=1<<(imm.bit_length()-1);total=16 if w&(1<<30) else 8
+            if bits<64 or total==16:
+                kind=shifts[key]
+                amount=imm-bits if kind in ('SHL','SLI') else 2*bits-imm
+                return Instruction('VSHIFT_IMM',{'rd':rd,'rn':rn,'lane':bits//8,
+                    'bytes':total,'kind':kind,'amount':amount})
     # Widening arithmetic and narrowing, with Q selecting the upper variant.
     key=w&0xbf20fc00
     widen={0x0e200000:'SADDL',0x2e200000:'UADDL',0x0e202000:'SSUBL',

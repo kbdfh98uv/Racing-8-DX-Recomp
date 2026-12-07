@@ -113,6 +113,9 @@ def lower(ins):
         else:
             kind=('ADD','SUB','MUL').index(o['kind'])
             out.append(f'aot_vec_int(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VSHIFT_IMM':
+        kind=('SHL','SSHR','USHR','SRSHR','URSHR','SSRA','USRA','SRSRA','URSRA','SLI','SRI').index(o['kind'])
+        out.append(f'aot_vec_shift_imm(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{o["amount"]},{kind});')
     elif op=='VWIDEN':
         kind=('SADDL','UADDL','SSUBL','USUBL','SMULL','UMULL').index(o['kind'])
         out.append(f'aot_vec_widen(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["lane"]},{int(o["upper"])},{kind});')
