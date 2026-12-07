@@ -611,6 +611,49 @@ static inline uint32_t aot_excl_store(GuestContext*c,uint64_t addr,unsigned size
     if(!h||!h->excl_store||(addr&(size-1))){c->halted=2;return 1;}
     return h->excl_store(h->user,addr,size,value);
 }
+/* ABI6 pair callbacks are beyond the experimental six-field prefix.
+ * A host must explicitly attest to the extended layout, or provide the
+ * full pinned production ABI. Never read the tail of an unnegotiated prefix.
+ * Size is per register, and the entire pair has one reservation. */
+typedef void (*PairLoad)(void*,uint64_t,uint32_t,uint64_t*,uint64_t*);
+typedef uint32_t (*PairStore)(void*,uint64_t,uint32_t,uint64_t,uint64_t);
+typedef struct {
+    HostMemoryPrefix prefix;
+    uint64_t (*read_cntpct)(void*);
+    PairLoad load_pair;
+    PairStore store_pair;
+} HostMemoryPairPrefix;
+_Static_assert(offsetof(HostMemoryPairPrefix,load_pair)==56,"ABI6 pair load");
+_Static_assert(offsetof(HostMemoryPairPrefix,store_pair)==64,"ABI6 pair store");
+_Static_assert(sizeof(HostMemoryPairPrefix)==72,"ABI6 pair prefix size");
+static inline unsigned aot_pair_layout(uint32_t load,uint32_t store,uint32_t bytes) {
+    return load==offsetof(HostMemoryPairPrefix,load_pair)&&
+           store==offsetof(HostMemoryPairPrefix,store_pair)&&bytes==sizeof(HostMemoryPairPrefix);
+}
+static inline int aot_pair_address(GuestContext*c,unsigned ready,uint64_t addr,unsigned size) {
+    if(!ready||!c->host_mem||(size!=4&&size!=8)||(addr&(2*size-1))||
+       addr>UINT64_MAX-(2*size-1)){c->halted=2;return 0;}
+    return 1;
+}
+static inline int aot_excl_load_pair(GuestContext*c,unsigned ready,uint64_t addr,unsigned size,uint64_t*lo,uint64_t*hi) {
+    if(!aot_pair_address(c,ready,addr,size))return 0;
+    HostMemoryPairPrefix h;
+    memcpy(&h,c->host_mem,sizeof h);
+    if(!h.load_pair){c->halted=2;return 0;}
+    h.load_pair(h.prefix.user,addr,size,lo,hi);
+    return !c->halted;
+}
+static inline int aot_excl_store_pair(GuestContext*c,unsigned ready,uint64_t addr,unsigned size,uint64_t lo,uint64_t hi,uint32_t*status) {
+    if(!aot_pair_address(c,ready,addr,size))return 0;
+    HostMemoryPairPrefix h;
+    memcpy(&h,c->host_mem,sizeof h);
+    if(!h.store_pair){c->halted=2;return 0;}
+    if(size==4){lo=(uint32_t)lo;hi=(uint32_t)hi;}
+    uint32_t r=h.store_pair(h.prefix.user,addr,size,lo,hi);
+    if(c->halted)return 0;
+    if(r>1){c->halted=2;return 0;}
+    *status=r;return 1;
+}
 static inline void aot_clear_excl(GuestContext*c) {
     const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
     if(!h||!h->clear_excl){c->halted=2;return;}

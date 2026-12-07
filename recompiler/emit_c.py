@@ -169,6 +169,17 @@ def lower(ins):
         else:
             out.append(f'aot_store(c,address,{min(size,8)},c->vreg[{rt}][0]);if(c->halted)return;')
             if size==16:out.append(f'aot_store(c,address+8,8,c->vreg[{rt}][1]);if(c->halted)return;')
+    elif op in ('LDXP','LDAXP','STXP','STLXP'):
+        size=o['bytes'];width=size*8
+        out.append(f'uint64_t address={reg(o["rn"],64,True)};')
+        if op in ('LDXP','LDAXP'):
+            out.append(f'uint64_t lo=0,hi=0;if(!aot_excl_load_pair(c,pair_host_ready,address,{size},&lo,&hi))return;')
+            if op=='LDAXP':out.append('atomic_thread_fence(memory_order_acquire);')
+            out.extend((wr(o['rt'],'lo',width),wr(o['rt2'],'hi',width)))
+        else:
+            if op=='STLXP':out.append('atomic_thread_fence(memory_order_release);')
+            out.append(f'uint32_t status=0;if(!aot_excl_store_pair(c,pair_host_ready,address,{size},{reg(o["rt"],width)},{reg(o["rt2"],width)},&status))return;')
+            out.append(wr(o['rs'],'status',32))
     elif op in ('LDXR','LDAXR','STXR','STLXR','LDAR','STLR'):
         size=o['bytes'];width=64 if size==8 else 32
         out.append(f'uint64_t address={reg(o["rn"],64,True)}; if(address&{size-1}){{c->halted=2;return;}}')
@@ -261,6 +272,9 @@ def generate(image, roots=(), production_candidate=False):
           'static uint32_t guard_generation=UINT32_MAX;',
           'static unsigned guard_enabled, guard_host_v2;',
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
+    has_pair=any(i['op'] in ('LDXP','LDAXP','STXP','STLXP') for i in graph['instructions'])
+    if has_pair:
+        code.append('static unsigned pair_host_ready='+str(int(production_candidate))+';')
     if production_candidate:
         code.append('static unsigned candidate_gg, candidate_fm, candidate_base;')
     # Emit a compiled native function per basic block. An entry selector
@@ -333,6 +347,8 @@ def generate(image, roots=(), production_candidate=False):
            '        Block b=recomp_image_lookup(c->pc);if(!b)return;',
            '        b(raw);',
            '    }','}']
+    if has_pair:
+        code.append('API unsigned kart_aot_experimental_pair_v1(uint32_t load,uint32_t store,uint32_t bytes){pair_host_ready=aot_pair_layout(load,store,bytes);return pair_host_ready;}')
     if production_candidate:
         # No claim of complete FPX1/DM1 or GW1 no-per-block-check mode.
         # Candidate modules keep GG1 checks active, even with whole-image verification.

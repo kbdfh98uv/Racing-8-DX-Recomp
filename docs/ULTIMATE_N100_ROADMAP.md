@@ -180,3 +180,7 @@ Phases 09–11 follow-up: added ten widening/narrowing NEON families including *
 ### Phases 09–11: NEON multiply-accumulate and integer reductions
 
 Added eighteen vector instruction families for MAC, pairwise and across-vector reductions, including widening upper-half variants. Representative encodings assembled independently with Clang AArch64; native fixtures compare against Python integer references. CI pending. No live game execution or Block 3 changes.
+
+### Phases 09–11: exclusive register pairs
+
+[110/110 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47721731255) for previous NEON MAC/reduction additions. Added LDXP/LDAXP/STXP/STLXP with ABI6 pair callback lowering, explicit experimental extension negotiation, alignment and fault handling, and synthetic C/C++ monitor fixture. No changes to Block 3 runtime. Pair callbacks still need wiring in the experimental runner; static CI pending.
