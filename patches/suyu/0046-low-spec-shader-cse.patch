@@ -1,0 +1,165 @@
+diff --git a/src/core/nvn_host/low_spec_shader_cse.h b/src/core/nvn_host/low_spec_shader_cse.h
+new file mode 100644
+--- /dev/null
++++ b/src/core/nvn_host/low_spec_shader_cse.h
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <type_traits>
++#include <unordered_map>
++#include <vector>
++#include <algorithm>
++
++namespace KartRecomp::LowSpec {
++// Same-block, short-window CSE only. No floating point, memory, texture,
++// subgroup, or flag-producing operations. No reassociation or operand swapping.
++template <typename Opcode, typename Program, typename Value>
++std::size_t EliminateLocalIntegerDuplicates(Program& program) {
++    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
++    constexpr std::size_t Window = 8;
++    const auto eligible = [](Opcode op) {
++        switch (op) {
++        case Opcode::IAdd32: case Opcode::ISub32: case Opcode::IMul32:
++        case Opcode::BitwiseAnd32: case Opcode::BitwiseOr32: case Opcode::BitwiseXor32:
++        case Opcode::BitwiseNot32: case Opcode::BitCount32:
++        case Opcode::IEqual: case Opcode::INotEqual:
++        case Opcode::LogicalAnd: case Opcode::LogicalOr: case Opcode::LogicalXor:
++        case Opcode::LogicalNot: return true;
++        default: return false;
++        }
++    };
++    std::size_t removed = 0;
++    for (auto* block : program.blocks) {
++        std::array<Inst*, Window> recent{};
++        std::size_t cursor = 0;
++        for (auto& inst : block->Instructions()) {
++            if (inst.MayHaveSideEffects()) recent.fill(nullptr);
++            Inst* match = nullptr;
++            if (eligible(inst.GetOpcode()) && inst.HasUses() && !inst.HasAssociatedPseudoOperation() &&
++                !inst.MayHaveSideEffects()) {
++                for (std::size_t distance = 1; distance <= Window; ++distance) {
++                    auto* prior = recent[(cursor + Window - distance) % Window];
++                    if (!prior || prior->GetOpcode() != inst.GetOpcode() ||
++                        prior->template Flags<std::uint32_t>() != inst.template Flags<std::uint32_t>() ||
++                        prior->HasAssociatedPseudoOperation() || !prior->HasUses()) continue;
++                    bool same = true;
++                    for (std::size_t i = 0; i < inst.NumArgs(); ++i)
++                        if (prior->Arg(i) != inst.Arg(i)) { same = false; break; }
++                    if (same) { match = prior; break; }
++                }
++                if (match) {
++                    inst.ReplaceUsesWith(Value{match});
++                    ++removed;
++                }
++                recent[cursor] = match ? nullptr : &inst;
++            } else {
++                recent[cursor] = nullptr;
++            }
++            cursor = (cursor + 1) % Window;
++        }
++    }
++    return removed;
++}
++// Diagnostic only: peak number of SSA definitions with a later use in the
++// same block. Ignore phi edge operands and values live across blocks. This is
++// a local scalar-value proxy, NOT a physical register or spill count.
++template <typename Opcode, typename Program>
++std::size_t LocalSsaPeak(Program& program) {
++    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
++    std::size_t peak = 0;
++    for (auto* block : program.blocks) {
++        std::unordered_map<const Inst*, std::size_t> position;
++        std::vector<std::size_t> last;
++        for (auto& inst : block->Instructions()) {
++            position.emplace(&inst, last.size());
++            last.push_back(last.size());
++        }
++        std::size_t at = 0;
++        for (auto& inst : block->Instructions()) {
++            if (inst.GetOpcode() != Opcode::Identity && inst.GetOpcode() != Opcode::Phi) {
++                for (std::size_t i = 0; i < inst.NumArgs(); ++i) {
++                    const auto* def = inst.Arg(i).TryInstRecursive();
++                    const auto found = position.find(def);
++                    if (found != position.end() && found->second < at)
++                        last[found->second] = at;
++                }
++            }
++            ++at;
++        }
++        std::vector<std::size_t> deaths(last.size(), 0);
++        std::size_t live = 0;
++        for (std::size_t i = 0; i < last.size(); ++i) {
++            live -= deaths[i];
++            if (last[i] > i) { ++live; ++deaths[last[i]]; }
++            peak = std::max(peak, live);
++        }
++    }
++    return peak;
++}
++} // namespace KartRecomp::LowSpec
+diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_translate.cpp
+--- a/src/core/nvn_host/shader_translate.cpp
++++ b/src/core/nvn_host/shader_translate.cpp
+@@ --1,7 +-1,10 @@
+
+-#include "core/nvn_host/shader_translate.h"
++#include "core/nvn_host/shader_translate.h"
++#include "core/nvn_host/low_spec_shader_cse.h"
++#include <cstdlib>
++#include <cstdio>
+ 
+ #include <algorithm>
+ #include <exception>
+@@ -23,7 +26,21 @@
+ 
+ namespace Core::NvnHost {
+ namespace {
+-thread_local const std::unordered_map<u32, Shader::TextureType>* t_texture_types = nullptr;
++thread_local const std::unordered_map<u32, Shader::TextureType>* t_texture_types = nullptr;
++
++std::vector<u32> EmitN100Spirv(const Shader::Profile& profile, const Shader::RuntimeInfo& runtime,
++                              Shader::IR::Program& program, Shader::Backend::Bindings& bindings) {
++    using namespace KartRecomp::LowSpec;
++    static const bool enabled = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE"); return v && *v == '1'; }();
++    static const bool stats = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE_STATS"); return v && *v == '1'; }();
++    const auto before = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
++    const auto removed = enabled ? EliminateLocalIntegerDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : 0;
++    const auto after = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
++    auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
++    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu\n",
++                            static_cast<int>(program.stage), removed, before, after, words.size());
++    return words;
++}
+ } // namespace
+ 
+ void SetThreadTextureTypes(const std::unordered_map<u32, Shader::TextureType>* types) {
+@@ -241,7 +258,7 @@
+         Shader::Backend::Bindings bindings;
+         const Shader::Profile profile = DesktopProfile();
+         Shader::RuntimeInfo runtime{};
+-        out.spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
++        out.spirv = EmitN100Spirv(profile, runtime, program, bindings);
+         out.stage = program.stage;
+         out.info = program.info;
+         out.ok = !out.spirv.empty();
+@@ -384,7 +401,7 @@
+             if (st.program.stage == Shader::Stage::VertexB) {
+                 runtime.convert_depth_mode = true; // NVN default depth range is GL-style [-1, 1]
+             }
+-            t.spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, st.program, bindings);
++            t.spirv = EmitN100Spirv(profile, runtime, st.program, bindings);
+             if (st.program.stage == Shader::Stage::VertexB) t.far_plane = DrawsOnFarPlane(t.spirv);
+             // Vertex + fragment only: the vertex stage's position is what reaches the rasterizer, so it can be captured.
+             if (st.program.stage == Shader::Stage::VertexB && stages.size() == 2 &&
+@@ -422,7 +439,7 @@
+         host_info.min_ssbo_alignment = 16;
+         auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
+         Shader::Backend::Bindings bindings;
+-        out.spirv = Shader::Backend::SPIRV::EmitSPIRV(DesktopProfile(), {}, program, bindings);
++        out.spirv = EmitN100Spirv(DesktopProfile(), {}, program, bindings);
+         out.stage = program.stage;
+         out.info = program.info;
+         out.data = data;
