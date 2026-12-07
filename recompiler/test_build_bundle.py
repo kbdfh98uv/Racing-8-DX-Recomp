@@ -39,6 +39,7 @@ class BundleTest(unittest.TestCase):
             self.assertEqual(result['compiler_profile'],'n100')
             self.assertIn('-march=x86-64',result['compiler_flags'])
             self.assertIn('-mtune=alderlake',result['compiler_flags'])
+            self.assertIn('-DKART_AOT_PACKED_FP32',result['compiler_flags'])
             self.assertIn('-fno-fast-math',result['compiler_flags'])
             self.assertFalse(result['coverage_complete'])
             with self.assertRaisesRegex(ImageError,'unknown compilation profile'):

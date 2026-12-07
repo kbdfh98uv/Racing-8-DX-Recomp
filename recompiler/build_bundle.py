@@ -84,7 +84,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             f'unsupported compiler target: {triple}')
     suffix='.dll' if 'mingw' in triple else '.so'
     flags=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared']
-    if profile=='n100':flags+=['-mtune=alderlake']
+    if profile=='n100':flags+=['-mtune=alderlake','-DKART_AOT_PACKED_FP32']
     if suffix=='.so':flags+=['-fPIC','-fvisibility=hidden']
     output.mkdir(parents=True,exist_ok=False)
     try:

@@ -29,3 +29,6 @@ jobs:
 
       - name: Guarded production-candidate A/B (informational)
         run: python3 recompiler/benchmark_guarded.py --cc gcc
+
+      - name: Native FM1 pair load A/B (informational)
+        run: python3 recompiler/benchmark_fm_pair.py --cc gcc
