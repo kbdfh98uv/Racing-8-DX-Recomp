@@ -225,3 +225,29 @@ Vector permutation fast paths: SSE2 ZIP/UZP/TRN and contiguous-copy EXT, preserv
 Added TBL/TBX with 1–4 consecutive source vectors, wrap V31→V0, unsigned index bounds, Q=0 clearing and alias-safe destination preservation. Representative raw encodings checked by Clang AArch64 assembler. Immediate vector shifts use SSE2 for 16/32-bit lanes and unsigned 64-bit forms, including rounded/accumulating/inserting forms; byte and signed 64-bit shifts keep the reference. `KART_AOT_SCALAR_SHIFT` provides the scalar comparison. CI pending.
 
 `benchmark_shift.py` compares native generated immediate vector shifts against `KART_AOT_SCALAR_SHIFT` with exact output checks and alternating variant order. The independent shift suite compiles and executes both variants with GCC and Clang. This supplements, rather than replaces, title/device benchmarks.
+
+
+## Phase 09: private function/PLT roots and strict audit
+
+`audit_exefs.py --root-index /private/archive/inputs --root-policy fde` imports
+only FDE-end-marked function hints by default, validates all input rows against
+exact original NSO SHA-256 and executable ranges, and validates optional PLT
+rows against actual instructions and unique JUMP_SLOT relocation metadata.
+`--root-policy all` includes inferred-only entries for a separate exploratory
+run. No private inputs are needed for the unit tests. The root metadata is not
+proof of actual function boundaries or exhaustive reachability.
+
+`--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
+unsupported instruction remains. Dynamic returns are not counted as missing
+static destinations. With `--relocations`, proven PLT veneers are correlated with
+the experimental initial module mappings and decoded destinations. These are
+initial pointers only; mutable GOT dispatch remains unresolved and must retain
+native-only runtime target validation. The report is private.
+
+Guarded table discovery additionally accepts unsigned HS/HI bounds for 32/64-bit
+indices (never uses an unproven high half), signed/unsigned extensions when the
+index is bounded, and a hoisted shared base with optional W-index copy. The
+latter uses a bounded must-proof across known predecessor edges and rejects
+unknown writes, calls, conflicting definitions and alternate entry. Final CFG
+predecessor validation still applies. No claim of exhaustive title coverage.
+See the canonical roadmap for remaining gates and private audit command.
