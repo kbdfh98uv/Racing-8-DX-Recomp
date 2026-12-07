@@ -113,6 +113,12 @@ def lower(ins):
         else:
             kind=('ADD','SUB','MUL').index(o['kind'])
             out.append(f'aot_vec_int(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VMINMAX':
+        kind=('SMAX','SMIN','UMAX','UMIN').index(o['kind'])
+        out.append(f'aot_vec_minmax(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VUNARY':
+        kind=('ABS','NEG','CNT','NOT','CLZ','CLS').index(o['kind'])
+        out.append(f'aot_vec_unary(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{kind});')
     elif op=='VCMP':
         kind=('CMEQ','CMGT','CMGE','CMHI','CMHS','CMTST').index(o['kind'])
         out.append(f'aot_vec_compare(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')

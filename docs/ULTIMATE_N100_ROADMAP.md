@@ -162,3 +162,7 @@ Phase 12 follow-up: added exact production manifest serialization and candidate-
 ### Phase 12: integrated offline candidate builder
 
 [103/103 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47719392009) for prior manifest/ABI work. Added explicit candidate build mode with mandatory authoritative inventory, mandatory relocation preflight, ABI6 candidate generation and digest-bound candidate manifests. Output names deliberately exclude every engine/experimental runner acceptance stamp. Unit tests inspect compiled exports without loading the library and reject incomplete inventories and unresolved imports before compiler selection. CI pending. Production setup pipeline remains on existing exporter; no game debugging.
+
+### Phases 09–11: expanded NEON integer semantics
+
+Added ten vector instruction families (SMAX/SMIN/UMAX/UMIN/ABS/NEG/CNT/NOT/CLZ/CLS), valid arrangement checks, unsigned wrapping semantics and alias-safe lowering. Added differential fixtures across widths, arrangements, overlap, signed limits, random data and preserved flags. No live binary debugging. CI pending.

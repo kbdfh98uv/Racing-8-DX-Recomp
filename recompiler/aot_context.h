@@ -139,6 +139,38 @@ static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* Lane operations use unsigned arithmetic to preserve wrapping ABS/NEG,
+ * including the minimum signed value. All inputs are read before commit. */
+static inline void aot_vec_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    const uint64_t sign=op<2?UINT64_C(1)<<(bytes*8-1):0;
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
+        int less=(a^sign)<(b^sign);
+        aot_set_lane(result,bytes,i,(op&1)?(less?a:b):(less?b:a));
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline void aot_vec_unary(GuestContext*c,unsigned rd,unsigned rn,unsigned total,unsigned bytes,unsigned op) {
+    uint64_t result[2]={0,0};
+    const unsigned bits=bytes*8;
+    const uint64_t sign=UINT64_C(1)<<(bits-1);
+    const uint64_t mask=UINT64_MAX>>(64-bits);
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i),v;
+        if(op==0)v=(a&sign)?UINT64_C(0)-a:a;
+        else if(op==1)v=UINT64_C(0)-a;
+        else if(op==2)v=(unsigned)__builtin_popcountll(a);
+        else if(op==3)v=~a;
+        else {
+            if(op==5&&(a&sign))a^=mask;
+            v=a?(unsigned)__builtin_clzll(a)-(64-bits):bits;
+            if(op==5)--v;
+        }
+        aot_set_lane(result,bytes,i,v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
     uint64_t result[2]={0,0};
     const uint64_t sign=UINT64_C(1)<<(bytes*8-1);

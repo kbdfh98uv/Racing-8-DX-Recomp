@@ -207,6 +207,24 @@ def decode(w, pc):
         size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
         if not (size==8 and (total==8 or integer[key]=='MUL')):
             return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # Non-saturating vector min/max (8/16/32-bit lanes).
+    key=w&0xbf20fc00
+    minmax={0x0e206400:'SMAX',0x0e206c00:'SMIN',0x2e206400:'UMAX',0x2e206c00:'UMIN'}
+    if key in minmax:
+        size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if size<=4:
+            return Instruction('VMINMAX',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'bytes':total,'lane':size,'kind':minmax[key]})
+    # Integer unary operations, no saturating/QC variants.
+    key=w&0xbf3ffc00
+    unary={0x0e20b800:'ABS',0x2e20b800:'NEG',0x0e205800:'CNT',
+           0x2e205800:'NOT',0x2e204800:'CLZ',0x0e204800:'CLS'}
+    if key in unary:
+        kind=unary[key];size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if ((kind in ('ABS','NEG') and (size<8 or total==16)) or
+            (kind in ('CNT','NOT') and size==1) or
+            (kind in ('CLZ','CLS') and size<=4)):
+            return Instruction('VUNARY',{'rd':rd,'rn':rn,'bytes':total,'lane':size,'kind':kind})
     # Integer vector comparisons, producing all-ones or zero per lane.
     key=w&0xbf20fc00
     compare={0x2e208c00:'CMEQ',0x0e203400:'CMGT',0x0e203c00:'CMGE',

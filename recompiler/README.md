@@ -177,3 +177,5 @@ It writes bundle.candidate.json and module.candidate.json, never module.json,
 module.pending.json, or bundle.experimental.json. The experimental runner does
 not accept candidates. Both readiness flags remain false. Static export inspection
 and fail-before-compiler tests are included; no title execution or launcher switch.
+
+Phases 09–11: NEON integer SMAX/SMIN/UMAX/UMIN and ABS/NEG/CNT/NOT/CLZ/CLS now decode and lower to native C. Valid Q/lane combinations only, modulo arithmetic, destination aliasing, high-half clearing and unchanged flags. Tests compare edge/random lanes against Python integer semantics under GCC/Clang; no saturating variants or full title coverage claimed.
