@@ -126,6 +126,16 @@ class AuditTests(unittest.TestCase):
                 with self.assertRaises(ImageError):
                     read_root_index(index.parent,'main',raw,im)
 
+    def test_fde_range_union_coverage(self):
+        from audit_exefs import fde_range_coverage
+        graph={'instructions':[dict(pc=0,op='NOP'),dict(pc=4,op='UNSUPPORTED'),
+                               dict(pc=12,op='RET'),dict(pc=20,op='RET')]}
+        result=fde_range_coverage(graph,[(4,12),(0,8),(12,16)])
+        self.assertEqual(result,dict(hinted_slots=4,decoded_inside=3,unsupported_inside=1,
+                                    unclassified_inside=1,decoded_outside=1,
+                                    provenance='external-fde-ranges-not-code-classification'))
+        self.assertEqual(fde_range_coverage(graph,[])['decoded_outside'],4)
+
     def test_candidate_entry_coverage(self):
         from audit_exefs import candidate_coverage
         graph={'instructions':[dict(pc=0,op='RET',operands={}),
