@@ -52,6 +52,7 @@ def main():
         apply('worker-budget.patch', (patches / '0018-low-spec-worker-budget.patch').read_text())
         apply('copy-worker-fallback.patch', (patches / '0019-low-spec-copy-worker-fallback.patch').read_text())
         apply('index-accumulators.patch', (patches / '0032-low-spec-index-accumulators.patch').read_text())
+        apply('pitched-row-reuse.patch', (patches / '0033-low-spec-pitched-row-reuse.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
@@ -202,9 +203,9 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 ''' + source[pack_begin:pack_end] + r'''
 int main() {
-    for (u32 width : {0u,1u,3u,16u,31u,64u,255u,640u,2560u}) {
+    for (u32 width : {0u,1u,3u,16u,31u,64u,255u,640u,2560u,4096u}) {
         for (u32 rows : {0u,1u,2u,7u,32u,360u}) {
-            for (u32 padding : {0u,1u,7u,64u,256u}) {
+            for (u32 padding : {0u,1u,7u,64u,256u,1024u}) {
                 const u32 pitch = width + padding;
                 std::vector<u8> input(static_cast<size_t>(pitch)*rows);
                 for (size_t i=0; i<input.size(); ++i) input[i] = static_cast<u8>(i*131u + i/7u);
@@ -213,10 +214,14 @@ int main() {
                     for (u32 x=0; x<width; ++x)
                         expected[static_cast<size_t>(y)*width+x] = input[static_cast<size_t>(y)*pitch+x];
                 auto* original = input.data();
+                const auto capacity = input.capacity();
                 std::vector<u8> output(17, 0xAA);
                 PackLinearRows(output, input, pitch, width, rows);
                 assert(output == expected);
-                if (!padding && !expected.empty()) assert(output.data() == original);
+                if (!expected.empty()) {
+                    const bool reuse = !padding || capacity - expected.size() <= expected.size()/8;
+                    assert((output.data() == original) == reuse);
+                }
             }
         }
     }
@@ -226,6 +231,13 @@ int main() {
     PackLinearRows(output, input, 8192, 8192, 8192);
     assert(output.data() == original && output.size() == (64u<<20));
     assert(output.front() == 0xD5 && output.back() == 0xD5);
+    // 32 MiB packed payload with 64-byte pitch padding: reuse the input
+    // and avoid allocating another 32 MiB of transient CPU-side storage.
+    std::vector<u8> padded(static_cast<size_t>(4160)*8192, 0x5a), packed;
+    original = padded.data();
+    PackLinearRows(packed, padded, 4160, 4096, 8192);
+    assert(packed.data() == original && packed.size() == (32u<<20));
+    assert(packed.front() == 0x5a && packed.back() == 0x5a);
 }
 ''')
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',

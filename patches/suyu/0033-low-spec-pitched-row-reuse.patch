@@ -1,0 +1,26 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -845,8 +845,20 @@
+         output = std::move(input);
+         return;
+     }
+-    output.resize(static_cast<size_t>(row_bytes) * rows);
+-    if (!row_bytes || !rows) return;
++    const size_t packed = static_cast<size_t>(row_bytes) * rows;
++    if (!packed) { output.clear(); return; }
++    // Reuse near-packed storage without retaining excessive row padding.
++    // Forward compaction is safe: each destination ends before the next source.
++    if (input.capacity() - packed <= packed / 8) {
++        for (u32 y = 1; y < rows; ++y) {
++            std::memmove(input.data() + static_cast<size_t>(y) * row_bytes,
++                         input.data() + static_cast<size_t>(y) * pitch, row_bytes);
++        }
++        input.resize(packed);
++        output = std::move(input);
++        return;
++    }
++    output.resize(packed);
+     for (u32 y = 0; y < rows; ++y) {
+         std::memcpy(output.data() + static_cast<size_t>(y) * row_bytes,
+                     input.data() + static_cast<size_t>(y) * pitch, row_bytes);
