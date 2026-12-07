@@ -29,7 +29,17 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x9ac05c00,'CRC32CX'),(0x6e601c00,'BSL_16B'),
                           (0x0f208400,'SHRN'),(0x0f209c00,'SQRSHRN'),
                           (0xf9800003,'PRFM_UNSIGNED'),(0xd50b7e20,'DC_CACHE_MAINTENANCE'),
-                          (0xd5033b9f,'DSB_ISH'),(0xd503203f,'YIELD')):
+                          (0xd5033b9f,'DSB_ISH'),(0xd503203f,'YIELD'),
+                          (0x6ea0c800,'FCMGE_ZERO_4S'),(0x7e30d800,'FADDP_SCALAR_S'),
+                          (0x6ea1d800,'FRSQRTE_4S'),(0x4ea1d800,'FRECPE_4S'),
+                          (0x4ea0f800,'FABS_4S'),(0x6ea0e400,'FCMGT_4S'),
+                          (0x6e20e400,'FCMGE_4S'),(0x5e280800,'SHA1H'),
+                          (0x5e282800,'SHA256SU0'),(0x5e003000,'SHA1SU0'),
+                          (0x4ee0e000,'PMULL2_2D'),(0x6ea01c00,'BIT_16B'),
+                          (0x0c000800,'ST4_2S'),(0x4c008000,'ST2_16B'),
+                          (0x0f802000,'SMLAL_ELEMENT_S'),(0x4f808000,'MUL_ELEMENT_S'),
+                          (0x0f006400,'MOVI_2S_LSL24'),(0x4f002400,'MOVI_4S_LSL8'),
+                          (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')
@@ -79,5 +89,36 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertIn(0,[i['pc'] for i in discover(im,extra_roots=(12,),seed_entry=False)['instructions']])
         im=fixture([0,8,0x30444f4e,0xd65f03c0],kind='NSO0')
         self.assertFalse(is_nso_metadata_entry(im,'main'))
+
+    def test_closed_branch_region_and_candidate_tail(self):
+        # BL to a closed conditional region with a self-loop at both exits.
+        words=[0x94000002,0xffffffff,0x34000040,0x14000000,0x14000000]
+        im=fixture(words);g=discover(im)
+        self.assertEqual(g['proven_nonreturn_calls'],[dict(pc=0,target=8)])
+        self.assertNotIn(4,[i['pc'] for i in g['instructions']])
+        self.assertIn(4,[i['pc'] for i in discover(im,extra_roots=(4,))['instructions']])
+        for replacement in (0xd65f03c0,0xd61f0060,0xd4000001,0x94000000,0x14000002):
+            altered=words.copy();altered[-1]=replacement
+            self.assertFalse(discover(fixture(altered))['proven_nonreturn_calls'])
+        im.relocations=[dict(target=8,type=1027,symbol_index=0,addend=0)]
+        self.assertFalse(discover(im)['proven_nonreturn_calls'])
+        tail=discover(fixture([0x14000002,0xffffffff,0xd65f03c0]),extra_roots=(8,))
+        self.assertEqual(tail['branch_to_entry_candidates'],1)
+
+    def test_indirect_origin_diagnostics_are_not_resolution(self):
+        # ADR X1,0x100; LDR X3,[X1]; MOV X5,X3; BR X5.
+        code=struct.pack('<4I',0x10000801,0xf9400023,0xaa0303e5,0xd61f00a0)
+        im=Image('ELF64',0,[Segment('text',0,code,16,'rx'),
+                            Segment('slot',0x100,bytes(8),8,'rw')])
+        rel=dict(target=0x100,type=1027,symbol_index=0,addend=0)
+        im.relocations=[rel]
+        g=discover(im)
+        self.assertEqual(g['indirect_origin_counts'],{'relocated-slot':1})
+        self.assertEqual(g['recovered_indirect'],[])
+        self.assertIn(dict(pc=12,target=None,kind='indirect'),g['unresolved'])
+        im.relocations=[]
+        self.assertEqual(discover(im)['indirect_origin_counts'],{'memory-loaded':1})
+        self.assertEqual(discover(fixture([0xd61f0060]))['indirect_origin_counts'],{'incoming-register':1})
+        self.assertEqual(discover(im,extra_roots=(12,))['indirect_origin_counts'],{'incoming-register':1})
 
 if __name__=='__main__':unittest.main()
