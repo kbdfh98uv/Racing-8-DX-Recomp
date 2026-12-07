@@ -322,7 +322,7 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
     """Recognize BL +8 as a PC acquisition idiom, not a normal call.
 
     Only suppress its synthetic return edge when a signed inline word is
-    consumed through LR and the original LR is overwritten by a direct BL
+    consumed through LR and the original LR is overwritten by a direct BL or BLR
     before any further control transfer or possible LR escape. The literal
     is still decoded if another discovered edge/root reaches it. This is
     not a proof against arbitrary computed entry from elsewhere.
@@ -343,8 +343,9 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
     offset=struct.unpack('<i',image.read(literal,4))[0]
     address=(literal+offset)&MASK
     if not offset or not any(seg.va<=address<=seg.va+seg.memsz for seg in image.segments):return None
-    # Do not scan through branches, stores, unknown operations or LR reads.
-    # A second BL overwrites LR before its callee can return to this word.
+    # Do not scan through branches, unknown operations or LR escapes.
+    # BL/BLR overwrites LR before a normal return; indirect targets remain
+    # unresolved in the graph and may themselves enter the literal.
     for step in range(12):
         addr=target+12+4*step; i=at(addr)
         if i is None:return None
@@ -353,11 +354,13 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
             if i.target!=literal and executable(i.target):
                 return dict(pc=pc,literal=literal,address=address,link_overwritten_at=addr)
             return None
+        if i.op=='BLR' and i.operands['rn'] not in (30,31):
+            return dict(pc=pc,literal=literal,address=address,link_overwritten_at=addr)
         if i.flow!='next':return None
         o=i.operands
         if i.op in _ADDRESS_RD_OPS:
             if any(o.get(k)==30 for k in ('rd','rn','rm','ra')):return None
-        elif i.op=='LDR':
-            if o.get('mode',2) in (1,3) or any(o.get(k)==30 for k in ('rt','rn','rm')):return None
+        elif i.op in ('LDR','STR','LDP','STP'):
+            if any(o.get(k)==30 for k in ('rt','rt2','rn','rm')):return None
         elif i.op!='NOP':return None
     return None
