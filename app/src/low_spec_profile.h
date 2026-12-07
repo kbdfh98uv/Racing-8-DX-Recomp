@@ -39,4 +39,22 @@ inline void Apply(QProcessEnvironment& env, bool enabled) {
     if (!env.contains(QStringLiteral("KARTRECOMP_LOW_SPEC_RT")))
         env.insert(QStringLiteral("KARTRECOMP_LOW_SPEC_RT"), QStringLiteral("540"));
 }
+inline void ApplyEffects(QProcessEnvironment& env, int quality) {
+    if (env.value(QStringLiteral("KARTRECOMP_LOW_SPEC")) != QStringLiteral("1")) return;
+    const QString names[] = {QStringLiteral("minimum"), QStringLiteral("medium"), QStringLiteral("original")};
+    const QString particles[] = {QStringLiteral("0.35"), QStringLiteral("0.65"), QStringLiteral("1.0")};
+    const int q = quality >= 0 && quality <= 2 ? quality : 0;
+    if (!env.contains(QStringLiteral("KARTRECOMP_LOW_SPEC_EFFECTS")))
+        env.insert(QStringLiteral("KARTRECOMP_LOW_SPEC_EFFECTS"), names[q]);
+    // Exposed budget preference; only verified secondary emitters may consume it.
+    if (!env.contains(QStringLiteral("KARTRECOMP_LOW_SPEC_PARTICLES")))
+        env.insert(QStringLiteral("KARTRECOMP_LOW_SPEC_PARTICLES"), particles[q]);
+    const auto setDefault = [&](const QString& key, const QString& value) {
+        if (!env.contains(key)) env.insert(key, value);
+    };
+    setDefault(QStringLiteral("KARTRECOMP_NATIVE_PIPELINE_WORKERS"), QStringLiteral("3"));
+    setDefault(QStringLiteral("KARTRECOMP_NATIVE_TEXTURE_WORKERS"), QStringLiteral("2"));
+    setDefault(QStringLiteral("KARTRECOMP_UPLOAD_THREADS"), QStringLiteral("1"));
+    setDefault(QStringLiteral("KARTRECOMP_SNAP_THREADS"), QStringLiteral("1"));
+}
 } // namespace LowSpecProfile

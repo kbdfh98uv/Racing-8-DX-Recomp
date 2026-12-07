@@ -1,14 +1,15 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -3140,17 +3140,64 @@
+@@ -3140,17 +3140,65 @@
                                  nullptr);
      }
  
 +    static bool BatchImageInitEnabled() {
 +        static const bool enabled = [] {
 +            const char* v = std::getenv("KARTRECOMP_NATIVE_BATCH_IMAGE_INIT");
-+            return v && *v == '1';
++            const char* low = std::getenv("KARTRECOMP_LOW_SPEC");
++            return v ? v[0] == '1' && v[1] == '\0' : low && low[0] == '1' && low[1] == '\0';
 +        }();
 +        return enabled;
 +    }

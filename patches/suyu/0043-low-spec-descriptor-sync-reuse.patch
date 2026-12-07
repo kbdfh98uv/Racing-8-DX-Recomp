@@ -17,7 +17,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      }
  
      void BindDrawPipeline(VkPipeline pipeline) {
-@@ -4854,6 +4856,60 @@
+@@ -4854,6 +4856,62 @@
              vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
              last_draw_pipeline = pipeline;
          }
@@ -63,7 +63,9 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        last_draw_descriptor_set = VK_NULL_HANDLE;
 +        static const bool reuse = [] {
 +            const char* v = std::getenv("KARTRECOMP_NATIVE_PUSH_REUSE");
-+            return v && *v == '1' && !std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE");
++            const char* low = std::getenv("KARTRECOMP_LOW_SPEC");
++            return (v ? v[0] == '1' && v[1] == '\0' : low && low[0] == '1' && low[1] == '\0') &&
++                   !std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE");
 +        }();
 +        const bool supported = reuse && BuildPushDescriptorKey(push_descriptor_scratch, layout, writes);
 +        if (supported && push_descriptor_scratch == last_push_descriptor_key) {

@@ -423,6 +423,15 @@ QWidget* MainWindow::buildPlayTab() {
         QSettings().setValue(QStringLiteral("low_spec_profile"), on);
     });
     adv_form->addRow(low_spec_check);
+    auto* effects_combo = makeCombo({tr("Minimum (N100 60 FPS target)"), tr("Medium"), tr("Original")});
+    effects_combo->setToolTip(tr("Reduces the known bloom target resolution. Particle budget is reserved for verified secondary emitters."));
+    effects_combo->setCurrentIndex(qBound(0, QSettings().value(QStringLiteral("low_spec_effects"), 0).toInt(), 2));
+    effects_combo->setEnabled(low_spec_check->isChecked());
+    connect(low_spec_check, &QCheckBox::toggled, effects_combo, &QComboBox::setEnabled);
+    connect(effects_combo, &QComboBox::currentIndexChanged, this, [](int index) {
+        QSettings().setValue(QStringLiteral("low_spec_effects"), index);
+    });
+    adv_form->addRow(tr("Track effects:"), effects_combo);
     nvn_capture_check = new QCheckBox(tr("Record graphics trace (developer, slower)"));
     nvn_capture_check->setToolTip(tr("Logs the game's NVN graphics calls to user/log (nvn_trace.txt, nvn_frames.csv and two-frame captures "
                                      "every 30 s)."));
@@ -661,6 +670,7 @@ void MainWindow::refreshControllers() {
 QProcessEnvironment MainWindow::launchEnvironment() const {
     auto env = package.launchEnvironment();
     LowSpecProfile::Apply(env, QSettings().value(QStringLiteral("low_spec_profile"), LowSpecProfile::Detect()).toBool());
+    LowSpecProfile::ApplyEffects(env, QSettings().value(QStringLiteral("low_spec_effects"), 0).toInt());
     {
         env.insert(QStringLiteral("KARTRECOMP_NATIVE_GPU"), QStringLiteral("native")); // the only renderer
         static const int kHeights[] = {720, 1080, 1440, 2160};

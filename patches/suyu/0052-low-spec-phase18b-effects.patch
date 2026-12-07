@@ -1,0 +1,104 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_effects.h b/src/suyu_cmd/native_gpu/low_spec_effects.h
+new file mode 100644
+--- /dev/null
++++ b/src/suyu_cmd/native_gpu/low_spec_effects.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <algorithm>
++#include <cstdlib>
++#include <string_view>
++namespace KartRecomp::LowSpec {
++enum class Effects { Minimum, Medium, Original };
++constexpr Effects ParseEffects(const char* value) {
++    if (!value) return Effects::Minimum;
++    const std::string_view v{value};
++    return v == "minimum" ? Effects::Minimum : v == "medium" ? Effects::Medium : Effects::Original;
++}
++inline Effects TrackEffects() {
++    static const auto value = [] {
++        const char* low = std::getenv("KARTRECOMP_LOW_SPEC");
++        return low && std::string_view{low} == "1"
++            ? ParseEffects(std::getenv("KARTRECOMP_LOW_SPEC_EFFECTS")) : Effects::Original;
++    }();
++    return value;
++}
++constexpr bool BloomCandidate(unsigned width, unsigned height, unsigned levels,
++                              unsigned target, unsigned depth, unsigned samples, bool color) {
++    return color && width == 480 && height == 272 && levels == 5 &&
++           target == 1 && depth == 1 && samples <= 1;
++}
++// Keep every guest-visible level allocated. Never increase the original scale,
++// and leave enough texels on the shorter axis for all five mip levels.
++constexpr float BloomMultiplier(Effects effects, float scale, float wide, unsigned levels) {
++    if (effects == Effects::Original || !(scale > 0) || !(wide > 0) || levels == 0 || levels > 9)
++        return 1.0f;
++    const float shortest = std::min(272.0f, 480.0f * wide);
++    const float minimum = static_cast<float>(1u << (levels - 1)) / shortest;
++    if (scale <= minimum) return 1.0f;
++    const float requested = effects == Effects::Minimum ? 0.5f : 0.75f;
++    return std::clamp(minimum / scale, requested, 1.0f);
++}
++} // namespace KartRecomp::LowSpec
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -32,3 +32,4 @@
+ #include <condition_variable>
+-#include "suyu_cmd/kr_platform.h"
++#include "suyu_cmd/kr_platform.h"
++#include "suyu_cmd/native_gpu/low_spec_effects.h"
+ #include <cstdlib>
+@@ -763,3 +764,4 @@
+     bool scaled = false;                      ///< rendered at the resolution scale
+-    bool scalable = false;                    ///< a screen-size target: follows the current scale
++    bool scalable = false;                    ///< a screen-size target: follows the current scale
++    bool low_spec_bloom = false;              ///< proven five-level bloom target shape
+     float scale = 1.0f;                       ///< its scale when `scaled`
+@@ -2500,4 +2502,7 @@
+     /// Ultra quality: shadow maps are made twice as large per side (on top of the resolution factor), up to 8192 px.
+-    float ShadowBoost(const Image& img, float base_scale) const {
+-        if (!img.shadow_map || !overlay || !overlay->Settings().ultra) return 1.0f;
++    float ShadowBoost(const Image& img, float base_scale) const {
++        if (img.low_spec_bloom)
++            return KartRecomp::LowSpec::BloomMultiplier(KartRecomp::LowSpec::TrackEffects(),
++                                                       base_scale, cur_wide, std::max(img.levels, 5u));
++        if (!img.shadow_map || !overlay || !overlay->Settings().ultra) return 1.0f;
+         const float longest = static_cast<float>(std::max(img.guest_width, img.guest_height)) * std::max(base_scale, 0.01f);
+@@ -2553,4 +2558,6 @@
+         static const bool scale_bloom = [] { const char* v = std::getenv("KARTRECOMP_BLOOM_SCALE"); return !v || *v != '0'; }();
+-        const bool bloom_chain = scale_bloom && render_target && t.target == 1 && t.width == 480 && t.height == 272;
+-        img.scalable = render_target && (t.target == 1 || t.target == 4) && ((t.levels <= 1 && t.height > 288) || bloom_chain);
++        const bool bloom_chain = scale_bloom && render_target && t.target == 1 && t.width == 480 && t.height == 272;
++        img.low_spec_bloom = bloom_chain && KartRecomp::LowSpec::BloomCandidate(
++            t.width, t.height, t.levels, t.target, t.depth, t.samples, !info->depth && !info->compressed);
++        img.scalable = render_target && (t.target == 1 || t.target == 4) && ((t.levels <= 1 && t.height > 288) || bloom_chain);
+         // Shadow maps (depth-only targets drawn from the light; their size has nothing to do with the screen) - which ones the
+@@ -4530,6 +4537,23 @@
+         const auto topology = MapTopology(mode);
+-        if (!topology || c.draw == DrawKind::Other) {
+-            ++skip_topology;
+-            return false;
+-        }
++        if (!topology || c.draw == DrawKind::Other) {
++            ++skip_topology;
++            return false;
++        }
++        // Opt-in bounded capture: correlate shader identity with pass, target, mip and draw arguments.
++        static const u64 effect_trace_frame = [] {
++            const char* v = std::getenv("KARTRECOMP_LOW_SPEC_EFFECT_TRACE_FRAME");
++            return v ? std::strtoull(v, nullptr, 10) : 0ull;
++        }();
++        if (effect_trace_frame && frames == effect_trace_frame && !st.colors.empty() && st.colors[0]) {
++            static unsigned trace_rows = 0;
++            if (trace_rows < 4096) {
++                ++trace_rows;
++                const auto* img = st.colors[0];
++                LOG_INFO(Frontend, "effect-trace frame {} pass {} code {:x} target {}x{} host {}x{} mip {} depth {} blend {:x} draw {} args {} {} {} {}",
++                         frames, pass_index, prog->code_hash, img->guest_width, img->guest_height,
++                         img->width, img->height, st.color_levels.empty() ? 0u : st.color_levels[0],
++                         st.depth != nullptr, st.blend[0], static_cast<unsigned>(c.draw),
++                         c.args[0], c.args[1], c.args[2], c.args[3]);
++            }
++        }
+         if (dump_frame && prog->stages.front().data == 0x4001bd500 && current_frame) {

@@ -68,6 +68,13 @@ def main():
         apply('shader-module-reuse.patch', (patches / '0047-low-spec-shader-module-reuse.patch').read_text())
         apply('phase18-platform-base.patch', section((patches / '0001-static-explicit-content-and-dlc.patch').read_text(), 'src/suyu_cmd/kr_platform.h'))
         apply('phase18.patch', (patches / '0051-low-spec-phase18-n100-lock60.patch').read_text())
+        apply('phase18b.patch', (patches / '0052-low-spec-phase18b-effects.patch').read_text())
+        for cxx in ('g++', 'clang++'):
+            exe = root / ('effects-' + cxx)
+            subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
+                            str(ROOT / 'tests/test_low_spec_effects.cpp'), '-o', str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+        print('Phase 18B bloom extent policy PASS (GCC and Clang)')
         # Compile the actual patched member declaration from a const owner,
         # matching BuildProgram's qualifier instead of testing only a bare cache.
         cache_members = [line.strip() for line in (root / RENDERER).read_text().splitlines()

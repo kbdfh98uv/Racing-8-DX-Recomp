@@ -38,10 +38,16 @@ if (( tune )); then
       read -r ceiling < "$max" || continue
       read -r current < "$min" || continue
       [[ "$ceiling" =~ ^[0-9]+$ && "$current" =~ ^[0-9]+$ ]] || continue
-      target=600
+      # Let the kernel arbitrate CPU/iGPU package power by default.
+      # A GPU floor is explicitly opt-in; never raise it automatically.
+      target="${KARTRECOMP_N100_GPU_MIN_MHZ:-0}"
+      [[ "$target" =~ ^[0-9]{1,4}$ ]] || continue
+      target=$((10#$target))
+      (( target > 0 )) || continue
       (( target > ceiling )) && target="$ceiling"
       if (( target > current )); then write_sysfs "$min" "$target"; fi
     done
   done
 fi
+export KARTRECOMP_LOW_SPEC_RT="${KARTRECOMP_LOW_SPEC_RT:-540}"
 exec "$launcher" "$@"
