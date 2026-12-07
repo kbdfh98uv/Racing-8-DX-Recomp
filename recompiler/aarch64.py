@@ -190,6 +190,23 @@ def decode(w, pc):
         width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
         if width==32 or total==16:
             return Instruction('VFP_SQRT',{'rd':rd,'rn':rn,'width':width,'bytes':total})
+    # Vector fused multiply-accumulate, including indexed elements.
+    key=w&0xbfa0fc00
+    if key in (0x0e20cc00,0x0ea0cc00):
+        fw=64 if w&(1<<22) else 32;total=16 if w&(1<<30) else 8
+        if fw==32 or total==16:
+            return Instruction('VFP_FUSED',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'width':fw,'bytes':total,'index':-1,'subtract':bool(w&(1<<23))})
+    key=w&0xbf80f400
+    scalar_key=w&0xff80f400
+    if key in (0x0f801000,0x0f805000) or scalar_key in (0x5f801000,0x5f805000):
+        fw=64 if w&(1<<22) else 32
+        scalar=bool(w&(1<<28))
+        total=fw//8 if scalar else 16 if w&(1<<30) else 8
+        if (fw==32 or scalar or total==16) and (fw==32 or not w&(1<<21)):
+            index=((w>>11)&1)*(2 if fw==32 else 1)+((w>>21)&1)
+            return Instruction('VFP_FUSED',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                'width':fw,'bytes':total,'index':index,'subtract':bool(w&(1<<14))})
     # Scalar FP single/double fused multiply-add/subtract.
     if w&0xff800000==0x1f000000:
         return Instruction('FP_FUSED',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'ra':(w>>10)&31,
@@ -387,6 +404,30 @@ def decode(w, pc):
                     return Instruction('VUMOV',{'rd':rd,'rn':rn,'lane':size,'index':lane})
                 if key==0x0e001c00 and q:
                     return Instruction('VINS',{'rd':rd,'rn':rn,'lane':size,'index':lane})
+    # LD1/ST1 single lane, LD1R and LD1/ST1 contiguous register lists.
+    # The post-index register field is reserved zero without writeback.
+    key=w&0xbf200000
+    if key in (0x0c000000,0x0d000000):
+        post=bool(w&(1<<23));rm=(w>>16)&31;load=bool(w&(1<<22))
+        q=(w>>30)&1;sz=(w>>10)&3;s=(w>>12)&1
+        if post or rm==0:
+            args={'rt':rd,'rn':rn,'post':post,'rm':rm,'load':load}
+            if key==0x0c000000:
+                count={7:1,10:2,6:3,2:4}.get((w>>12)&15)
+                if count:
+                    return Instruction('VSTRUCT',dict(args,kind='list',bytes=8<<q,count=count))
+            else:
+                opcode=(w>>13)&7
+                if opcode==0:
+                    return Instruction('VSTRUCT',dict(args,kind='lane',bytes=1,index=(q<<3)|(s<<2)|sz))
+                if opcode==2 and not sz&1:
+                    return Instruction('VSTRUCT',dict(args,kind='lane',bytes=2,index=(q<<2)|(s<<1)|(sz>>1)))
+                if opcode==4 and sz==0:
+                    return Instruction('VSTRUCT',dict(args,kind='lane',bytes=4,index=(q<<1)|s))
+                if opcode==4 and sz==1 and not s:
+                    return Instruction('VSTRUCT',dict(args,kind='lane',bytes=8,index=q))
+                if opcode==6 and load and not s:
+                    return Instruction('VSTRUCT',dict(args,kind='replicate',bytes=1<<sz,total=8<<q))
     # SIMD signed unscaled/pre/post-index and register offset B,H,S,D,Q.
     # SIMD destination and GPR base use distinct register banks.
     if w&0x3f200000==0x3c000000:

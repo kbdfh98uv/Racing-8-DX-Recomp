@@ -80,6 +80,8 @@ def lower(ins):
     elif op in ('VFP_BINARY','VFP_SQRT'):
         kind=4 if op=='VFP_SQRT' else ('FADD','FSUB','FMUL','FDIV').index(o['kind'])
         out.append(f'if(!aot_vec_fp(c,{o["rd"]},{o["rn"]},{o.get("rm",0)},{o["width"]},{o["bytes"]},{kind})){{return;}}')
+    elif op=='VFP_FUSED':
+        out.append(f'if(!aot_vec_fused(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},{o["bytes"]},{o["index"]},{int(o["subtract"])})){{return;}}')
     elif op=='FP_FUSED':
         out.append(f'if(!aot_fp_fused(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["ra"]},{o["width"]},{o["kind"]})){{return;}}')
     elif op=='FP_BINARY':
@@ -195,6 +197,37 @@ def lower(ins):
                 out.append(f'aot_store(c,address+{offset},{min(size,8)},c->vreg[{r}][0]);if(c->halted){{return;}}')
                 if size==16:out.append(f'aot_store(c,address+{offset+8},8,c->vreg[{r}][1]);if(c->halted){{return;}}')
         if mode in (1,3):out.append(wr(o['rn'],'updated',64,True))
+    elif op=='VSTRUCT':
+        size=o['bytes'];rt=o['rt'];kind=o['kind']
+        count=o.get('count',1)
+        out.append(f'uint64_t address={reg(o["rn"],64,True)};')
+        if o['post']:
+            increment=u(size*count) if o['rm']==31 else reg(o['rm'])
+            out.append(f'uint64_t updated=address+{increment};')
+        if kind=='list':
+            # Capture all load results before committing vector destinations.
+            for i in range(count):
+                addr=f'(address+{i*size})'
+                r=(rt+i)&31
+                if o['load']:
+                    if size==16:out.append(f'uint64_t lo{i}=0,hi{i}=0;if(!aot_load_pair(c,{addr},8,&lo{i},&hi{i})){{return;}}')
+                    else:out.append(f'uint64_t lo{i}=aot_load(c,{addr},8);if(c->halted)return;uint64_t hi{i}=0;')
+                else:
+                    out.append(f'aot_store(c,{addr},8,c->vreg[{r}][0]);if(c->halted)return;')
+                    if size==16:out.append(f'aot_store(c,{addr}+8,8,c->vreg[{r}][1]);if(c->halted)return;')
+            if o['load']:
+                for i in range(count):
+                    r=(rt+i)&31
+                    out.append(f'c->vreg[{r}][0]=lo{i};c->vreg[{r}][1]=hi{i};')
+        elif o['load']:
+            out.append(f'uint64_t lane=aot_load(c,address,{size});if(c->halted)return;')
+            if kind=='lane':out.append(f'aot_set_lane(c->vreg[{rt}],{size},{o["index"]},lane);')
+            else:
+                out.append(f'c->vreg[{rt}][0]=0;c->vreg[{rt}][1]=0;')
+                out.extend(f'aot_set_lane(c->vreg[{rt}],{size},{i},lane);' for i in range(o['total']//size))
+        else:
+            out.append(f'aot_store(c,address,{size},aot_lane(c->vreg[{rt}],{size},{o["index"]}));if(c->halted)return;')
+        if o['post']:out.append(wr(o['rn'],'updated',64,True))
     elif op in ('VLDR','VSTR'):
         size=o['bytes'];rt=o['rt'];mode=o.get('mode',2)
         offset=f'aot_extreg({reg(o["rm"])},{o["option"]},{o["amount"]})' if 'rm' in o else u(o['offset'])

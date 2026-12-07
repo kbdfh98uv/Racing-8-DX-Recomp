@@ -815,6 +815,30 @@ static inline int aot_fp_fused(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     c->fpsr=flags;aot_fp_write(c,rd,width,value);return 1;
 }
+/* AdvSIMD fused multiply-accumulate. Preserve the original addend and all
+ * input lanes until the entire instruction succeeds (including aliases).
+ * Reuse the existing FMA3 restricted FP contract; no multiply/add split. */
+static inline int aot_vec_fused(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
+                                unsigned width,unsigned total,int index,int subtract){
+    const unsigned bytes=width/8;
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    const uint64_t sign=UINT64_C(1)<<(width-1);
+    uint64_t result[2]={0,0},flags=c->fpsr;
+    if((c->fpcr&~(UINT64_C(3)<<22))||!aot_fma_available()){c->halted=2;return 0;}
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t a=aot_lane(c->vreg[rn],bytes,i);
+        uint64_t b=aot_lane(c->vreg[rm],bytes,index<0?i:(unsigned)index);
+        uint64_t z=aot_lane(c->vreg[rd],bytes,i),v=0;
+        if((a&exp)==exp||(b&exp)==exp||(z&exp)==exp||
+           aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)||aot_fp_denormal(z,exp,frac)||
+           !aot_fma_native(subtract?a^sign:a,b,z,width,(unsigned)(c->fpcr>>22)&3,&flags,&v)){
+            c->halted=2;return 0;
+        }
+        aot_set_lane(result,bytes,i,v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
+}
 /* Packed FP fast path, with exactly one MXCSR save/restore for all active
  * lanes. NaNs/infinities/subnormals and invalid/underflow results fall back
  * to the existing precise per-lane implementation; no partial state commit.
