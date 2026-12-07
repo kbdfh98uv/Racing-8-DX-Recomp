@@ -388,14 +388,16 @@ def closed_branch_region(image, target, executable, relocations, budget=32):
     return bool(visited)
 
 
-def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64):
+def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64, *,
+                    register=None, inspect_base=True):
     """Diagnostic provenance, not a proof of a dynamic branch destination.
 
     Follow exact register copies along a single predecessor path. A load
     from an initially relocated slot is distinguished from general memory;
     even a proven slot can change and remains an unresolved branch target.
     """
-    reg=seen[pc]['operands']['rn'];cur=pc;visited=set()
+    reg=seen[pc]['operands']['rn'] if register is None else register
+    cur=pc;visited=set()
     for _ in range(budget):
         if (cur,reg) in visited:return 'cycle'
         visited.add((cur,reg))
@@ -421,6 +423,17 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
                     matches=relocations.overlap(address,8)
                     if len(matches)==1 and matches[0]['target']==address and matches[0]['type'] in (257,1025,1026,1027):
                         return 'relocated-slot'
+                # A double load is compatible with an object/vtable lookup,
+                # but also with many unrelated data structures. Do not infer
+                # type identity or a finite dynamic target set.
+                if inspect_base and op=='LDR' and o['bytes']==8:
+                    if o['rn']==31:return 'stack-loaded'
+                    if 'rm' in o:return 'indexed-memory-loaded'
+                    if o.get('mode',2) in (0,2) and o['offset']>=0 and o['offset']%8==0:
+                        base_origin=indirect_origin(image,prev,seen,predecessors,roots,relocations,
+                                                   budget=budget,register=o['rn'],inspect_base=False)
+                        if base_origin in ('memory-loaded','relocated-slot'):
+                            return 'double-memory-loaded'
                 return 'memory-loaded'
         elif op in ('BL','BLR','SVC'):return 'call-or-trap-boundary'
         elif op=='MRS':
