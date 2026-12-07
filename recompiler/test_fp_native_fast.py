@@ -30,7 +30,7 @@ class FpNativeFastTests(unittest.TestCase):
             with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp)
                 libs=[compile_source(p/'scalar',cc,code,'scalar.so',('-DKART_AOT_SCALAR_FP',)),
-                      compile_source(p/'packed',cc,code,'packed.so')]
+                      compile_source(p/'packed',cc,code,'packed.so',('-DKART_AOT_PACKED_FP32',))]
                 for lib in libs:lib.recomp_image_set_base(0x10000)
                 for off,fw,total,rd in forms:
                     n=fw//8;frac=23 if fw==32 else 52

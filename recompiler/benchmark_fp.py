@@ -68,7 +68,7 @@ def run(cc):
     im,roots=image()
     code,g=generate(im,roots=roots)
     assert len(g['instructions'])==147
-    variants=('scalar','packed')
+    variants=('scalar','packed','default')
     samples={v:[] for v in variants};reference=None
     with tempfile.TemporaryDirectory() as tmp:
         p=Path(tmp);(p/'image.c').write_text(code);(p/'bench.c').write_text(HARNESS)
@@ -76,7 +76,7 @@ def run(cc):
         flags=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off',
                '-Wall','-Wextra','-Werror',*(f'-DPC{i}={off}' for i,off in enumerate(roots))]
         for variant in variants:
-            subprocess.run([cc,*flags,*(['-DKART_AOT_SCALAR_FP'] if variant=='scalar' else []),
+            subprocess.run([cc,*flags,*(['-DKART_AOT_SCALAR_FP'] if variant=='scalar' else ['-DKART_AOT_PACKED_FP32'] if variant=='packed' else []),
                             str(p/'image.c'),str(p/'bench.c'),'-o',str(p/variant)],check=True,timeout=180)
         # Alternate ordering to limit warm-up and frequency bias.
         for rep in range(7):

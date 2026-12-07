@@ -754,7 +754,13 @@ static inline int aot_vec_fp_packed(GuestContext*c,unsigned rd,unsigned rn,unsig
 #endif
 static inline int aot_vec_fp(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op) {
 #ifndef KART_AOT_SCALAR_FP
+    /* FP32 packed remains opt-in until its revised implementation wins a
+     * measured A/B gate. The measured FP64 improvement stays enabled. */
+#ifdef KART_AOT_PACKED_FP32
     if(aot_vec_fp_packed(c,rd,rn,rm,width,total,op))return 1;
+#else
+    if(width==64&&aot_vec_fp_packed(c,rd,rn,rm,width,total,op))return 1;
+#endif
 #endif
     uint64_t result[2]={0,0},flags=c->fpsr;
     const unsigned bytes=width/8;
