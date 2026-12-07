@@ -78,12 +78,13 @@ int main(void){
     words[0]^=1;
 }
 '''
-        for cc in ('gcc','clang'):
+        for cc,inline in ((cc,inline) for cc in ('gcc','clang') for inline in (False,True)):
             if not shutil.which(cc):continue
-            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(cc=cc,inline=inline),tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp);(p/'image.c').write_text(code);(p/'fixture.c').write_text(fixture)
                 shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
                 subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+                                *(['-DKART_AOT_INLINE_GUARD'] if inline else []),
                                 str(p/'image.c'),str(p/'fixture.c'),'-o',str(p/'fixture')],check=True)
                 subprocess.run([str(p/'fixture')],check=True)
 

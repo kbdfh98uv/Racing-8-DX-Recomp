@@ -828,6 +828,10 @@ static inline const uint8_t* aot_fm_read_ptr(const GuestContext*c,uint64_t va,un
  * The hosted guard-v2 read uses reserved size zero and bit 32 validity.
  * Do not use ordinary data fastmem for a code verification miss. */
 _Static_assert(__atomic_always_lock_free(4,0),"GG1 atomic generation word");
+/* Keep code verification's cold path out of the emitted hot blocks.
+ * No change to generation acquisition, cache eligibility or fault ordering.
+ * The inline reference is retained for reproducible A/B measurements. */
+#ifdef KART_AOT_INLINE_GUARD
 static inline int aot_guard_word(GuestContext*c,uint64_t base,uint64_t offset,uint32_t expected,
                                  const uint32_t* generation,uint32_t* seen,unsigned host_v2) {
     if(offset>UINT64_MAX-base){c->halted=2;return 0;}
@@ -853,6 +857,39 @@ static inline int aot_guard_word(GuestContext*c,uint64_t base,uint64_t offset,ui
     if(cache)__atomic_store_n(seen,g,__ATOMIC_RELEASE);
     return 1;
 }
+#else
+__attribute__((noinline,cold,unused))
+static int aot_guard_miss(GuestContext*c,uint64_t pc,uint32_t expected,
+                          const uint32_t* generation,uint32_t* seen,
+                          unsigned host_v2,uint32_t g,int cache) {
+    uint64_t actual=0;
+    if(c->host_mem){
+        const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
+        if(!host_v2||!h->load){c->halted=2;return 0;}
+        actual=h->load(h->user,pc,0);
+        if(c->halted||!(actual&(UINT64_C(1)<<32))){c->halted=2;return 0;}
+    }else{
+        if(!c->mem||pc<c->mem_base_vaddr||c->mem_size<4||
+           pc-c->mem_base_vaddr>c->mem_size-4){c->halted=2;return 0;}
+        memcpy(&actual,c->mem+(pc-c->mem_base_vaddr),4);
+    }
+    if((uint32_t)actual!=expected||__atomic_load_n(generation,__ATOMIC_ACQUIRE)!=g){
+        c->halted=2;return 0;
+    }
+    if(cache)__atomic_store_n(seen,g,__ATOMIC_RELEASE);
+    return 1;
+}
+static inline int aot_guard_word(GuestContext*c,uint64_t base,uint64_t offset,uint32_t expected,
+                                 const uint32_t* generation,uint32_t* seen,unsigned host_v2) {
+    if(offset>UINT64_MAX-base){c->halted=2;return 0;}
+    const uint64_t pc=base+offset;
+    if(c->pc!=pc){c->halted=2;return 0;}
+    const uint32_t g=__atomic_load_n(generation,__ATOMIC_ACQUIRE);
+    const int cache=c->host_mem&&host_v2&&g!=0&&g!=UINT32_MAX;
+    if(cache&&__atomic_load_n(seen,__ATOMIC_ACQUIRE)==g)return 1;
+    return aot_guard_miss(c,pc,expected,generation,seen,host_v2,g,cache);
+}
+#endif
 static inline uint64_t aot_load(GuestContext*c,uint64_t addr,unsigned size) {
     const uint8_t* direct=aot_fm_read_ptr(c,addr,size);
     if(direct){uint64_t value=0;memcpy(&value,direct,size);return value;}

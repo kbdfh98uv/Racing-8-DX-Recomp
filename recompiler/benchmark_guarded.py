@@ -68,12 +68,13 @@ int main(void){
 '''
 def run(cc):
     im,vec=make_image()
-    variants=(('guarded_compact',False),('guarded_chains',True))
+    variants=(('guarded_compact_inline',False,True),('guarded_chains_inline',True,True),
+              ('guarded_compact',False,False),('guarded_chains',True,False))
     results={};reference=None
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         words=[w[0] for w in struct.iter_unpack('<I',im.segments[0].data)]
-        for name,chained in variants:
+        for name,chained,inline in variants:
             p=root/name;p.mkdir()
             code,g=generate(im,roots=[vec],production_candidate=True,local_chains=chained)
             assert len(g['instructions'])==577
@@ -82,9 +83,10 @@ def run(cc):
             shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
             subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off',
                             '-Wall','-Wextra','-Werror','-DVECTOR_PC='+str(vec),
+                            *(['-DKART_AOT_INLINE_GUARD'] if inline else []),
                             str(p/'image.c'),str(p/'bench.c'),'-o',str(p/'bench')],check=True,timeout=180)
             results[name]={'native_file_bytes':(p/'bench').stat().st_size}
-        for name,_ in variants:
+        for name,_,_ in variants:
             rows=[list(map(int,x.split())) for x in subprocess.check_output([str(root/name/'bench')],text=True,timeout=120).splitlines()]
             assert len(rows)==7 and all(len(r)==6 and r[2:]==rows[0][2:] for r in rows)
             if reference is None:reference=rows[0][2:]
