@@ -215,3 +215,102 @@ def recognize_plt(image, start, relocations=None):
     if rel['target']!=got or rel['type']!=1026 or not 0<idx<len(image.symbols):
         return None
     return dict(start=start,pc=start+12,got=got,symbol_index=idx)
+
+
+# Deliberately small write set for backward address proof. Unknown operations
+# invalidate the proof instead of assuming they preserve a register.
+_ADDRESS_RD_OPS=frozenset((
+    'ADR','ADRP','MOVZ','MOVN','MOVK','ADD','ADDS','SUB','SUBS',
+    'ADD_REG','ADDS_REG','SUB_REG','SUBS_REG','ADD_EXT','SUB_EXT',
+    'AND_REG','ORR_REG','EOR_REG','ANDS_REG',
+    'AND_IMM','ORR_IMM','EOR_IMM','ANDS_IMM',
+    'SBFM','BFM','UBFM','ADC','SBC','EXTR','CSEL','CSINC','CSINV','CSNEG',
+    'MADD','MSUB','SMULH','UMULH','SMADDL','UMADDL','SMSUBL','UMSUBL',
+))
+_ADDRESS_NO_GPR_WRITE=frozenset(('NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN'))
+
+def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
+    """Must-proof over known predecessor edges, bounded and fail closed.
+
+    Every finite backwards path to an entry must encounter the same
+    module-relative address definition. Calls, unknown writes, roots and
+    excessive search work are barriers. No ABI callee-saved assumption.
+    """
+    pending=[(pc,reg,0)]; visited=set(); answers=set()
+    while pending:
+        at,r,delta=pending.pop()
+        state=(at,r,delta)
+        if state in visited:continue
+        if len(visited)>=budget or at in roots or r==31:return None
+        visited.add(state)
+        parents=predecessors.get(at,())
+        if not parents:return None
+        for prev in parents:
+            i=seen[prev]; op=i['op']; o=i['operands']
+            if op in _ADDRESS_RD_OPS:
+                if o['rd']!=r:
+                    pending.append((prev,r,delta));continue
+                if op in ('ADR','ADRP'):
+                    answers.add((o['address']+delta)&MASK)
+                    if len(answers)>1:return None
+                    continue
+                if op in ('ADD','SUB') and o['width']==64 and o['rn']!=31:
+                    off=o['imm'] if op=='ADD' else -o['imm']
+                    pending.append((prev,o['rn'],(delta+off)&MASK));continue
+                if (op=='ORR_REG' and o['width']==64 and o['rn']==31 and
+                        o['rm']!=31 and not o['invert'] and not o['amount'] and not o['shift']):
+                    pending.append((prev,o['rm'],delta));continue
+                return None
+            if op in ('LDR','STR','LDP','STP','VLDR','VSTR','VLDP','VSTP'):
+                if o.get('mode',2) in (1,3) and o['rn']==r:return None
+                if op=='LDR' and o['rt']==r:return None
+                if op=='LDP' and r in (o['rt'],o['rt2']):return None
+            elif op=='LDR_LITERAL' or op=='MRS':
+                if o['rt']==r:return None
+            elif op not in _ADDRESS_NO_GPR_WRITE:return None
+            pending.append((prev,r,delta))
+    return next(iter(answers)) if len(answers)==1 else None
+
+def recover_hoisted_switch(image, trace, executable, relocations, address_before):
+    """Bounded signed offset table whose shared base is materialized earlier.
+
+    Supports CMP/B.HI or B.HS, optional W-register copy (zero extension),
+    LDRSW, unshifted ADD with either operand order, and BR. The caller
+    proves the incoming base and validates the straight-line guard.
+    """
+    if len(trace) not in (5,6) or [i['op'] for i in trace[:2]]!=['SUBS','B.cond']:
+        return None
+    cmp,guard=(i['operands'] for i in trace[:2]); index=cmp['rn']
+    if cmp['rd']!=31 or index==31 or cmp['width'] not in (32,64):return None
+    cond=guard['cond']
+    if cond not in (2,8):return None
+    count=cmp['imm']+(cond==8)
+    if not 1<=count<=256:return None
+    options=(2,6) if cmp['width']==32 else (2,3,6,7)
+    load_index=index; copied=None
+    if len(trace)==6:
+        mov=trace[2]; o=mov['operands']
+        if (mov['op']!='ORR_REG' or o['width']!=32 or o['rn']!=31 or
+                o['rm']!=index or o['rd']==31 or o['invert'] or o['amount'] or o['shift']):
+            return None
+        copied=o['rd'];load_index=copied;options=(2,3,6,7)
+    if [i['op'] for i in trace[-3:]]!=['LDR','ADD_REG','BR']:return None
+    load,add,branch=(i['operands'] for i in trace[-3:])
+    base=load['rn'];dest=load['rt']
+    if (base==31 or dest in (31,base) or copied==base or
+            load.get('rm')!=load_index or load.get('option') not in options or
+            load.get('amount')!=2 or load['bytes']!=4 or not load['signed'] or load['width']!=64):
+        return None
+    if ({add['rn'],add['rm']}!={base,dest} or add['width']!=64 or
+            add['shift']!=0 or add['amount']!=0 or add['rd']==31 or branch['rn']!=add['rd']):
+        return None
+    address=address_before(base)
+    if address is None:return None
+    size=4*count
+    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and
+               s.va<=address and address+size<=s.va+len(s.data) for s in image.segments):
+        return None
+    if relocations.overlap(address,size):return None
+    data=image.read(address,size)
+    targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',data)})
+    return targets if all(executable(t) for t in targets) else None
