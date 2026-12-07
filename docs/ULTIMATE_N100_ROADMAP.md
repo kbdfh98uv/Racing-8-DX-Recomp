@@ -523,3 +523,18 @@ classification, nonreturn and tail calls, bounded additional table shapes,
 dynamic indirect targets/vtables and authoritative native dispatch coverage.
 Known-unlowered instructions also require phases 10/11 semantic implementation.
 No raw private addresses, code or reports included.
+
+
+### Phase 09 — initial PLT destination coverage gate
+
+The third exact local audit (db53afc core source, d7b6d36 relocation-root
+fixtures) enabled `--relocation-roots plt`. All 16,800 non-null initial PLT
+destinations are now decoded (three previously missing destinations in sdk,
+148 additional positions); one null initial pointer remains explicitly
+reported. Total: 4,522,989 decoded, 4,515,840 supported lowering, 6,766 known
+unlowered, 383 unknown encoding slots, 309,753 unclassified. 65,803 unresolved
+branch/call sites remain, including mutable PLT dispatch. 4/4 modules analyzed,
+zero analysis errors, four blocked, strict exit 1; 207,399 relocation writes
+validated again. Peak local RSS 3,327,468 KiB, no swaps. This closes only
+the initial non-null PLT destination coverage sub-gate, not dynamic dispatch
+or whole phase 09. Do not publish private root addresses or game data.
