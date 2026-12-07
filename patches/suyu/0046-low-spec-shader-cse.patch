@@ -2,7 +2,7 @@ diff --git a/src/core/nvn_host/low_spec_shader_cse.h b/src/core/nvn_host/low_spe
 new file mode 100644
 --- /dev/null
 +++ b/src/core/nvn_host/low_spec_shader_cse.h
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,210 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
@@ -15,10 +15,43 @@ new file mode 100644
 +#include <algorithm>
 +
 +namespace KartRecomp::LowSpec {
++// Conservative local lifetime heuristic. It deliberately does not claim to
++// model physical GRFs, live-out values, phi edges or the ANV scheduler.
++// Reject reuse when the earlier value has no observed use at/after the
++// candidate's final local use. Keep the old modes for isolated A/B tests.
++template <typename Inst>
++class LocalReuseGuard {
++public:
++    template <typename Block>
++    void Build(Block& block) {
++        std::size_t at = 0;
++        for (auto& inst : block.Instructions()) {
++            positions.emplace(&inst, at);
++            ++at;
++        }
++        at = 0;
++        for (auto& inst : block.Instructions()) {
++            for (std::size_t i = 0; i < inst.NumArgs(); ++i) {
++                const auto* def = inst.Arg(i).TryInstRecursive();
++                const auto pos = positions.find(def);
++                if (pos != positions.end() && pos->second < at)
++                    last[def] = at;
++            }
++            ++at;
++        }
++    }
++    bool Allows(const Inst* prior, const Inst* candidate) const {
++        const auto p = last.find(prior), c = last.find(candidate);
++        return p != last.end() && c != last.end() && p->second >= c->second;
++    }
++private:
++    std::unordered_map<const Inst*, std::size_t> positions, last;
++};
++
 +// Same-block, short-window CSE only. No floating point, memory, texture,
 +// subgroup, or flag-producing operations. No reassociation or operand swapping.
 +template <typename Opcode, typename Program, typename Value>
-+std::size_t EliminateLocalIntegerDuplicates(Program& program) {
++std::size_t EliminateLocalIntegerDuplicates(Program& program, bool guard_pressure = false) {
 +    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
 +    constexpr std::size_t Window = 8;
 +    const auto eligible = [](Opcode op) {
@@ -34,6 +67,8 @@ new file mode 100644
 +    };
 +    std::size_t removed = 0;
 +    for (auto* block : program.blocks) {
++        LocalReuseGuard<Inst> pressure;
++        if (guard_pressure) pressure.Build(*block);
 +        std::array<Inst*, Window> recent{};
 +        std::size_t cursor = 0;
 +        for (auto& inst : block->Instructions()) {
@@ -49,7 +84,7 @@ new file mode 100644
 +                    bool same = true;
 +                    for (std::size_t i = 0; i < inst.NumArgs(); ++i)
 +                        if (prior->Arg(i) != inst.Arg(i)) { same = false; break; }
-+                    if (same) { match = prior; break; }
++                    if (same && (!guard_pressure || pressure.Allows(prior, &inst))) { match = prior; break; }
 +                }
 +                if (match) {
 +                    inst.ReplaceUsesWith(Value{match});
@@ -87,7 +122,7 @@ new file mode 100644
 +}
 +
 +template <typename Opcode, typename Program, typename Value>
-+ReadCseCounts EliminateLocalReadDuplicates(Program& program) {
++ReadCseCounts EliminateLocalReadDuplicates(Program& program, bool guard_pressure = false) {
 +    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
 +    constexpr std::size_t Window = 4;
 +    ReadCseCounts counts{};
@@ -107,6 +142,8 @@ new file mode 100644
 +        }
 +    };
 +    for (auto* block : program.blocks) {
++        LocalReuseGuard<Inst> pressure;
++        if (guard_pressure) pressure.Build(*block);
 +        std::array<Inst*, Window> recent{};
 +        std::size_t cursor = 0;
 +        for (auto& inst : block->Instructions()) {
@@ -124,7 +161,7 @@ new file mode 100644
 +                    for (std::size_t i = 0; i < inst.NumArgs(); ++i) {
 +                        if (!SameReadOperand(prior->Arg(i), inst.Arg(i))) { same = false; break; }
 +                    }
-+                    if (same) { match = prior; break; }
++                    if (same && (!guard_pressure || pressure.Allows(prior, &inst))) { match = prior; break; }
 +                }
 +                if (match) {
 +                    inst.ReplaceUsesWith(Value{match});
@@ -189,7 +226,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
  
  #include <algorithm>
  #include <exception>
-@@ -23,7 +26,25 @@
+@@ -23,7 +26,26 @@
  
  namespace Core::NvnHost {
  namespace {
@@ -199,14 +236,15 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
 +std::vector<u32> EmitN100Spirv(const Shader::Profile& profile, const Shader::RuntimeInfo& runtime,
 +                              Shader::IR::Program& program, Shader::Backend::Bindings& bindings) {
 +    using namespace KartRecomp::LowSpec;
-+    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both; default remains off.
++    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both, 4=both with local lifetime guard; default remains off.
 +    static const char mode = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE"); return v && *v ? *v : '0'; }();
-+    const bool enabled = mode == '1' || mode == '3';
-+    const bool reads_enabled = mode == '2' || mode == '3';
++    const bool enabled = mode == '1' || mode == '3' || mode == '4';
++    const bool reads_enabled = mode == '2' || mode == '3' || mode == '4';
++    const bool guard_pressure = mode == '4';
 +    static const bool stats = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE_STATS"); return v && *v == '1'; }();
 +    const auto before = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
-+    const auto removed = enabled ? EliminateLocalIntegerDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : 0;
-+    const auto reads = reads_enabled ? EliminateLocalReadDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : ReadCseCounts{};
++    const auto removed = enabled ? EliminateLocalIntegerDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program, guard_pressure) : 0;
++    const auto reads = reads_enabled ? EliminateLocalReadDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program, guard_pressure) : ReadCseCounts{};
 +    const auto after = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
 +    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu\n",
@@ -216,7 +254,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
  } // namespace
  
  void SetThreadTextureTypes(const std::unordered_map<u32, Shader::TextureType>* types) {
-@@ -241,7 +262,7 @@
+@@ -241,7 +263,7 @@
          Shader::Backend::Bindings bindings;
          const Shader::Profile profile = DesktopProfile();
          Shader::RuntimeInfo runtime{};
@@ -225,7 +263,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
          out.stage = program.stage;
          out.info = program.info;
          out.ok = !out.spirv.empty();
-@@ -384,7 +405,7 @@
+@@ -384,7 +406,7 @@
              if (st.program.stage == Shader::Stage::VertexB) {
                  runtime.convert_depth_mode = true; // NVN default depth range is GL-style [-1, 1]
              }
@@ -234,7 +272,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
              if (st.program.stage == Shader::Stage::VertexB) t.far_plane = DrawsOnFarPlane(t.spirv);
              // Vertex + fragment only: the vertex stage's position is what reaches the rasterizer, so it can be captured.
              if (st.program.stage == Shader::Stage::VertexB && stages.size() == 2 &&
-@@ -422,7 +443,7 @@
+@@ -422,7 +444,7 @@
          host_info.min_ssbo_alignment = 16;
          auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
          Shader::Backend::Bindings bindings;
