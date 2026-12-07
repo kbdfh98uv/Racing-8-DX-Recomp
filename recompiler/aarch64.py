@@ -195,6 +195,13 @@ def decode(w, pc):
             return Instruction('FP_COMPARE',{'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'zero':zero,'signal':bool(w&16)})
     if w&0xffa00c00==0x1e200c00:
         return Instruction('FP_SELECT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'cond':(w>>12)&15})
+    # FRINT scalar S/D, excluding FP16 and optional FRINT32/64 extensions.
+    key=w&0xffbffc00
+    rounds={0x1e244000:0,0x1e264000:1,0x1e24c000:2,0x1e254000:3,
+            0x1e25c000:4,0x1e27c000:5,0x1e274000:6}
+    if key in rounds:
+        return Instruction('FP_ROUND',{'rd':rd,'rn':rn,'width':64 if w&(1<<22) else 32,
+            'rounding':rounds[key]})
     # Unscaled scalar integer-to-FP conversion, W/X to S/D.
     key=w&0x7fbffc00
     if key in (0x1e220000,0x1e230000):

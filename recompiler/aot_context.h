@@ -407,6 +407,47 @@ static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned i
         (significand&((UINT64_C(1)<<frac)-1));
     aot_fp_write(c,rd,fw,bits);return 1;
 }
+/* FRINTN/A/P/M/Z/I/X. Round directly in IEEE representation:
+ * preserves signed zero and large integers, never uses host FP state.
+ * Only FPCR.RMode is supported here; trap enables, DN, FZ, etc. are
+ * deliberately rejected. Subnormal inputs remain outside certified scope.
+ * FRINTX alone signals IXC; signaling NaNs set IOC and become quiet. */
+static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned width,unsigned mode) {
+    const unsigned frac=width==32?23:52,eb=width==32?8:11;
+    const unsigned bias=width==32?127:1023;
+    const uint64_t sign=UINT64_C(1)<<(width-1),mask=width==32?UINT32_MAX:UINT64_MAX;
+    const uint64_t fmask=(UINT64_C(1)<<frac)-1,emask=(UINT64_C(1)<<eb)-1;
+    const uint64_t x=c->vreg[rn][0]&mask,mag=x&~sign,m=mag&fmask,ef=mag>>frac;
+    const int negative=(x&sign)!=0,exact=mode==6;
+    if((c->fpcr&~(UINT64_C(3)<<22))||(!ef&&m)||mode>6){c->halted=2;return 0;}
+    if(ef==emask){
+        uint64_t v=x;
+        if(m&&!(m&(UINT64_C(1)<<(frac-1)))){v|=UINT64_C(1)<<(frac-1);c->fpsr|=1;}
+        aot_fp_write(c,rd,width,v);return 1;
+    }
+    if(!mag){aot_fp_write(c,rd,width,x);return 1;}
+    if(mode>=5){const unsigned map[4]={0,2,3,4};mode=map[(c->fpcr>>22)&3];}
+    const int exponent=(int)ef-(int)bias;
+    if(exponent>=(int)frac){aot_fp_write(c,rd,width,x);return 1;}
+    uint64_t base=0,step=(uint64_t)bias<<frac;
+    int half_cmp=-1,odd=0,inexact=1;
+    if(exponent<0){
+        if(exponent==-1)half_cmp=m?1:0;
+    }else{
+        const unsigned shift=frac-(unsigned)exponent;
+        const uint64_t low=(UINT64_C(1)<<shift)-1,rem=mag&low,half=UINT64_C(1)<<(shift-1);
+        base=mag&~low;step=UINT64_C(1)<<shift;inexact=rem!=0;
+        odd=((UINT64_C(1)<<frac|m)>>shift)&1;
+        half_cmp=rem<half?-1:rem>half?1:0;
+    }
+    if(inexact){
+        const int up=mode==0?(half_cmp>0||(half_cmp==0&&odd)):
+            mode==1?half_cmp>=0:mode==2?!negative:mode==3?negative:0;
+        if(up)base+=step;
+        if(exact)c->fpsr|=UINT64_C(1)<<4;
+    }
+    aot_fp_write(c,rd,width,(x&sign)|base);return 1;
+}
 /* Scalar FCVT to integer. Round the magnitude exactly from IEEE bits,
  * then saturate; IOC takes precedence over IXC. Modes: nearest-even,
  * nearest-away, plus infinity, minus infinity, zero. As before, default

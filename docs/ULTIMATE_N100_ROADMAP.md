@@ -194,3 +194,7 @@ Phases 09–11 follow-up: wired exclusive-pair callbacks to the isolated experim
 ### Phases 09–11: scalar FP conversion rounding
 
 Added eight scalar FCVT families with nearest-even, nearest-away and directed rounding. Unified exact bit-level rounding with existing truncation helper, preserving default-FPCR and non-subnormal scope. Added independent rational-arithmetic reference tests and verified representative instruction encodings with Clang AArch64. CI pending; LSE previous CI also pending. No live title execution or Block 3 changes.
+
+### Phases 09–11: scalar FRINT and FPCR rounding selection
+
+[115/115 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47723111008) for prior FCVT rounding. Added seven scalar FRINT families, including FRINTI/X selected by all four FPCR.RMode settings, exact bit-level rounding, signed zero, NaN and FPSR behavior. Representative raw encodings independently assembled with Clang AArch64, and rational-reference test fixtures added. CI pending. Other FPCR fields, subnormals, fused arithmetic and production LSE remain open. No title execution or Block 3 changes.
