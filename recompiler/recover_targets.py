@@ -230,12 +230,19 @@ _ADDRESS_RD_OPS=frozenset((
 _ADDRESS_NO_GPR_WRITE=frozenset(('NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN'))
 
 def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
-    """Must-proof over known predecessor edges, bounded and fail closed.
+    answers=prove_address_set_before(pc,reg,seen,predecessors,roots,budget,max_targets=1)
+    return answers[0] if answers is not None else None
 
-    Every finite backwards path to an entry must encounter the same
-    module-relative address definition. Calls, unknown writes, roots and
-    excessive search work are barriers. No ABI callee-saved assumption.
+def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
+                             max_targets=16, relocations=None):
+    """Bounded conservative set over every known predecessor path.
+
+    All paths must reach an image-relative definition. CSEL may choose either
+    proven address; do not infer flag values. Unknown writes, calls, roots
+    and excessive work invalidate the entire set, not merely one arm.
+    This is not a proof about undiscovered incoming edges.
     """
+    if not 1<=max_targets<=32:return None
     pending=[(pc,reg,0)]; visited=set(); answers=set(); work=0
     while pending:
         at,r,delta=pending.pop()
@@ -248,13 +255,14 @@ def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
         for prev in parents:
             work+=1
             if work>budget:return None
+            if relocations is not None and relocations.overlap(prev,4):return None
             i=seen[prev]; op=i['op']; o=i['operands']
             if op in _ADDRESS_RD_OPS:
                 if o['rd']!=r:
                     pending.append((prev,r,delta));continue
                 if op in ('ADR','ADRP'):
                     answers.add((o['address']+delta)&MASK)
-                    if len(answers)>1:return None
+                    if len(answers)>max_targets:return None
                     continue
                 if op in ('ADD','SUB') and o['width']==64 and o['rn']!=31:
                     off=o['imm'] if op=='ADD' else -o['imm']
@@ -262,6 +270,9 @@ def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
                 if (op=='ORR_REG' and o['width']==64 and o['rn']==31 and
                         o['rm']!=31 and not o['invert'] and not o['amount'] and not o['shift']):
                     pending.append((prev,o['rm'],delta));continue
+                if (max_targets>1 and op=='CSEL' and o['width']==64 and
+                        o['rn']!=31 and o['rm']!=31):
+                    pending.extend(((prev,o['rn'],delta),(prev,o['rm'],delta)));continue
                 return None
             if op in ('LDR','STR','LDP','STP','VLDR','VSTR','VLDP','VSTP'):
                 if o.get('mode',2) in (1,3) and o['rn']==r:return None
@@ -271,7 +282,7 @@ def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
                 if o['rt']==r:return None
             elif op not in _ADDRESS_NO_GPR_WRITE:return None
             pending.append((prev,r,delta))
-    return next(iter(answers)) if len(answers)==1 else None
+    return sorted(answers) if answers else None
 
 def recover_hoisted_switch(image, trace, executable, relocations, address_before):
     """Bounded signed offset table whose shared base is materialized earlier.
