@@ -204,3 +204,18 @@ Added eight scalar FCVT families with nearest-even, nearest-away and directed ro
 FRINT CI 47724213976 failed GCC misleading-indentation on generated C; fixed with an explicit braced return. Prior baseline remains 115/115. Replaced dense per-PC dispatch metadata with adaptive contiguous-run index and separate function/word arrays (12N+16R bytes versus 24N), preserving sparse fallback, exact code guards and full ABI6. Lowered selected integer NEON operations directly to baseline SSE2, preserving scalar differential path. No FPS claims; synthetic A/B benchmark and full CI required, then physical N100 validation. Block 3 unchanged.
 
 Performance follow-up: added repeatable emitted-code A/B benchmark with semantic checksums, separate lookup/dispatch/vector workloads, six measured repetitions after warm-up, compiler/file-size metadata, and an informational CI step. Added adaptive dispatch/ABI tests and scalar/SSE2 byte-for-byte context comparisons. Optional N100 Alder Lake tuning keeps portable ISA baseline and strict FP flags. No measured game performance or physical N100 certification inferred.
+
+
+#### Measured native A/B evidence
+
+[Independent recompiler CI 47725973683](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47725973683), code revision `20dfd32`: **119 tests passed**, GCC/Clang fixtures, 113.320 seconds. FRINT and compact verification warning regressions corrected without weakening Werror. The benchmark step completed successfully on the CI x86-64 host (GCC 13.3, -O2, portable x86-64 ISA, six measured samples after one warm-up):
+
+| Synthetic workload / artifact | Baseline | Compact index | Compact + SSE2 |
+|---|---:|---:|---:|
+| Random dense lookup, ns/call | 45.321 | 1.297 | 1.295 |
+| Scalar branch-heavy dispatch, million guest instructions/s | 164.892 | 566.013 | 573.728 |
+| Integer vector loop, million guest instructions/s | 102.245 | 102.515 | 375.268 |
+| Dispatch metadata, bytes | 13848 | 6940 | 6940 |
+| Native benchmark executable, bytes | 219328 | 215256 | 215304 |
+
+All three versions produced identical benchmark state checksums `[1024000,16557819151151915142,7378833629891838617]`. This is an actual timed benchmark of generated native code, not a projected game result. The dense lookup represents one contiguous run and is not representative of arbitrary sparse modules; the vector benchmark exercises a selected integer instruction mix. No title data, graphics workload, real-device N100 frame times, or physical 4 GB memory budget was measured. Block 2 remains partial pending required private ExeFS coverage, complete FP/atomic semantics and production exporter/runtime acceptance. Future optimization must preserve exact state and demonstrate A/B improvement; the N100 tuning profile itself is not yet benchmarked on target hardware.
