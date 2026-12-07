@@ -2,7 +2,7 @@ diff --git a/src/suyu_cmd/native_gpu/low_spec_shader_modules.h b/src/suyu_cmd/na
 new file mode 100644
 --- /dev/null
 +++ b/src/suyu_cmd/native_gpu/low_spec_shader_modules.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,72 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
@@ -12,8 +12,17 @@ new file mode 100644
 +#include <vector>
 +#include <algorithm>
 +#include <limits>
++#include <utility>
 +
 +namespace KartRecomp::LowSpec {
++// Only the existing depth-test/write/compare bits are modeled by this backend.
++// When depth testing is disabled, Vulkan ignores the compare operation and
++// disables depth writes. Keep the attachment format elsewhere in the key.
++constexpr std::uint64_t NormalizeDepthKey(bool has_depth, std::uint64_t raw, bool enabled) {
++    if (!has_depth) return 0;
++    if (enabled && !(raw & 1)) return 0;
++    return raw & 0xF3;
++}
 +// One device, one owner. Only share modules whose entire SPIR-V matches.
 +// Explicit slot tokens distinguish cached and independently created handles.
 +template<class Handle, class Word = std::uint32_t>
@@ -103,14 +112,24 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            entry.stages.back().module_token = module_token;
              entry.stages.back().far_plane = t.far_plane;
              if (t.far_plane && KartRe::Enabled()) KartRe::Log("far-plane vertex shader {:x}", t.data);
-@@ -10143,3 +10156,5 @@
+@@ -4242,3 +4255,8 @@
+         // bound keep whatever an earlier pass left. Hashing those made identical pipelines over and over, all through a race.
+-        const u64 depth_state = st.depth ? (st.depth_stencil & 0xF3) : 0;
++        static const bool normalize_depth_key = [] {
++            const char* v = std::getenv("KARTRECOMP_NATIVE_DEPTH_KEY");
++            return v && *v == '1';
++        }();
++        const u64 depth_state = KartRecomp::LowSpec::NormalizeDepthKey(st.depth != nullptr,
++                                                                    st.depth_stencil, normalize_depth_key);
+         put(&depth_state, sizeof(depth_state));
+@@ -10143,3 +10161,5 @@
              for (auto& s : prog.stages) {
 -                vk.vkDestroyShaderModule(device, s.module, nullptr);
 +                shader_module_reuse.Release(s.module, s.module_token, [&](VkShaderModule m) {
 +                    vk.vkDestroyShaderModule(device, m, nullptr);
 +                });
                  if (s.module_xfb) vk.vkDestroyShaderModule(device, s.module_xfb, nullptr);
-@@ -10217,2 +10232,3 @@
+@@ -10217,2 +10237,3 @@
      VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
 +    KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32> shader_module_reuse;
      std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging_retired, staging_retired_prev;
