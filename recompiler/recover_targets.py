@@ -364,3 +364,67 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
             if any(o.get(k)==30 for k in ('rt','rt2','rn','rm')):return None
         elif i.op!='NOP':return None
     return None
+
+
+def closed_branch_region(image, target, executable, relocations, budget=32):
+    """Prove a bounded, closed region containing only direct branches/NOP.
+
+    Every possible ordinary successor remains in the region. No call,
+    memory access, LR write, trap, indirect branch, or return is permitted.
+    This proves no normal return from the entry, not program termination.
+    """
+    pending=[target]; visited=set()
+    while pending:
+        pc=pending.pop()
+        if pc in visited:continue
+        if len(visited)>=budget or not executable(pc) or relocations.overlap(pc,4):return False
+        visited.add(pc)
+        ins=decode(struct.unpack('<I',image.read(pc,4))[0],pc)
+        if ins.op=='B':pending.append(ins.target)
+        elif ins.op in ('B.cond','CBZ','CBNZ','TBZ','TBNZ'):
+            pending.extend((ins.target,(pc+4)&MASK))
+        elif ins.op=='NOP':pending.append((pc+4)&MASK)
+        else:return False
+    return bool(visited)
+
+
+def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64):
+    """Diagnostic provenance, not a proof of a dynamic branch destination.
+
+    Follow exact register copies along a single predecessor path. A load
+    from an initially relocated slot is distinguished from general memory;
+    even a proven slot can change and remains an unresolved branch target.
+    """
+    reg=seen[pc]['operands']['rn'];cur=pc;visited=set()
+    for _ in range(budget):
+        if (cur,reg) in visited:return 'cycle'
+        visited.add((cur,reg))
+        if cur in roots:return 'incoming-register'
+        parents=predecessors.get(cur,())
+        if len(parents)!=1:return 'ambiguous-predecessors' if parents else 'incoming-register'
+        prev=next(iter(parents));i=seen[prev];op=i['op'];o=i['operands']
+        if op in _ADDRESS_RD_OPS:
+            if o['rd']==reg:
+                if (op=='ORR_REG' and o['width']==64 and o['rn']==31 and o['rm']!=31
+                        and not o['invert'] and not o['amount'] and not o['shift']):reg=o['rm']
+                else:return 'register-definition'
+        elif op in ('LDR','LDR_LITERAL','LDP','STR','STP','VLDR','VSTR','VLDP','VSTP'):
+            if op!='LDR_LITERAL' and o.get('mode',2) in (1,3) and o['rn']==reg:
+                return 'register-definition'
+            if (op in ('LDR','LDR_LITERAL') and o['rt']==reg) or (op=='LDP' and reg in (o['rt'],o['rt2'])):
+                address=None
+                if op=='LDR_LITERAL' and o['bytes']==8:address=o['address']
+                elif op=='LDR' and o['bytes']==8 and o.get('mode',2) in (0,2) and 'rm' not in o:
+                    base=prove_address_before(prev,o['rn'],seen,predecessors,roots)
+                    if base is not None:address=(base+o['offset'])&MASK
+                if address is not None and address%8==0:
+                    matches=relocations.overlap(address,8)
+                    if len(matches)==1 and matches[0]['target']==address and matches[0]['type'] in (257,1025,1026,1027):
+                        return 'relocated-slot'
+                return 'memory-loaded'
+        elif op in ('BL','BLR','SVC'):return 'call-or-trap-boundary'
+        elif op=='MRS':
+            if o['rt']==reg:return 'register-definition'
+        elif op not in _ADDRESS_NO_GPR_WRITE:return 'unknown-write'
+        cur=prev
+    return 'trace-budget'
