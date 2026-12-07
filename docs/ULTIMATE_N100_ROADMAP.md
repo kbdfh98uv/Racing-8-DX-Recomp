@@ -277,3 +277,7 @@ CI 47730647894 logs establish both positive actual-engine synthetic boots (basel
 ### Audit response: compiler-content hash cost
 
 Replaced the slow Qt compiler-file hash on Linux with an optional bounded AF_ALG kernel SHA256 path (64 KiB read buffer, same complete content digest, unchanged cache keys, Qt fallback). No timestamp-only trust or skipped verification. Local native harness matched Python SHA256 on nine boundary sizes and hashed 253 MiB in median 0.192 s (five runs, local host, not directly comparable to the audit's Qt result on another machine). Added Qt-reference equality and same-host 64 MiB A/B timing test; full Qt CI pending. No change to build concurrency or minimum memory safety gate.
+
+### Audit response: select actual rebuilt fork engine
+
+The CLI bridge now has an explicit opt-in validated-engine artifact path for setup/verify/play. Verifies fixed checksum inventory and exact source identity before choosing both fork binaries; forces installed-game launcher selection and binds a fresh profile to both executable hashes, refusing mixed original/candidate profiles and tampered artifacts. Official release remains the default; no binary replacement or silent fallback. Synthetic bridge regression added; real artifact and title validation pending.

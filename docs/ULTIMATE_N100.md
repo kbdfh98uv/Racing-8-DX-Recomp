@@ -68,3 +68,7 @@ The wrapper rejects conflicting launch.env keys; the launcher can also override 
 ## Acceptance status
 
 All eight optimization phases and the regression/packaging phases are represented in source. The full patched engine compiles and passes synthetic positive native boots, but the corrupt-image termination gate failed on the audited revision. CI also tests isolated renderer helpers; actual title rendering remains uncertified. Actual hardware boot/menu, 3-lap race without OOM/crash, mean >=30 native FPS and 1% low >=24 FPS at normal game speed are pending. No measured improvement versus the original game or promised FPS. Compare at least three alternating matched runs with FG off and log native frame times, swap, memory and fidelity.
+
+## Opt-in rebuilt engine path
+
+After the Linux low-spec engine workflow passes **all** checks, extract its `linux-low-spec-engine-validation` artifact. Use the CLI kit from matching authored engine inputs and set `KARTRECOMP_VALIDATED_ENGINE_DIR=/absolute/path/to/artifact` for setup, verify and play. The bridge checks both executable SHA-256 hashes, source fingerprint, source commit and ABI stamp and requires a new separate profile bound to the exact engine/exporter pair. No official binary is replaced or copied into that profile; the original AppDir supplies the toolchain and launcher. A missing/mismatched artifact is rejected, not silently replaced with the official engine. Do not use a failed engine artifact or claim real game performance from synthetic CI.

@@ -17,6 +17,7 @@ Usage: bash tools/ultimate-n100.sh MODE APPDIR PROFILE [setup options]
   verify          mandatory static test boot on the same release
   play            candidate Intel ANV runtime profile
   play-baseline   clean baseline of the same runtime controls
+Optional KARTRECOMP_VALIDATED_ENGINE_DIR selects a matching, checksum-verified fork engine/exporter artifact.
 Use separate private profiles for build variants. No game data included.
 HELP
 }

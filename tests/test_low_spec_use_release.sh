@@ -18,8 +18,8 @@ done
 cat > "$build/app/kartrecomp-setup" <<'SH'
 #!/bin/bash
 set -eu
-[[ "$KARTRECOMP_ENGINE" == "$EXPECT_APP/usr/bin/mk8d-engine" ]]
-[[ "$KARTRECOMP_EXPORTER" == "$EXPECT_APP/usr/bin/kartrecomp-export" ]]
+[[ "$KARTRECOMP_ENGINE" == "${EXPECT_ENGINE_DIR:-$EXPECT_APP/usr/bin}/mk8d-engine" ]]
+[[ "$KARTRECOMP_EXPORTER" == "${EXPECT_ENGINE_DIR:-$EXPECT_APP/usr/bin}/kartrecomp-export" ]]
 [[ "$XDG_DATA_HOME" == "$EXPECT_PROFILE/data" ]]
 [[ "$XDG_CONFIG_HOME" == "$EXPECT_PROFILE/config" ]]
 [[ "$XDG_CACHE_HOME" == "$EXPECT_PROFILE/cache" ]]
@@ -41,6 +41,27 @@ printf '/outside\n' > "$profile/config/kartrecomp/storage.txt"
 if bash "$bridge" "$app" "$build" "$profile" verify; then echo "storage override accepted" >&2; exit 1; fi
 rm "$profile/config/kartrecomp/storage.txt"
 if bash "$bridge" "$app" "$build" "$app/private" verify; then echo "nested profile accepted" >&2; exit 1; fi
+# Real bridge selection with synthetic trusted artifact files.
+candidate="$tmp/validated fork"; mkdir "$candidate"
+cp "$app/usr/bin/mk8d-engine" "$app/usr/bin/kartrecomp-export" "$candidate/"
+printf '1234567890-abi6\n' > "$candidate/ENGINE_VERSION"
+source_id="$(printf '%064d' 1)"
+printf '%s\n' "$source_id" > "$candidate/ENGINE_SOURCE_SHA256"
+printf '%040d\n' 1 > "$candidate/SOURCE_COMMIT"
+printf 'candidate_source_sha256=%s\n' "$source_id" > "$build/ENGINE_PATCHSET.txt"
+(cd "$candidate" && sha256sum mk8d-engine kartrecomp-export ENGINE_VERSION ENGINE_SOURCE_SHA256 SOURCE_COMMIT > SHA256SUMS)
+export KARTRECOMP_VALIDATED_ENGINE_DIR="$candidate" EXPECT_ENGINE_DIR="$candidate"
+if bash "$bridge" "$app" "$build" "$profile" verify; then echo 'official profile reused' >&2; exit 1; fi
+export EXPECT_PROFILE="$tmp/candidate profile"
+[[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" setup --base private)" ==  "$bridge" "$app" "$build" "$profile" verify; then echo "missing stamp accepted" >&2; exit 1; fi
+echo PASS
+--keep-originals\n--base\nprivate' ]]
+[[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" play)" == play ]]
+if KARTRECOMP_VALIDATED_ENGINE_DIR= bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" verify; then echo 'candidate profile used with official engine' >&2; exit 1; fi
+printf 'tampered\n' >> "$candidate/mk8d-engine"
+if bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" verify; then echo 'tampered engine accepted' >&2; exit 1; fi
+unset KARTRECOMP_VALIDATED_ENGINE_DIR EXPECT_ENGINE_DIR
+export EXPECT_PROFILE="$profile"
 rm "$app/usr/bin/ENGINE_VERSION"
 if bash "$bridge" "$app" "$build" "$profile" verify; then echo "missing stamp accepted" >&2; exit 1; fi
 echo PASS
