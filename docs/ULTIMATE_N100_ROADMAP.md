@@ -198,3 +198,7 @@ Added eight scalar FCVT families with nearest-even, nearest-away and directed ro
 ### Phases 09–11: scalar FRINT and FPCR rounding selection
 
 [115/115 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47723111008) for prior FCVT rounding. Added seven scalar FRINT families, including FRINTI/X selected by all four FPCR.RMode settings, exact bit-level rounding, signed zero, NaN and FPSR behavior. Representative raw encodings independently assembled with Clang AArch64, and rational-reference test fixtures added. CI pending. Other FPCR fields, subnormals, fused arithmetic and production LSE remain open. No title execution or Block 3 changes.
+
+### Block 2 performance consolidation
+
+FRINT CI 47724213976 failed GCC misleading-indentation on generated C; fixed with an explicit braced return. Prior baseline remains 115/115. Replaced dense per-PC dispatch metadata with adaptive contiguous-run index and separate function/word arrays (12N+16R bytes versus 24N), preserving sparse fallback, exact code guards and full ABI6. Lowered selected integer NEON operations directly to baseline SSE2, preserving scalar differential path. No FPS claims; synthetic A/B benchmark and full CI required, then physical N100 validation. Block 3 unchanged.

@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdatomic.h>
 #include <xmmintrin.h>
+#include <emmintrin.h>
 typedef struct {
     uint64_t x[32], pc;
     uint8_t n,z,c,v;
@@ -131,7 +132,56 @@ static inline uint64_t aot_lane(const uint64_t v[2],unsigned bytes,unsigned inde
 static inline void aot_set_lane(uint64_t v[2],unsigned bytes,unsigned index,uint64_t value) {
     memcpy((uint8_t*)v+bytes*index,&value,bytes);
 }
+/* Portable x86-64 SSE2 fast paths. The scalar implementations remain
+ * available for differential A/B builds; no guest ISA decoding at runtime.
+ * memcpy transfers avoid alias/alignment assumptions about GuestContext. */
+#ifndef KART_AOT_SCALAR_VECTOR
+static inline __m128i aot_vload(const uint64_t v[2]){
+    __m128i x;memcpy(&x,v,16);return x;
+}
+static inline void aot_vwrite(uint64_t v[2],__m128i x,unsigned total){
+    if(total==8)x=_mm_unpacklo_epi64(x,_mm_setzero_si128());
+    memcpy(v,&x,16);
+}
+static inline __m128i aot_vadd(__m128i a,__m128i b,unsigned bytes){
+    switch(bytes){case 1:return _mm_add_epi8(a,b);case 2:return _mm_add_epi16(a,b);
+    case 4:return _mm_add_epi32(a,b);default:return _mm_add_epi64(a,b);}
+}
+static inline __m128i aot_vsub(__m128i a,__m128i b,unsigned bytes){
+    switch(bytes){case 1:return _mm_sub_epi8(a,b);case 2:return _mm_sub_epi16(a,b);
+    case 4:return _mm_sub_epi32(a,b);default:return _mm_sub_epi64(a,b);}
+}
+static inline __m128i aot_vmul(__m128i a,__m128i b,unsigned bytes){
+    if(bytes==1){
+        const __m128i mask=_mm_set1_epi16(255);
+        const __m128i lo=_mm_and_si128(_mm_mullo_epi16(a,b),mask);
+        const __m128i hi=_mm_slli_epi16(_mm_mullo_epi16(_mm_srli_epi16(a,8),_mm_srli_epi16(b,8)),8);
+        return _mm_or_si128(lo,hi);
+    }
+    if(bytes==2)return _mm_mullo_epi16(a,b);
+    const __m128i even=_mm_mul_epu32(a,b);
+    const __m128i odd=_mm_mul_epu32(_mm_srli_epi64(a,32),_mm_srli_epi64(b,32));
+    return _mm_unpacklo_epi32(_mm_shuffle_epi32(even,_MM_SHUFFLE(2,0,2,0)),
+                             _mm_shuffle_epi32(odd,_MM_SHUFFLE(2,0,2,0)));
+}
+static inline __m128i aot_veq(__m128i a,__m128i b,unsigned bytes){
+    return bytes==1?_mm_cmpeq_epi8(a,b):bytes==2?_mm_cmpeq_epi16(a,b):_mm_cmpeq_epi32(a,b);
+}
+static inline __m128i aot_vgt(__m128i a,__m128i b,unsigned bytes,int uns){
+    if(uns){
+        __m128i sign=bytes==1?_mm_set1_epi8(-128):bytes==2?_mm_set1_epi16(-32768):_mm_set1_epi32(INT32_MIN);
+        a=_mm_xor_si128(a,sign);b=_mm_xor_si128(b,sign);
+    }
+    return bytes==1?_mm_cmpgt_epi8(a,b):bytes==2?_mm_cmpgt_epi16(a,b):_mm_cmpgt_epi32(a,b);
+}
+#endif
 static inline void aot_vec_int(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    if(op<2||bytes<8){
+        __m128i a=aot_vload(c->vreg[rn]),b=aot_vload(c->vreg[rm]);
+        aot_vwrite(c->vreg[rd],op==0?aot_vadd(a,b,bytes):op==1?aot_vsub(a,b,bytes):aot_vmul(a,b,bytes),total);return;
+    }
+#endif
     uint64_t result[2]={0,0};
     for(unsigned i=0;i<total/bytes;++i){
         uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
@@ -172,6 +222,13 @@ static inline void aot_vec_shift_imm(GuestContext*c,unsigned rd,unsigned rn,unsi
 /* Integer multiply-accumulate. Widening *2 reads the upper source halves,
  * while all widening forms accumulate into the full destination vector. */
 static inline void aot_vec_mac(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned bytes,int upper,unsigned op) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    if(op<2&&bytes<=4){
+        __m128i a=aot_vload(c->vreg[rn]),b=aot_vload(c->vreg[rm]),d=aot_vload(c->vreg[rd]);
+        __m128i product=aot_vmul(a,b,bytes);
+        aot_vwrite(c->vreg[rd],op==0?aot_vadd(d,product,bytes):aot_vsub(d,product,bytes),upper?16:8);return;
+    }
+#endif
     uint64_t result[2]={0,0};
     const int wide=op>=2;
     const unsigned count=(wide?8:(upper?16:8))/bytes;
@@ -255,6 +312,20 @@ static inline void aot_vec_narrow(GuestContext*c,unsigned rd,unsigned rn,unsigne
 /* Saturating vector arithmetic: no signed overflow or wide integer
  * extension. QC (FPSR bit 27) is sticky if any active lane saturates. */
 static inline void aot_vec_sat(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    if(bytes<=2){
+        __m128i a=aot_vload(c->vreg[rn]),b=aot_vload(c->vreg[rm]),v;
+        if(bytes==1){
+            v=op==0?_mm_adds_epi8(a,b):op==1?_mm_adds_epu8(a,b):op==2?_mm_subs_epi8(a,b):_mm_subs_epu8(a,b);
+        }else{
+            v=op==0?_mm_adds_epi16(a,b):op==1?_mm_adds_epu16(a,b):op==2?_mm_subs_epi16(a,b):_mm_subs_epu16(a,b);
+        }
+        __m128i wrap=op<2?aot_vadd(a,b,bytes):aot_vsub(a,b,bytes);
+        const unsigned active=(1u<<total)-1;
+        if(((unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(wrap,v))&active)!=active)c->fpsr|=UINT64_C(1)<<27;
+        aot_vwrite(c->vreg[rd],v,total);return;
+    }
+#endif
     uint64_t result[2]={0,0};
     const unsigned bits=bytes*8;
     const uint64_t mask=UINT64_MAX>>(64-bits),sign=UINT64_C(1)<<(bits-1);
@@ -297,6 +368,14 @@ static inline void aot_vec_shift(GuestContext*c,unsigned rd,unsigned rn,unsigned
 /* Lane operations use unsigned arithmetic to preserve wrapping ABS/NEG,
  * including the minimum signed value. All inputs are read before commit. */
 static inline void aot_vec_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    if(bytes<=4){
+        __m128i a=aot_vload(c->vreg[rn]),b=aot_vload(c->vreg[rm]);
+        __m128i gt=aot_vgt(a,b,bytes,op>=2);
+        if(op&1)gt=_mm_xor_si128(gt,_mm_set1_epi32(-1));
+        aot_vwrite(c->vreg[rd],_mm_or_si128(_mm_and_si128(gt,a),_mm_andnot_si128(gt,b)),total);return;
+    }
+#endif
     uint64_t result[2]={0,0};
     const uint64_t sign=op<2?UINT64_C(1)<<(bytes*8-1):0;
     for(unsigned i=0;i<total/bytes;++i){
@@ -327,6 +406,16 @@ static inline void aot_vec_unary(GuestContext*c,unsigned rd,unsigned rn,unsigned
     memcpy(c->vreg[rd],result,sizeof result);
 }
 static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    if(bytes<=4){
+        __m128i a=aot_vload(c->vreg[rn]),b=aot_vload(c->vreg[rm]),v;
+        if(op==0)v=aot_veq(a,b,bytes);
+        else if(op==5)v=_mm_xor_si128(aot_veq(_mm_and_si128(a,b),_mm_setzero_si128(),bytes),_mm_set1_epi32(-1));
+        else if(op==1||op==3)v=aot_vgt(a,b,bytes,op==3);
+        else v=_mm_xor_si128(aot_vgt(b,a,bytes,op==4),_mm_set1_epi32(-1));
+        aot_vwrite(c->vreg[rd],v,total);return;
+    }
+#endif
     uint64_t result[2]={0,0};
     const uint64_t sign=UINT64_C(1)<<(bytes*8-1);
     for(unsigned i=0;i<total/bytes;++i){

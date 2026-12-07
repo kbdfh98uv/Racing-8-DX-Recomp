@@ -97,7 +97,7 @@ def lower(ins):
     elif op=='INT_TO_FP':
         out.append(f'if(!aot_int_to_fp(c,{o["rd"]},{reg(o["rn"],o["width"])},{o["width"]},{o["fp_width"]},{int(o["signed"])})){{return;}}')
     elif op=='FP_ROUND':
-        out.append(f'if(!aot_fp_round(c,{o["rd"]},{o["rn"]},{o["width"]},{o["rounding"]}))return;')
+        out.append(f'if(!aot_fp_round(c,{o["rd"]},{o["rn"]},{o["width"]},{o["rounding"]})){{return;}}')
     elif op=='FP_TO_INT_ROUND':
         w=o['width']
         out.append(f'uint64_t value;if(!aot_fp_to_int_round(c,c->vreg[{o["rn"]}][0],{w},{o["fp_width"]},{int(o["signed"])},{o["rounding"]},&value)){{return;}}')
@@ -276,7 +276,68 @@ def lower(ins):
     out.append(f'c->pc={nextpc};')
     return ' '.join(out)
 
-def generate(image, roots=(), production_candidate=False):
+def compact_entries(code,instructions):
+    """Use contiguous PC runs and parallel tables when they reduce footprint.
+
+    No dense allocation across holes, no assumption that ELF VAs fit in 32 bits.
+    Keep the old sparse representation for fragmented or very small images.
+    """
+    count=len(instructions)
+    if count<8 or count>0xffffffff:return code
+    runs=[]
+    for i,ins in enumerate(instructions):
+        pc=ins['pc']
+        if runs and pc==runs[-1][0]+4*runs[-1][2]:
+            runs[-1][2]+=1
+        else:runs.append([pc,i,1])
+    # Entry: 24 bytes (u64, pointer, u32, padding). Compact: 12/PC +
+    # 16/run. Strictly smaller, excluding fixed lookup function code.
+    if 12*count+16*len(runs)>=24*count:return code
+    start=code.index('typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;')
+    end=code.index('};',start)
+    tables=['typedef struct {uint64_t pc;uint32_t first,count;} PcRun;',
+            'static const PcRun pc_runs[]={']
+    tables.extend(f'    {{{u(pc)},{first}u,{n}u}},' for pc,first,n in runs)
+    tables.extend(('};','static const Block entry_functions[]={'))
+    tables.extend(f'    {function(ins["pc"])},' for ins in instructions)
+    tables.extend(('};','static const uint32_t entry_words[]={'))
+    tables.extend(f'    UINT32_C({ins["word"]}),' for ins in instructions)
+    tables.append('};')
+    code=code[:start]+tables+code[end+1:]
+    old_lookup=['    size_t lo=0,hi=sizeof(entries)/sizeof(entries[0]);',
+                '    while(lo<hi){size_t m=lo+(hi-lo)/2;if(entries[m].pc<off)lo=m+1;else hi=m;}',
+                '    return lo<sizeof(entries)/sizeof(entries[0])&&entries[lo].pc==off?entries[lo].fn:NULL;']
+    pos=code.index(old_lookup[0])
+    require(code[pos:pos+3]==old_lookup,'compact lookup emission mismatch')
+    if len(runs)==1:
+        lookup=['    const PcRun*r=&pc_runs[0];']
+    else:
+        lookup=['    size_t lo=0,hi=sizeof(pc_runs)/sizeof(pc_runs[0]);',
+                '    while(lo<hi){size_t m=lo+(hi-lo)/2;if(pc_runs[m].pc<=off)lo=m+1;else hi=m;}',
+                '    if(!lo){return NULL;}',
+                '    const PcRun*r=&pc_runs[lo-1];']
+    lookup.extend(('    if(off<r->pc){return NULL;}',
+                   '    const uint64_t slot=(off-r->pc)>>2;',
+                   '    return slot<r->count?entry_functions[r->first+slot]:NULL;'))
+    code[pos:pos+3]=lookup
+    # Whole-image verification walks runs in sorted order. Preserve the
+    # byte-range checks and exact original instruction words.
+    for i,line in enumerate(code):
+        if line=='    for(size_t i=0;i<sizeof(entries)/sizeof(entries[0]);++i){':
+            code[i]='    for(size_t k=0;k<sizeof(pc_runs)/sizeof(pc_runs[0]);++k) for(uint32_t j=0;j<pc_runs[k].count;++j){'
+        elif 'uint64_t pc=entries[i].pc;uint32_t word;' in line:
+            code[i]='        uint64_t pc=pc_runs[k].pc+4*(uint64_t)j;uint32_t word;'
+        elif 'memcpy(&word,bytes+(pc-start),4);if(word!=entries[i].word)' in line:
+            code[i]=line.replace('entries[i].word','entry_words[pc_runs[k].first+j]')
+        elif 'memcpy(&word,code+entries[i].pc,4);if(word!=entries[i].word)' in line:
+            code[i]=line.replace('entries[i].pc','(pc_runs[k].pc+4*(uint64_t)j)').replace('entries[i].word','entry_words[pc_runs[k].first+j]')
+        elif 'entries[0].pc' in line or 'entries[sizeof(entries)/sizeof(entries[0])-1].pc' in line:
+            code[i]=line.replace('entries[0].pc',u(instructions[0]['pc'])).replace(
+                'entries[sizeof(entries)/sizeof(entries[0])-1].pc',u(instructions[-1]['pc']))
+    require(not any('entries[' in line or 'sizeof(entries)' in line for line in code),'compact table emission mismatch')
+    return code
+
+def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True):
     graph=discover(image,extra_roots=roots)
     require(not graph['unsupported'],'unsupported reachable instructions: '+', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in graph['instructions'] if i['op']=='UNSUPPORTED'))
     for e in graph['unresolved']:
@@ -400,6 +461,13 @@ def generate(image, roots=(), production_candidate=False):
         code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block candidate_lookup(uint64_t pc){')
               .replace('Block b=recomp_image_lookup(c->pc);','Block b=candidate_lookup(c->pc);') for line in code]
         code.append('API Block recomp_image_lookup(uint64_t pc){return candidate_lookup(pc);}')
+    # Internal dispatch must not be ELF-interposed by another module.
+    if not production_candidate:
+        code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block image_lookup(uint64_t pc){')
+              .replace('Block b=recomp_image_lookup(c->pc);','Block b=image_lookup(c->pc);') for line in code]
+        code.append('API Block recomp_image_lookup(uint64_t pc){return image_lookup(pc);}')
+    if compact_dispatch:
+        code=compact_entries(code,graph['instructions'])
     return '\n'.join(code)+'\n',graph
 
 def main():
