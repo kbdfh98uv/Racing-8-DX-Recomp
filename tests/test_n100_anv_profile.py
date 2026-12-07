@@ -56,6 +56,19 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(original["KARTRECOMP_NATIVE_PREDECODE"], "inherited")
         self.assertEqual(profile.profile_environment("baseline", candidate), base)
 
+    def test_isolated_experiments(self):
+        original = dict.fromkeys(profile.CLEAR, "inherited")
+        original["PATH"] = "/bin"
+        for mode, settings in profile.EXPERIMENTS.items():
+            with self.subTest(mode=mode):
+                self.assertEqual(len(settings), 1)
+                self.assertTrue(set(settings).issubset(profile.CLEAR))
+                self.assertEqual(profile.profile_environment(mode, original),
+                                 {"PATH": "/bin"} | settings)
+                self.assertEqual(profile.profile_environment("baseline",
+                                 profile.profile_environment(mode, original)), {"PATH": "/bin"})
+                self.assertEqual(profile.profile_settings(mode), settings)
+
     def test_explicit_selector_and_probe_failure(self):
         with patch.dict(os.environ, {"DRI_PRIME": "1"}, clear=True), patch.object(
                 profile.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, ANV, "")):
@@ -79,6 +92,14 @@ class ProfileTest(unittest.TestCase):
             p = subprocess.run(cmd, env=env, text=True, capture_output=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("child PASS", p.stdout)
+            for mode, settings in profile.EXPERIMENTS.items():
+                key, value = next(iter(settings.items()))
+                child = "import os; assert os.environ[" + repr(key) + "]==" + repr(value) + "; assert 'KARTRECOMP_NATIVE_TEX_BATCH' not in os.environ; print('isolated PASS')"
+                experiment = subprocess.run([sys.executable, str(SCRIPT), mode, "--",
+                                             sys.executable, "-c", child],
+                                            env=env, text=True, capture_output=True)
+                self.assertEqual(experiment.returncode, 0, experiment.stderr)
+                self.assertIn("isolated PASS", experiment.stdout)
             env["DRI_PRIME"] = "1"
             p = subprocess.run(cmd, env=env, text=True, capture_output=True)
             self.assertEqual(p.returncode, 2)
