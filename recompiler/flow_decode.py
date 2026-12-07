@@ -10,6 +10,23 @@ from aarch64 import Instruction, decode
 _FP_BIN={0x1e204800:'FMAX',0x1e205800:'FMIN',0x1e206800:'FMAXNM',
          0x1e207800:'FMINNM',0x1e208800:'FNMUL'}
 
+# Restricted forms verified independently with an AArch64 assembler/disassembler.
+# Unspecified arrangements and reserved encodings still stop discovery.
+_MORE_FIXED={
+    0x4ea00800:'REV64_4S',0x6e200800:'REV32_16B',
+    0x4ea0d800:'FCMEQ_ZERO_4S',0x4ea09800:'CMEQ_ZERO_4S',
+    0x6ee0f800:'FNEG_2D',0x4e61d800:'SCVTF_2D',
+    0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',
+    0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
+    0x4e284800:'AESE',0x4e285800:'AESD',0x4e286800:'AESMC',0x4e287800:'AESIMC',
+}
+_MORE_THREE_REG={0x2e20d400:'FADDP_2S',0x6e601c00:'BSL_16B',0x0ee0e000:'PMULL_1D',
+                 0x1ac04000:'CRC32B',0x1ac04400:'CRC32H',0x1ac04800:'CRC32W',
+                 0x9ac04c00:'CRC32X',0x1ac05000:'CRC32CB',0x1ac05400:'CRC32CH',
+                 0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX'}
+_MORE_IMM={0x4f000400:'MOVI_4S',0x4f006400:'MOVI_4S_LSL24',
+           0x4f008400:'MOVI_8H',0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
+
 def known_fallthrough(w):
     key=w&0xffbffc00
     if key in (0x5e21d800,0x7e21d800):
@@ -33,6 +50,23 @@ def known_fallthrough(w):
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
     if w==0xd5033f9f:return 'DSB_SY'
     if w&0xffc00000==0xf9800000 and w&31 in (0,16):return 'PRFM_UNSIGNED'
+    # Additional observed ordinary fallthrough classes, not native lowering.
+    key=w&0xfffffc00
+    if key in _MORE_FIXED:return _MORE_FIXED[key]
+    key=w&0xffe0fc00
+    if key in _MORE_THREE_REG:return _MORE_THREE_REG[key]
+    key=w&0xfff8fc00
+    if key in _MORE_IMM:return _MORE_IMM[key]
+    if w&0xffe0fc00==0x5e000400:
+        imm5=(w>>16)&31
+        if imm5 and (imm5&-imm5)<=8:return 'DUP_SCALAR_ELEMENT'
+    if w&0xffc0f400==0x5f809000:return 'FMUL_SCALAR_ELEMENT_S'
+    if w&0xff80fc00 in (0x0f008400,0x0f009c00) and 1<=((w>>19)&15)<=7:
+        return 'SHRN' if w&0xfc00==0x8400 else 'SQRSHRN'
+    if w&0xffc00000==0xf9800000 and w&31 in (3,19):return 'PRFM_UNSIGNED'
+    if w&0xffffffe0 in (0xd50b7e20,0xd50b7b20):return 'DC_CACHE_MAINTENANCE'
+    if w==0xd5033b9f:return 'DSB_ISH'
+    if w==0xd503203f:return 'YIELD'
     return None
 
 def decode_for_cfg(word,pc):
