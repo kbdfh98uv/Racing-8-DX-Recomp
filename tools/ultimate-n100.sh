@@ -13,6 +13,8 @@ Usage: bash tools/ultimate-n100.sh MODE APPDIR PROFILE [setup options]
   preflight       read-only RAM/disk/CPU and Intel ANV snapshot
   preset-360      save 720p output / 360p internal, FSR1, no FG (game stopped)
   preset-240      save 720p output / 240p internal, FSR1, no FG (game stopped)
+  preset-360-fast save 360p internal / 720p output, FSR1 EASU only, no sharpening
+  preset-240-fast save 240p internal / 720p output, FSR1 EASU only, no sharpening
   setup           explicit x86-64-v3 + Gracemont, hot O3/cold O0
   setup-sse2      explicit x86-64/SSE2 + Gracemont, hot O3/cold O0
   setup-baseline  host-detected ISA with the compiler's default scheduling tune
@@ -32,13 +34,15 @@ mode="$1"; app="$(realpath -e "$2")"; profile="$(realpath -m "$3")"; shift 3
 bridge=(bash "$here/low-spec-use-release.sh" "$app" "$kit" "$profile")
 case "$mode" in
   check|verify) [[ $# -eq 0 ]] || die "Unexpected extra arguments"; exec "${bridge[@]}" "$mode";;
-  preset-360|preset-240)
+  preset-360|preset-240|preset-360-fast|preset-240-fast)
     [[ $# -eq 0 ]] || die "Unexpected extra arguments"
     [[ -n "${KARTRECOMP_VALIDATED_ENGINE_DIR:-}" && -f "$profile/.kart-validated-engine" ]] || die "Run Setup with a validated engine before setting a preset"
     "${bridge[@]}" check >/dev/null
     quality=4
-    [[ "$mode" != preset-240 ]] || quality=5
-    exec python3 "$here/n100-graphics-preset.py" "$profile" "$quality"
+    [[ "$mode" != preset-240 && "$mode" != preset-240-fast ]] || quality=5
+    preset_args=()
+    [[ "$mode" != *-fast ]] || preset_args+=(--fast)
+    exec python3 "$here/n100-graphics-preset.py" "$profile" "$quality" "${preset_args[@]}"
     ;;
   preflight)
     [[ $# -eq 0 ]] || die "Unexpected extra arguments"

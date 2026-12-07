@@ -11,9 +11,9 @@ def regular(path):
         raise ValueError(f'Not a regular configuration file: {path}')
     return path.read_text() if path.exists() else ''
 
-def overlay(text, quality):
+def overlay(text, quality, fast=False):
     values=dict(upscaler='fsr1', quality=str(quality), resolution='1', graphics='1',
-                sharpness='1', present='1', framegen='off', hdr='0', jitter='0',
+                sharpness='0' if fast else '1', present='1', framegen='off', hdr='0', jitter='0',
                 ultra='0', fps='1', speed_percent='100')
     # The renderer uses the last occurrence; replace all target occurrences.
     lines=[line for line in text.splitlines() if line.partition('=')[0] not in values]
@@ -43,7 +43,7 @@ def atomic(path, text):
             os.replace(tmp,path)
         finally:tmp.unlink(missing_ok=True)
 
-def apply(profile, quality):
+def apply(profile, quality, fast=False):
     if profile.is_symlink() or not profile.is_dir():
         raise ValueError('Existing private profile required')
     marker=profile/'.kart-validated-engine'
@@ -56,20 +56,22 @@ def apply(profile, quality):
         raise ValueError('Storage override is not supported')
     ov=root/'kartrecomp_overlay.ini';ini=root/'sdl2-config.ini'
     old_ov=regular(ov);old_ini=regular(ini)
-    new_ov=overlay(old_ov,quality)
+    new_ov=overlay(old_ov,quality,fast)
     # If the engine has not created an INI yet, do not replace its defaults.
     new_ini=normal_speed(old_ini) if ini.exists() else None
     if new_ini is not None and new_ini!=old_ini:atomic(ini,new_ini)
     if new_ov!=old_ov:atomic(ov,new_ov)
     print(f'Preset: 720p output / {360 if quality==4 else 240}p internal, FSR1, FG off, 100% speed.')
+    print('Sharpening: off (EASU only)' if fast else 'Sharpening: low (EASU + RCAS)')
     print('Settings saved; actual image quality, speed and FPS require runtime verification.')
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('profile',type=Path)
     p.add_argument('quality',type=int,choices=(4,5))
+    p.add_argument('--fast',action='store_true',help='disable optional RCAS sharpening')
     a=p.parse_args()
-    try:apply(a.profile,a.quality)
+    try:apply(a.profile,a.quality,a.fast)
     except (OSError,ValueError) as e:p.exit(2,f'{e}\n')
 
 if __name__=='__main__':main()

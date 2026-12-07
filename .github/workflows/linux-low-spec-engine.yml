@@ -26,7 +26,8 @@ permissions:
   contents: read
 concurrency:
   group: low-spec-engine-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep the running expensive build; GitHub may replace older queued builds.
+  cancel-in-progress: false
 jobs:
   engine:
     runs-on: ubuntu-24.04

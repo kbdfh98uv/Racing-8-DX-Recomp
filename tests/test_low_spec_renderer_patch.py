@@ -64,7 +64,20 @@ def main():
         apply('readonly-upload-reuse.patch', (patches / '0042-low-spec-readonly-upload-reuse.patch').read_text())
         apply('descriptor-sync-reuse.patch', (patches / '0043-low-spec-descriptor-sync-reuse.patch').read_text())
         apply('image-init-and-cache.patch', (patches / '0044-low-spec-image-init-and-cache.patch').read_text())
+        apply('full-present-write.patch', (patches / '0045-low-spec-full-present-write.patch').read_text())
         source = (root / RENDERER).read_text()
+        begin_present = source.index('    static bool FullPresentWrite(')
+        end_present = source.index('    void PresentBody(', begin_present)
+        present_test = root / 'present_write.cpp'
+        present_test.write_text((ROOT / 'tests/present_write_fixture.cpp').read_text().replace(
+            '/* EXACT_GUARD */', source[begin_present:end_present]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(present_test), '-o', str(root / 'present_write_test')], check=True)
+        subprocess.run([str(root / 'present_write_test')], check=True, timeout=120)
+        present_body = source[end_present:source.index('    bool InitFrameGen()', end_present)]
+        assert present_body.count('vk.vkCmdClearColorImage(') == 1
+        assert 'if (!FullPresentWrite(' in present_body
+        assert present_body.index('MemoryBarrier();') < present_body.index('vk.vkCmdBlitImage(')
         init_begin = source.index('    static bool BatchImageInitEnabled()')
         init_end = source.index('    /// Bump allocation', init_begin)
         init_fixture = (ROOT / 'tests/image_init_fixture.cpp').read_text().replace(

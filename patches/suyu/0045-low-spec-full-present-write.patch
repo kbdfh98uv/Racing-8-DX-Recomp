@@ -1,0 +1,53 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -8916,16 +8916,18 @@
+         MemoryBarrier();
+     }
+ 
++    // Only a normal SDR blit with complete destination coverage can discard the
++    // black clear. Keep the existing dependency even when omitting the write.
++    static bool FullPresentWrite(bool enabled, bool hdr, bool fg, bool fsr_present,
++                                 bool source_ok, int dx, int dy, int dw, int dh,
++                                 u32 width, u32 height) {
++        return enabled && !hdr && !fg && !fsr_present && source_ok &&
++               dx == 0 && dy == 0 && dw > 0 && dh > 0 &&
++               static_cast<u32>(dw) == width && static_cast<u32>(dh) == height;
++    }
++
+     void PresentBody(VkImage target, Image* src, const Image* mask, float mask_mode, int set_index, bool allow_fsr1) {
+         src = CropToPicture(src);
+-        const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+-        // Black bars.
+-        VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+-        vk.vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &color_range);
+-        // The picture is written into the same image next (blit or draw), so the clear has to be finished first: two writes need an
+-        // explicit dependency even in the same layout. Without it AMD GPUs, which run clears as compute work that can overlap the
+-        // next command, blacked out blocks of the picture (GitHub issue #12); NVIDIA happens to run them in order.
+-        MemoryBarrier();
+         // Fit the Display tab's aspect ratio into the window (black bars), as
+         // suyu's presenter does; "Stretch to window" fills it.
+         float aspect = ScaleActive(wide_x) && src && src->height ? static_cast<float>(src->width) / static_cast<float>(src->height) : 16.0f / 9.0f;
+@@ -8949,6 +8951,22 @@
+                 dh = h;
+             }
+         }
++        static const bool full_write = [] {
++            const char* v = std::getenv("KARTRECOMP_NATIVE_PRESENT_FULL_WRITE");
++            return v && *v == '1';
++        }();
++        const bool fsr_present = allow_fsr1 && fsr1_selected && !frame_upscaled;
++        const bool source_ok = src && src->image && src->image != target && src->width && src->height &&
++                               src->depth == 1 && !src->info.depth && !src->info.compressed;
++        if (!FullPresentWrite(full_write, hdr_active, fg_on, fsr_present, source_ok,
++                              dx, dy, dw, dh, extent.width, extent.height)) {
++            const VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++            VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
++            vk.vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &color_range);
++        }
++        // Preserve the global dependency on previous image writes, including
++        // the clear when letterboxing. Do not relax its scope.
++        MemoryBarrier();
+         // A 16:9 menu frame in an ultrawide window: a checker pattern in the side bars until a race starts.
+         if (ScaleActive(wide_x) && dx > 0) DrawSideChecker(target, dx, dw, extent.width, extent.height);
+         if (hdr_active && DrawHdr(src, target, dx, dy, dw, dh, mask, mask_mode, set_index)) {
