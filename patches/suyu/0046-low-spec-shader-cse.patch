@@ -2,10 +2,11 @@ diff --git a/src/core/nvn_host/low_spec_shader_cse.h b/src/core/nvn_host/low_spe
 new file mode 100644
 --- /dev/null
 +++ b/src/core/nvn_host/low_spec_shader_cse.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,173 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
++#include <bit>
 +#include <cstddef>
 +#include <cstdint>
 +#include <type_traits>
@@ -63,6 +64,81 @@ new file mode 100644
 +    }
 +    return removed;
 +}
++
++// A separate opt-in pass: never hoist reads, never cross unknown instructions,
++// and compare every operand and all descriptor/sampler flags exactly.
++struct ReadCseCounts { std::size_t uniforms{}, textures{}; };
++
++template <typename Value>
++bool SameReadOperand(const Value& a, const Value& b) {
++    const auto* ai = a.TryInstRecursive();
++    const auto* bi = b.TryInstRecursive();
++    if (ai || bi) return ai && ai == bi;
++    if (a.IsEmpty() || b.IsEmpty()) return a.IsEmpty() && b.IsEmpty();
++    if (a.Type() != b.Type()) return false;
++    using Type = decltype(a.Type());
++    switch (a.Type()) {
++    case Type::U1: return a.U1() == b.U1();
++    case Type::U32: return a.U32() == b.U32();
++    case Type::F32:
++        return std::bit_cast<std::uint32_t>(a.F32()) == std::bit_cast<std::uint32_t>(b.F32());
++    default: return false; // Unknown immediate encodings are not interchangeable.
++    }
++}
++
++template <typename Opcode, typename Program, typename Value>
++ReadCseCounts EliminateLocalReadDuplicates(Program& program) {
++    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
++    constexpr std::size_t Window = 4;
++    ReadCseCounts counts{};
++    const auto kind = [](Opcode op) {
++        switch (op) {
++        case Opcode::GetCbufU32: case Opcode::GetCbufF32: return 1;
++        case Opcode::ImageSampleExplicitLod: case Opcode::ImageFetch: return 2;
++        default: return 0;
++        }
++    };
++    const auto transparent = [](Opcode op) {
++        switch (op) {
++        case Opcode::IAdd32: case Opcode::ISub32: case Opcode::IMul32:
++        case Opcode::BitwiseAnd32: case Opcode::BitwiseOr32: case Opcode::BitwiseXor32:
++        case Opcode::BitwiseNot32: case Opcode::BitCount32: return true;
++        default: return false;
++        }
++    };
++    for (auto* block : program.blocks) {
++        std::array<Inst*, Window> recent{};
++        std::size_t cursor = 0;
++        for (auto& inst : block->Instructions()) {
++            const int read = kind(inst.GetOpcode());
++            const bool safe = !inst.MayHaveSideEffects() && !inst.HasAssociatedPseudoOperation();
++            if (!safe || (!read && !transparent(inst.GetOpcode()))) recent.fill(nullptr);
++            Inst* match = nullptr;
++            if (read && safe && inst.HasUses()) {
++                for (std::size_t d = 1; d <= Window; ++d) {
++                    auto* prior = recent[(cursor + Window - d) % Window];
++                    if (!prior || prior->GetOpcode() != inst.GetOpcode() || !prior->HasUses() ||
++                        prior->NumArgs() != inst.NumArgs() ||
++                        prior->template Flags<std::uint32_t>() != inst.template Flags<std::uint32_t>()) continue;
++                    bool same = true;
++                    for (std::size_t i = 0; i < inst.NumArgs(); ++i) {
++                        if (!SameReadOperand(prior->Arg(i), inst.Arg(i))) { same = false; break; }
++                    }
++                    if (same) { match = prior; break; }
++                }
++                if (match) {
++                    inst.ReplaceUsesWith(Value{match});
++                    if (read == 1) ++counts.uniforms; else ++counts.textures;
++                }
++                recent[cursor] = match ? nullptr : &inst;
++            } else {
++                recent[cursor] = nullptr;
++            }
++            cursor = (cursor + 1) % Window;
++        }
++    }
++    return counts;
++}
 +// Diagnostic only: peak number of SSA definitions with a later use in the
 +// same block. Ignore phi edge operands and values live across blocks. This is
 +// a local scalar-value proxy, NOT a physical register or spill count.
@@ -113,7 +189,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
  
  #include <algorithm>
  #include <exception>
-@@ -23,7 +26,21 @@
+@@ -23,7 +26,25 @@
  
  namespace Core::NvnHost {
  namespace {
@@ -123,20 +199,24 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
 +std::vector<u32> EmitN100Spirv(const Shader::Profile& profile, const Shader::RuntimeInfo& runtime,
 +                              Shader::IR::Program& program, Shader::Backend::Bindings& bindings) {
 +    using namespace KartRecomp::LowSpec;
-+    static const bool enabled = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE"); return v && *v == '1'; }();
++    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both; default remains off.
++    static const char mode = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE"); return v && *v ? *v : '0'; }();
++    const bool enabled = mode == '1' || mode == '3';
++    const bool reads_enabled = mode == '2' || mode == '3';
 +    static const bool stats = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE_STATS"); return v && *v == '1'; }();
 +    const auto before = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    const auto removed = enabled ? EliminateLocalIntegerDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : 0;
++    const auto reads = reads_enabled ? EliminateLocalReadDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : ReadCseCounts{};
 +    const auto after = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
-+    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu\n",
-+                            static_cast<int>(program.stage), removed, before, after, words.size());
++    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu\n",
++                            static_cast<int>(program.stage), removed, before, after, words.size(), reads.uniforms, reads.textures);
 +    return words;
 +}
  } // namespace
  
  void SetThreadTextureTypes(const std::unordered_map<u32, Shader::TextureType>* types) {
-@@ -241,7 +258,7 @@
+@@ -241,7 +262,7 @@
          Shader::Backend::Bindings bindings;
          const Shader::Profile profile = DesktopProfile();
          Shader::RuntimeInfo runtime{};
@@ -145,7 +225,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
          out.stage = program.stage;
          out.info = program.info;
          out.ok = !out.spirv.empty();
-@@ -384,7 +401,7 @@
+@@ -384,7 +405,7 @@
              if (st.program.stage == Shader::Stage::VertexB) {
                  runtime.convert_depth_mode = true; // NVN default depth range is GL-style [-1, 1]
              }
@@ -154,7 +234,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
              if (st.program.stage == Shader::Stage::VertexB) t.far_plane = DrawsOnFarPlane(t.spirv);
              // Vertex + fragment only: the vertex stage's position is what reaches the rasterizer, so it can be captured.
              if (st.program.stage == Shader::Stage::VertexB && stages.size() == 2 &&
-@@ -422,7 +439,7 @@
+@@ -422,7 +443,7 @@
          host_info.min_ssbo_alignment = 16;
          auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
          Shader::Backend::Bindings bindings;
