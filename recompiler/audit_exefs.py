@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Audit all private ExeFS modules without compiling or executing guest code."""
 import argparse
+import csv
 from collections import Counter
 import json
 from pathlib import Path
@@ -47,6 +48,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             status='blocked' if graph['unsupported'] or bad_fallthrough or (strict_cfg and missing) else 'analyzed'
             modules.append(dict(name=name,status=status,
                                 missing_static_targets=len(missing),
+                                missing_target_locations=missing,
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
                                 root_index=root_info,
                                 input_sha256=hashlib.sha256(raw).hexdigest(),coverage=coverage,
@@ -58,7 +60,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             opcodes.update(coverage['opcode_counts']);unresolved.update(coverage['unresolved_counts'])
             words.update(f"0x{i['word']:08x}" for i in coverage['unsupported_locations'])
             del raw,im,graph
-        except (OSError,ImageError,UnicodeError) as exc:
+        except (OSError,ImageError,UnicodeError,csv.Error) as exc:
             modules.append(dict(name=name,status='error',error=str(exc)))
     errors=sum(m['status']=='error' for m in modules)
     blocked=sum(m['status']=='blocked' for m in modules)
