@@ -63,7 +63,20 @@ def main():
         apply('pipeline-prebuild-settle.patch', (patches / '0041-low-spec-pipeline-prebuild-settle.patch').read_text())
         apply('readonly-upload-reuse.patch', (patches / '0042-low-spec-readonly-upload-reuse.patch').read_text())
         apply('descriptor-sync-reuse.patch', (patches / '0043-low-spec-descriptor-sync-reuse.patch').read_text())
+        apply('image-init-and-cache.patch', (patches / '0044-low-spec-image-init-and-cache.patch').read_text())
         source = (root / RENDERER).read_text()
+        init_begin = source.index('    static bool BatchImageInitEnabled()')
+        init_end = source.index('    /// Bump allocation', init_begin)
+        init_fixture = (ROOT / 'tests/image_init_fixture.cpp').read_text().replace(
+            '/* EXACT_IMAGE_INIT */', source[init_begin:init_end])
+        init_test = root / 'image_init.cpp'
+        init_test.write_text(init_fixture)
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(init_test), '-o', str(root / 'image_init_test')], check=True)
+        for enabled in ('0', '1'):
+            subprocess.run([str(root / 'image_init_test')],
+                           env=dict(os.environ, KARTRECOMP_NATIVE_BATCH_IMAGE_INIT=enabled), check=True, timeout=120)
+        assert 'if (BatchImageInitEnabled()) FlushPendingImages();' in source
         descriptor_fixture = (ROOT / 'tests/descriptor_sync_fixture.cpp').read_text()
         for marker, start, end in (
             ('EXACT_BINDERS', '    void BindDrawDescriptorSet(', '    bool DrawImpl('),
@@ -655,7 +668,7 @@ int main() {
         # Test the exact helpers with an in-memory bump allocator. No GPU is
         # involved; this checks the reuse, reset, failure and active prefix.
         begin = source.index('    std::optional<u64> ZeroVertexOffset()')
-        end = source.index('    /// defer:', begin)
+        end = source.index('    static bool ReadOnlyReuse()', begin)
         scratch_test = root / 'scratch_test.cpp'
         scratch_test.write_text(r'''
 #include <array>

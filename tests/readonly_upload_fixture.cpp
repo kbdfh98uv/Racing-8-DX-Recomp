@@ -19,6 +19,14 @@ int main(){
   assert(!cache.Find(key^0x100, len,have,align));
   if(t%2)cache.Invalidate(key);else cache.Clear(); assert(!cache.Find(key,n,avail,16)); ++tested;
  }
+ // The compact representation must never truncate a large request.
+ static_assert(sizeof(ReadOnlyUploads)<=6144);
+ constexpr uint64_t top=UINT32_MAX;
+ cache.Store(0,top,top,top);assert(cache.Find(0,top,top,1)==top);
+ cache.Store(0,top+1,top,0);assert(!cache.Find(0,1,1,1));
+ cache.Store(0,16,16,top+1);assert(!cache.Find(0,1,1,1));
+ cache.Store(0,16,17,0);assert(!cache.Find(0,1,1,1));
+ cache.Store(0,16,16,0);assert(cache.Find(0,16,16,1)==0);
  LastIndexUpload index;
  for(unsigned width:{1,2,4})for(unsigned n:{1,7,32,4096,65536}){
   if(n*width>LastIndexUpload::Limit)continue;

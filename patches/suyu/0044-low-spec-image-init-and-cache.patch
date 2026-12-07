@@ -1,0 +1,137 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3140,17 +3140,64 @@
+                                 nullptr);
+     }
+ 
++    static bool BatchImageInitEnabled() {
++        static const bool enabled = [] {
++            const char* v = std::getenv("KARTRECOMP_NATIVE_BATCH_IMAGE_INIT");
++            return v && *v == '1';
++        }();
++        return enabled;
++    }
++
++    // These are independent newly allocated images, not transitions of live
++    // attachments. Preserve every original range and dependency mask.
++    void FlushPendingImages() {
++        if (pending_init.empty()) return;
++        if (rendering) EndRendering();
++        if (!BatchImageInitEnabled()) {
++            for (Image* img : pending_init)
++                Barrier(img->image, Range(*img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
++        } else {
++            std::array<VkImageMemoryBarrier, 16> batch{};
++            u32 count = 0;
++            const auto flush = [&] {
++                if (!count) return;
++                vk.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
++                                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
++                                        nullptr, count, batch.data());
++                count = 0;
++            };
++            for (Image* img : pending_init) {
++                // Do not combine even unexpected duplicate handles in one call.
++                for (u32 i = 0; i < count; ++i) {
++                    if (batch[i].image == img->image) { flush(); break; }
++                }
++                VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
++                b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
++                b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
++                b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++                b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
++                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++                b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++                b.image = img->image;
++                b.subresourceRange = Range(*img);
++                batch[count++] = b;
++                if (count == batch.size()) flush();
++            }
++            flush();
++        }
++        pending_init.clear();
++    }
++
+     void Prepare(Image* img) {
+-        for (auto it = pending_init.begin(); it != pending_init.end(); ++it) {
+-            if (*it == img) {
+-                if (rendering) {
+-                    EndRendering(); // barriers are not allowed inside the pass
+-                }
+-                Barrier(img->image, Range(*img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+-                pending_init.erase(it);
+-                return;
+-            }
+-        }
++        auto it = std::find(pending_init.begin(), pending_init.end(), img);
++        if (it == pending_init.end()) return;
++        if (rendering) {
++            EndRendering(); // may itself prepare images and invalidate iterators
++            it = std::find(pending_init.begin(), pending_init.end(), img);
++            if (it == pending_init.end()) return;
++        }
++        Barrier(img->image, Range(*img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
++        pending_init.erase(it);
+     }
+ 
+     /// Bump allocation in this frame's upload ring; nullopt when full.
+@@ -4590,7 +4637,10 @@
+     bool BeginRendering(DrawState& st) {
+         if (rendering) {
+             return true;
+         }
++        // Initialize already queued images outside the new rendering instance.
++        // A subsequent sample of one of them need not suspend this pass.
++        if (BatchImageInitEnabled()) FlushPendingImages();
+         std::array<VkRenderingAttachmentInfo, 8> color_infos{};
+         u32 width = UINT32_MAX, height = UINT32_MAX;
+         u32 count = 0;
+@@ -10820,9 +10870,6 @@
+         }
+         Barrier(target, color_range, target_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+-        for (Image* img : pending_init) {
+-            Barrier(img->image, Range(*img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+-        }
+-        pending_init.clear();
++        FlushPendingImages();
+         // KARTRECOMP_NATIVE_SHOTS=N: the presented image every N frames, as
+         // native_dump/shots/shot_<frame>.ppm (960x540), e.g. to follow a TAS run.
+         static const u64 shots_every = [] {
+diff --git a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
+--- a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
++++ b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
+@@ -9,7 +9,12 @@
+ // One frame only. A hit must cover the requested prefix with identical padding
+ // and meet the caller's alignment. Collision means miss, never false reuse.
+ class ReadOnlyUploads {
+-    struct Entry { std::uint64_t key=0, size=0, avail=0, offset=0; bool valid=false; };
++    struct Entry {
++        std::uint64_t key=0;
++        std::uint32_t size=0, avail=0, offset=0;
++        bool valid=false;
++    };
++    static_assert(sizeof(Entry)<=24);
+     std::array<Entry, 256> entries{};
+     Entry& Slot(std::uint64_t key) {
+         return entries[(key ^ (key >> 8) ^ (key >> 16) ^ (key >> 32)) & 255];
+@@ -19,11 +24,17 @@
+                                      std::uint64_t avail, std::uint64_t align) {
+         const auto& e=Slot(key);
+         if (align && e.valid && e.key==key && e.size>=size &&
+-            std::min(e.avail,size)==avail && e.offset%align==0) return e.offset;
++            std::min<std::uint64_t>(e.avail,size)==avail && e.offset%align==0) return e.offset;
+         return std::nullopt;
+     }
+     void Store(std::uint64_t key, std::uint64_t size, std::uint64_t avail, std::uint64_t offset) {
+-        Slot(key)={key,size,avail,offset,true};
++        // Oversize requests remain uncached; never truncate offsets or sizes.
++        if (size>UINT32_MAX || avail>size || offset>UINT32_MAX) {
++            Invalidate(key);
++            return;
++        }
++        Slot(key)={key,static_cast<std::uint32_t>(size),static_cast<std::uint32_t>(avail),
++                   static_cast<std::uint32_t>(offset),true};
+     }
+     void Invalidate(std::uint64_t key) {
+         auto& e=Slot(key); if(e.valid && e.key==key)e.valid=false;
