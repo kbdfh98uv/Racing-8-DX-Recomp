@@ -1,6 +1,6 @@
 # ULTIMATE N100 — 20-phase development roadmap
 
-Snapshot: 2026-12-07, reviewed source through `43b6cc4`, active branch `low-spec-optimization`.
+Snapshot: 2026-12-07, reviewed source through `4a15fdd`, active branch `low-spec-optimization`.
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -538,3 +538,98 @@ zero analysis errors, four blocked, strict exit 1; 207,399 relocation writes
 validated again. Peak local RSS 3,327,468 KiB, no swaps. This closes only
 the initial non-null PLT destination coverage sub-gate, not dynamic dispatch
 or whole phase 09. Do not publish private root addresses or game data.
+
+
+### Phase 09 — shared-base switch recovery and expanded private audit
+
+Previous independent suite [47837107011](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47837107011)
+passed. Subsequent [47842214175](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47842214175)
+passed at fb86bf3. Changes in this iteration:
+
+- Narrow valid fallthrough classification for additional FP, AdvSIMD, crypto,
+  CRC and system encodings; all remain UNSUPPORTED until semantic lowering.
+  Independently disassembled 8,132 synthetic variations of the intermediate
+  new masks with LLVM, no unknown/UDF among that sample.
+- Conservative joined-path indirect address proof; optional omission of
+  the implicit non-rtld MOD0 metadata seed, never excluding independent
+  symbol, relocation, or discovered targets. All relocation roots can
+  reintroduce a metadata address. Do not silently classify such bytes as code.
+- Extend inline-link return-edge proof to safe BLR and stack operations
+  without direct LR escape; indirect dispatch stays unresolved.
+- Bounded closed branch-only region proof for non-returning direct calls.
+  Positive and negative synthetic tests passed, but zero title calls met
+  this deliberately narrow proof. Direct B to a different known entry
+  remains a tail-call candidate, not certified function ownership.
+- Diagnostic origin counts for unresolved register transfers, without
+  turning mutable memory slots into direct edges.
+- Recover a shared ADR/ADRP+ADD base used for both signed table loading and
+  target construction. A W compare followed by an X-indexed load requires
+  a bounded all-known-predecessors proof of a 32-bit defining write; retain
+  range, immutable-table, relocation-overlap, and final-predecessor checks.
+
+Exact local private audit, with core source Git blob identities matched to
+the branch at 4a15fdd, FDE/PLT hints and all 55,806 initial relocation root
+candidates, strict CFG and opt-in metadata-entry policy:
+
+| Module | Decoded slots | Known unlowered | Unknown encoding slots | Recovered switch sites |
+|---|---:|---:|---:|---:|
+| rtld | 1494 | 0 | 1 | 1 |
+| main | 2927114 | 9662 | 12 | 591 |
+| subsdk0 | 760587 | 372 | 3 | 159 |
+| sdk | 986634 | 1832 | 18 | 155 |
+| Total | 4675829 | 11866 | 34 | 906 |
+
+4,832,742 aligned executable-segment slots, 4,663,929 supported-lowering
+slots, 156,913 unclassified slots. 96.75% is decoded slot accounting,
+not reachability or native execution certification. Compared with the
+previous PLT-only audit, +152,840 decoded slots and 383 -> 34 unknown
+encoding occurrences. The intermediate all-roots audit had 4,546,587
+decoded slots and 4 recovered switch sites; the final shared-base audit
+added 129,242 decoded slots and 902 switch sites. 5,874 switch-target
+entries summed across recovered sites (not unique global destinations).
+All 16,800 non-null initial PLT destinations decoded; one null pointer
+reported. All 207,399 relocation writes validated. Four modules analyzed,
+zero analysis errors, four blocked; strict exit 1, peak RSS 3,548,124 KiB
+on offline sandbox, no swaps.
+
+The larger graph now exposes 66,390 unresolved BR/BLR sites, up from
+65,803 in the earlier smaller graph; not a regression inferred from
+coverage alone. Diagnostic origins:
+
+| Origin | Count |
+|---|---:|
+| memory-loaded | 45240 |
+| plt | 16801 |
+| ambiguous-predecessors | 1539 |
+| unknown-write | 1021 |
+| call-or-trap-boundary | 922 |
+| register-definition | 804 |
+| incoming-register | 35 |
+| relocated-slot | 28 |
+
+21,429 direct branches to distinct known entries are tail-call candidates,
+not proven tail calls. Nine proven inline-link literal sites. Remaining
+34 unknown slots include valid not-yet-classified SIMD/SHA instructions,
+unallocated/padding-like words, a remaining inline literal candidate,
+and zero words including metadata reachable from conservative relocation
+roots. Do not skip any of these without proof. 39 focused local unit
+tests passed, including positive/negative shared-base guard and mutable
+table rejection. Latest combined CI [47843810205](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47843810205)
+was running when recorded.
+
+Reproduction (private offline host only):
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/archive/original_exefs \
+  --root-index /private/archive/inputs --strict-cfg --relocations \
+  --relocation-roots all --skip-metadata-entry --max-instructions 3000000 \
+  > /private/phase9-audit.json
+```
+
+Phase 09 remains partial. Required next work: prove or explicitly account
+for dynamic memory-loaded targets and runtime dispatch inventory, expand
+other switch patterns, classify unresolved code/data and non-return/tail
+paths, and independently verify all required native entries. Known
+unlowered instructions belong to the semantic lowering gates (10/11);
+the emitter still rejects them. No JIT or interpreter fallback, no
+private addresses, title data or raw reports committed.
