@@ -4,6 +4,7 @@
 import argparse
 import csv
 import hashlib
+import struct
 from collections import Counter
 from array import array
 from bisect import bisect_left, bisect_right
@@ -50,7 +51,20 @@ def initial_plt_targets(mappings, writes, graphs):
             result.append(item)
     return result
 
-def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None):
+def is_nso_metadata_entry(image, name):
+    """Identify an implicit NSO library root that is actually a MOD0 header.
+
+    NSO has no ELF-style entry field. Preserve rtld's bootstrap entry and
+    every independently seeded target, including symbols and relocation roots.
+    This is opt-in and does not alter the loader or generated native modules.
+    """
+    if image.kind!='NSO0' or name=='rtld':return False
+    try:
+        word,offset=struct.unpack('<II',image.read(image.entry,8))
+        return word==0 and offset>=8 and offset%4==0 and image.read(image.entry+offset,4)==b'MOD0'
+    except ImageError:return False
+
+def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
@@ -83,7 +97,8 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                 roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
             relocation_candidates=seed_roots.get(name,set())
             roots=set(roots)|relocation_candidates
-            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False)
+            seed_entry=not (skip_metadata_entry and is_nso_metadata_entry(im,name))
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry)
             coverage=coverage_summary(im,graph)
             if check_relocations and relocation_error is None:
                 graphs[name]=(array('Q',(i['pc'] for i in graph['instructions'])),graph['relocation_backed_plt'])
@@ -101,6 +116,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 inline_link_literals=graph['inline_link_literals'],
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
                                 root_index=root_info,relocation_root_count=len(relocation_candidates),
+                                implicit_entry_seeded=seed_entry,
                                 input_sha256=digest,coverage=coverage,
                                 unresolved_fallthrough=bad_fallthrough,
                                 recovered_switches=graph['recovered_switches']))
@@ -121,7 +137,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                 modules_blocked=blocked,modules_error=errors,
                 totals=dict(totals),opcode_counts=dict(opcodes),unresolved_counts=dict(unresolved),
                 unsupported_word_counts=dict(words),coverage_complete=False,
-                production_ready=False,strict_cfg=strict_cfg,
+                production_ready=False,strict_cfg=strict_cfg,skip_metadata_entry=skip_metadata_entry,
                 missing_static_targets=sum(m.get('missing_static_targets',0) for m in modules))
     if seed_counts is not None:
         report['relocation_roots']=dict(policy=relocation_roots,counts=seed_counts,
@@ -148,11 +164,12 @@ def main():
     p.add_argument('--root-policy',choices=('fde','all'),default='fde')
     p.add_argument('--strict-cfg',action='store_true',help='fail on unresolved static branches/calls as well as unsupported instructions')
     p.add_argument('--relocation-roots',choices=('plt','all'),help='seed candidate executable addresses from initial validated relocation writes')
+    p.add_argument('--skip-metadata-entry',action='store_true',help='omit implicit non-rtld NSO MOD0 metadata root; retain all independent roots')
     a=p.parse_args()
     if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
     if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
     try:
-        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots)
+        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry)
         print(json.dumps(result,sort_keys=True,indent=2))
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')
