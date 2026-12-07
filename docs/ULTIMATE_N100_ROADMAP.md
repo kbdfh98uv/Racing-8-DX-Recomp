@@ -186,3 +186,7 @@ Added eighteen vector instruction families for MAC, pairwise and across-vector r
 [110/110 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47721731255) for previous NEON MAC/reduction additions. Added LDXP/LDAXP/STXP/STLXP with ABI6 pair callback lowering, explicit experimental extension negotiation, alignment and fault handling, and synthetic C/C++ monitor fixture. No changes to Block 3 runtime. Pair callbacks still need wiring in the experimental runner; static CI pending.
 
 Phases 09–11 follow-up: wired exclusive-pair callbacks to the isolated experimental runner and gated them via an explicit runner capability query. Added synthetic NSO fixtures for successful pair reservation/store, missing reservation, misalignment and read-only store failure. The production monitor/runtime remains outside this change. CI pending.
+
+### Phases 09–11: experimental LSE atomics
+
+[112/112 tests passed](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47722191870) for exclusive pairs and runner wiring. Added ten LSE single-register families, independently assembled representative encodings, and explicit versioned callback negotiation without ABI6 changes. Cooperative runner uses complete permission checks and one RMW/CAS operation; production candidates fail closed on LSE because no production atomic callback exists. Added decoder/callback and native memory differential fixtures. CI pending; CASP and concurrent production runtime semantics remain open. No Block 3 renderer changes.

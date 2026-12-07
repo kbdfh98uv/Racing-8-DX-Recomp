@@ -8,6 +8,7 @@
 #include <chrono>
 #include <thread>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <span>
@@ -131,6 +132,38 @@ static uint32_t ExclusiveStorePair(void* user,uint64_t addr,uint32_t len,uint64_
 API unsigned kart_experimental_pair_v1(uint32_t load,uint32_t store,uint32_t bytes){
     return load==offsetof(RecompHostMem,excl_load_pair)&&
            store==offsetof(RecompHostMem,excl_store_pair)&&bytes==offsetof(RecompHostMem,page_entries);
+}
+// Experimental LSE extension v1: this runner is cooperative and has only
+// one executing guest thread. This is NOT a multi-threaded host atomic
+// implementation; a concurrent runtime must supply an indivisible callback.
+API unsigned kart_experimental_lse_v1(void* user,uint64_t addr,uint32_t len,
+    uint32_t kind,uint32_t flags,uint64_t value,uint64_t compare,uint64_t* old){
+    auto& m=*static_cast<Memory*>(user);
+    if(!old||kind>9||flags>3||!m.allowed(addr,len,1)||!m.allowed(addr,len,2)||
+       (addr&(len-1))){m.ctx->halted=2;return 0;}
+    const uint64_t mask=UINT64_MAX>>(64-len*8),sign=uint64_t{1}<<(len*8-1);
+    value&=mask;compare&=mask;
+    uint64_t a=0;auto* p=m.bytes+(addr-m.base);
+    std::memcpy(&a,p,len);
+    if(flags&2)std::atomic_thread_fence(std::memory_order_release);
+    uint64_t next=0;
+    switch(kind){
+    case 0:next=a+value;break;
+    case 1:next=a&~value;break;
+    case 2:next=a^value;break;
+    case 3:next=a|value;break;
+    case 4:next=(a^sign)>(value^sign)?a:value;break;
+    case 5:next=(a^sign)<(value^sign)?a:value;break;
+    case 6:next=a>value?a:value;break;
+    case 7:next=a<value?a:value;break;
+    case 8:case 9:next=value;break;
+    }
+    if(kind!=9||a==compare){
+        m.reservation_size=0;
+        std::memcpy(p,&next,len);
+    }
+    if(flags&1)std::atomic_thread_fence(std::memory_order_acquire);
+    *old=a;return 1;
 }
 static void ClearExclusive(void* user){static_cast<Memory*>(user)->reservation_size=0;}
 // 0 budget consumed, 1 explicit return, 2 SVC, 3 guest fault,

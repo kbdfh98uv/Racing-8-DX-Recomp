@@ -114,6 +114,18 @@ def decode(w, pc):
                 return Instruction('LDP' if load else 'STP',{'rt':rd,'rt2':rt2,'rn':rn,'bytes':size,
                     'offset':signed((w>>15)&127,7)*size,'mode':mode})
     # Integer signed-offset unscaled / pre-index / post-index forms.
+    # FEAT_LSE single-register atomics. CASP and LDAPR are separate classes.
+    # Decode before generic load/store forms; no guessed reserved opcodes.
+    if w&0x3f200c00==0x38200000:
+        kind=(w>>12)&15
+        if kind<=8:
+            return Instruction('LSE_RMW',{'rt':rd,'rn':rn,'rs':(w>>16)&31,
+                'bytes':1<<((w>>30)&3),'kind':kind,
+                'acquire':bool(w&(1<<23)) and rd!=31,'release':bool(w&(1<<22))})
+    if w&0x3fa07c00==0x08a07c00:
+        return Instruction('LSE_CAS',{'rt':rd,'rn':rn,'rs':(w>>16)&31,
+            'bytes':1<<((w>>30)&3),'kind':9,
+            'acquire':bool(w&(1<<22)),'release':bool(w&(1<<15))})
     if w&0x3f200000==0x38000000:
         opc=(w>>22)&3; mode=(w>>10)&3; size=1<<((w>>30)&3)
         if (opc<2 or size<4 or (size==4 and opc==2)) and mode!=2 and not (mode and rn!=31 and rn==rd):

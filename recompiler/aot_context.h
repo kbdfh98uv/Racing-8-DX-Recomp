@@ -654,6 +654,26 @@ static inline int aot_excl_store_pair(GuestContext*c,unsigned ready,uint64_t add
     if(r>1){c->halted=2;return 0;}
     *status=r;return 1;
 }
+/* Experimental LSE v1 extension: not part of production ABI6. The
+ * callback performs ONE indivisible RMW or CAS, validates read/write access
+ * even on compare mismatch, and observes the requested order (bit 0 acquire,
+ * bit 1 release). It returns 1 and the old value on success, including CAS
+ * mismatch; 0 is a fault with no memory mutation. No scalar fallback.
+ * The host and callback lifetime/configuration are quiescent operations. */
+typedef unsigned (*AotLseCallback)(void*,uint64_t,uint32_t,uint32_t,uint32_t,
+                                  uint64_t,uint64_t,uint64_t*);
+static inline int aot_lse(GuestContext*c,AotLseCallback callback,uint64_t addr,
+                          unsigned size,unsigned kind,unsigned flags,uint64_t value,
+                          uint64_t compare,uint64_t*out) {
+    const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
+    if(!h||!callback||(size!=1&&size!=2&&size!=4&&size!=8)||
+       (addr&(size-1))||kind>9||flags>3){c->halted=2;return 0;}
+    const uint64_t mask=UINT64_MAX>>(64-size*8);
+    uint64_t old=0;
+    unsigned ok=callback(h->user,addr,size,kind,flags,value&mask,compare&mask,&old);
+    if(ok!=1||c->halted){c->halted=2;return 0;}
+    *out=old&mask;return 1;
+}
 static inline void aot_clear_excl(GuestContext*c) {
     const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
     if(!h||!h->clear_excl){c->halted=2;return;}

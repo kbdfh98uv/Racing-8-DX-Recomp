@@ -115,6 +115,12 @@ class Bundle:
                         'runner lacks ABI6 exclusive pair support')
                 require(bind(lib,'kart_aot_experimental_pair_v1',C.c_uint,args)(56,64,72)==1,
                         'exclusive pair layout mismatch')
+            if hasattr(lib,'kart_aot_experimental_lse_v1'):
+                require(hasattr(self.runner,'kart_experimental_lse_v1'),'runner lacks LSE v1 support')
+                # Bundle retains the runner library for the module callback lifetime.
+                callback=C.cast(self.runner.kart_experimental_lse_v1,P)
+                require(bind(lib,'kart_aot_experimental_lse_v1',C.c_uint,[C.c_uint,P])(1,callback)==1,
+                        'LSE callback negotiation failed')
             bind(lib,'recomp_image_set_base',None,[U64T])(m.bias)
             require(bind(lib,'recomp_image_entry',U64T,[])()==m.image.entry,'native entry mismatch')
             code=[s for s in m.image.segments if 'x' in s.flags]

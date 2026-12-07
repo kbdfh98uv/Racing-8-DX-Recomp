@@ -169,6 +169,15 @@ def lower(ins):
         else:
             out.append(f'aot_store(c,address,{min(size,8)},c->vreg[{rt}][0]);if(c->halted)return;')
             if size==16:out.append(f'aot_store(c,address+8,8,c->vreg[{rt}][1]);if(c->halted)return;')
+    elif op in ('LSE_RMW','LSE_CAS'):
+        size=o['bytes'];width=64 if size==8 else 32
+        flags=int(o['acquire'])|2*int(o['release'])
+        source=reg(o['rt'] if op=='LSE_CAS' else o['rs'],width)
+        compare=reg(o['rs'],width) if op=='LSE_CAS' else '0'
+        dest=o['rs'] if op=='LSE_CAS' else o['rt']
+        out.append(f'uint64_t value=0,address={reg(o["rn"],64,True)};')
+        out.append(f'if(!aot_lse(c,lse_host,address,{size},{o["kind"]},{flags},{source},{compare},&value))return;')
+        out.append(wr(dest,'value',width))
     elif op in ('LDXP','LDAXP','STXP','STLXP'):
         size=o['bytes'];width=size*8
         out.append(f'uint64_t address={reg(o["rn"],64,True)};')
@@ -272,6 +281,9 @@ def generate(image, roots=(), production_candidate=False):
           'static uint32_t guard_generation=UINT32_MAX;',
           'static unsigned guard_enabled, guard_host_v2;',
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
+    has_lse=any(i['op'] in ('LSE_RMW','LSE_CAS') for i in graph['instructions'])
+    require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
+    if has_lse:code.append('static AotLseCallback lse_host;')
     has_pair=any(i['op'] in ('LDXP','LDAXP','STXP','STLXP') for i in graph['instructions'])
     if has_pair:
         code.append('static unsigned pair_host_ready='+str(int(production_candidate))+';')
@@ -347,6 +359,8 @@ def generate(image, roots=(), production_candidate=False):
            '        Block b=recomp_image_lookup(c->pc);if(!b)return;',
            '        b(raw);',
            '    }','}']
+    if has_lse:
+        code.append('API unsigned kart_aot_experimental_lse_v1(unsigned version,AotLseCallback callback){lse_host=version==1?callback:NULL;return lse_host!=NULL;}')
     if has_pair:
         code.append('API unsigned kart_aot_experimental_pair_v1(uint32_t load,uint32_t store,uint32_t bytes){pair_host_ready=aot_pair_layout(load,store,bytes);return pair_host_ready;}')
     if production_candidate:
