@@ -78,6 +78,20 @@ class Phase9TargetTests(unittest.TestCase):
         words[3]=0xd2800003 # clobbered register
         self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
 
+    def test_compact_predecessors_preserve_joins_and_address_zero(self):
+        edges={0:[dict(target=4,kind='fallthrough'),dict(target=8,kind='branch'),
+                  dict(target=4,kind='branch'),dict(target=16,kind='branch')],
+               12:[dict(target=4,kind='branch'),dict(target=4,kind='fallthrough')],
+               20:[dict(target=4,kind='branch'),dict(target=8,kind='call')]}
+        index=cfg._predecessors(edges)
+        self.assertEqual(index.get(4),[0,12,20])
+        self.assertEqual(index.get(8),[0,20])
+        self.assertEqual(index.get(16),(0,))
+        self.assertEqual(index.only(16),0)
+        self.assertIsNone(index.only(4))
+        self.assertIsNone(index.get(28))
+        self.assertEqual(index.get(28,()),())
+
     def test_predecessors_reused_when_edges_stable(self):
         # ADR X3,+8; BR X3; RET.
         im=fixture([0x10000043,0xd61f0060,0xd65f03c0])

@@ -714,3 +714,12 @@ audit produced identical full CFG output across seven alternating runs;
 median time was 2.35 -> 2.28 seconds on the cloud host. This removes one
 offline graph pass in the stable case, not a game runtime change or a new
 phase acceptance result.
+
+### Phase 09: compact single-predecessor entries
+
+Store a lone incoming source PC directly, allocating a list only at joins.
+The proof helpers see the same order and same-source edge deduplication;
+address zero remains a valid predecessor. A synthetic 280,001-slot offline
+audit had the same complete graph digest in six fresh processes. Median
+Linux peak RSS was 256,200 -> 243,064 KiB (12.8 MiB less). This does not
+measure private-title audit memory, game RAM or physical N100 performance.

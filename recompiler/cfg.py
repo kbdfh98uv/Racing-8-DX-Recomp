@@ -14,23 +14,41 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
                              closed_branch_region, indirect_origin,
                              prove_zero_extended_before, recover_shared_switch, prove_address_set_before)
 
+class _PredecessorIndex:
+    __slots__=('_parents',)
+
+    def __init__(self, parents):
+        self._parents=parents
+
+    def get(self, pc, default=None):
+        # Preserve the sequence view required by the bounded proof helpers.
+        parents=self._parents.get(pc)
+        if parents is None:return default
+        return (parents,) if isinstance(parents,int) else parents
+
+    def __getitem__(self, pc):
+        parents=self._parents[pc]
+        return (parents,) if isinstance(parents,int) else parents
+
+    def only(self, pc):
+        parents=self._parents.get(pc)
+        return parents if isinstance(parents,int) else None
+
+
 def _predecessors(edges):
-    # Edges from each source are contiguous. Single-parent tuples avoid a
-    # separate hash table for nearly every instruction; multi-parent lists
-    # append in amortized constant time and deduplicate same-source edges.
+    # Most PCs have one incoming edge. Store the source PC directly in that
+    # case; only joins need a separately allocated list. Edges from one
+    # source are contiguous, so repeated sources can be deduplicated in O(1).
     result={}
     for src,targets in edges.items():
         for edge in targets:
             dst=edge['target']; parents=result.get(dst)
-            if parents is None:result[dst]=(src,)
-            elif parents[-1]!=src:
-                if isinstance(parents,tuple):result[dst]=[parents[0],src]
-                else:parents.append(src)
-    return result
+            if parents is None:result[dst]=src
+            elif isinstance(parents,int):
+                if parents!=src:result[dst]=[parents,src]
+            elif parents[-1]!=src:parents.append(src)
+    return _PredecessorIndex(result)
 
-def _single_parent(predecessors, pc, parent):
-    parents=predecessors.get(pc,())
-    return len(parents)==1 and parents[0]==parent
 
 def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True, seed_entry=True):
     require(max_instructions>0,'invalid instruction budget')
@@ -62,7 +80,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         for count in (5,6,7,8,9):
             pcs=list(range(pc-4*(count-1),pc+1,4))
             if not all(p in seen for p in pcs):continue
-            if any(cur in roots or not _single_parent(predecessors,cur,prev)
+            if any(cur in roots or predecessors.only(cur)!=prev
                    or [e for e in edges[prev] if e['target']==cur]!=[dict(target=cur,kind='fallthrough')]
                    for prev,cur in zip(pcs,pcs[1:])):continue
             if count in (6,7):
@@ -79,9 +97,8 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     def indirect_target(pc, predecessors):
         trace=[pc];cur=pc
         while cur not in leaders and len(trace)<64:
-            parents=predecessors.get(cur,())
-            if len(parents)!=1:break
-            prev=next(iter(parents))
+            prev=predecessors.only(cur)
+            if prev is None:break
             if prev+4!=cur or seen[prev]['flow']!='next':break
             trace.append(prev);cur=prev
         dst=recover(image,[seen[p] for p in reversed(trace)],executable_pc,relocations)
@@ -187,7 +204,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if u['kind']!='indirect':continue
         pc=u['pc']; start=pc-12
         if start<0 or not all(p in seen for p in range(start,pc+1,4)):continue
-        if any(cur in roots or not _single_parent(predecessors,cur,cur-4)
+        if any(cur in roots or predecessors.only(cur)!=cur-4
                or edges[cur-4]!=[dict(target=cur,kind='fallthrough')]
                for cur in range(start+4,pc+1,4)):continue
         candidate=recognize_plt(image,start,relocations)
@@ -206,7 +223,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                        for pc,i in seen.items())
     blocks=[]
     if build_blocks:
-        leaders.update(pc for pc in seen if len(predecessors.get(pc,()))!=1)
+        leaders.update(pc for pc in seen if predecessors.only(pc) is None)
         blocks=[];assigned=set()
         for start in sorted(leaders):
             if start not in seen or start in assigned:continue
