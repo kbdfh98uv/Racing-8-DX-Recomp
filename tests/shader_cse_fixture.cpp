@@ -6,7 +6,7 @@
 #include <vector>
 #include <list>
 #include <array>
-enum class Op { IAdd32,ISub32,IMul32,BitwiseAnd32,BitwiseOr32,BitwiseXor32,BitwiseNot32,BitCount32,IEqual,INotEqual,LogicalAnd,LogicalOr,LogicalXor,LogicalNot,FloatAdd,Load,Store,Identity,Nop,Phi,GetCbufU32,GetCbufF32,ImageSampleExplicitLod,ImageFetch,ImageSampleImplicitLod,Barrier,CompositeConstructU32x2,CompositeExtractU32x2,CompositeConstructF32x4,CompositeExtractF32x4,ConvertU32F32,ShiftLeftLogical32,SelectU32,SelectF32 };
+enum class Op { IAdd32,ISub32,IMul32,BitwiseAnd32,BitwiseOr32,BitwiseXor32,BitwiseNot32,BitCount32,IEqual,INotEqual,LogicalAnd,LogicalOr,LogicalXor,LogicalNot,FloatAdd,Load,Store,Identity,Nop,Phi,GetCbufU32,GetCbufF32,ImageSampleExplicitLod,ImageFetch,ImageSampleImplicitLod,Barrier,CompositeConstructU32x2,CompositeExtractU32x2,CompositeConstructF32x4,CompositeExtractF32x4,ConvertU32F32,ShiftLeftLogical32,SelectU32,SelectF32,FAdd32,FMul32,GetAttribute,GetAttributeU32,Derivative };
 struct Inst;
 enum class Ty { Void, U1, U32, F32, Opaque };
 struct Value {
@@ -188,7 +188,37 @@ void TestSpirvFlow() {
     words=header;words[0]=0;
     assert(!CountSpirvFlow(words).valid);
 }
-int main(){TestSpirvFlow();TestShapes();TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
+void TestFragmentCse() {
+    using KartRecomp::LowSpec::EliminateFragmentDuplicates;
+    std::mt19937 rng(4917);
+    for(unsigned t=0;t<50000;++t) {
+        Block b;
+        const bool attr=(rng()&1)!=0;
+        const Op op=attr?Op::GetAttribute:Op::FMul32;
+        Inst a{op,{attr?Value{uint32_t(rng())}:Value::FloatBits(rng()),Value::FloatBits(0x80000000u)}};
+        Inst c=a;
+        const unsigned mode=rng()%8;
+        if(mode==1)c.flags=1;
+        if(mode==2)c.a[1]=Value::FloatBits(0);
+        if(mode==3)c.pseudo=true;
+        if(mode==4)a.used=false;
+        b.inst.push_back(a);
+        auto* first=&b.inst.back();
+        if(mode==5)b.inst.push_back({Op::Derivative});
+        if(mode==6)b.inst.push_back({Op::Store});
+        b.inst.push_back(c);
+        auto* last=&b.inst.back();
+        b.inst.push_back({Op::Store,{Value{last},mode==7?Value{7u}:Value{first}}});
+        Program p{{&b}};
+        auto counts=EliminateFragmentDuplicates<Op,Program,Value>(p);
+        const bool want=mode==0;
+        assert(counts.math==unsigned(want&&!attr));
+        assert(counts.input==unsigned(want&&attr));
+        if(want)assert(last->a[0].ptr==first);
+    }
+    std::cout<<"50000 exact fragment CSE scenarios PASS\\n";
+}
+int main(){TestFragmentCse();TestSpirvFlow();TestShapes();TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
  for(unsigned t=0;t<100000;++t){Block b;Op op=static_cast<Op>(rng()%16);Inst a{op,{Value{uint32_t(rng())},Value{uint32_t(rng())}}};Inst c=a;unsigned gap=rng()%10;unsigned mode=rng()%7;
  if(mode==1)c.flags=1;
  if(mode==2)c.pseudo=true;
