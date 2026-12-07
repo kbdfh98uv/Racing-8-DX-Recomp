@@ -1,7 +1,7 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -939,29 +939,42 @@
+@@ -939,28 +939,41 @@
  // Preserve the old 16-bit scan's restart exclusion, including all-restart input.
 -static u32 HighestIndex16(const u8* bytes, size_t count) {
 -    size_t i = 0;
@@ -69,4 +69,3 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +    return highest;
 +}
  
- struct DescriptorRef {
