@@ -336,3 +336,14 @@ host-side A/B test (seven alternating runs, five million single-frame retire
 and append pairs with the queue full) measured medians of 90.82 ms before and
 72.32 ms after. This measures the queue only, not the active game renderer,
 Intel N100 frame times, or any phase acceptance gate.
+
+### Phase 14 follow-up: cheaper block-linear texture conversion
+
+The independent NVN converter copies four contiguous 16-byte sectors per
+full 64-byte row tile, reusing the row offset and handling the partial
+tile separately. The scalar oracle checks every tail length, all six block
+heights, unaligned buffers, and exact destination bounds. On the cloud x86-64
+host (GCC -O3 x86-64-v2, seven alternating trials), converting 64 MiB in
+1024x1024 RGBA8 chunks took a median 5.36 -> 4.40 ms; 1023x1023 chunks
+took 5.92 -> 4.28 ms. Output hashes match. This is independent-renderer
+CPU conversion, not the current engine's upload path or N100 gameplay.

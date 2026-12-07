@@ -139,6 +139,45 @@ void TestBlockLinearDeswizzle() {
     std::printf("nvn block-linear deswizzle: passed\n");
 }
 
+void TestBlockLinearGobAndSectorBoundaries() {
+    // Cover every GOB tail size, all block heights, and crossing both row
+    // tiles and blocks. Use the scalar layout formula as the byte oracle.
+    for (uint32_t bh = 0; bh <= BlockLinear::MaxBlockHeightLog2; ++bh) {
+        const uint32_t block_rows = 8u << bh;
+        for (uint32_t bytes = 1; bytes <= 129; ++bytes) {
+            for (uint32_t h : {1u, 7u, 8u, block_rows + 3}) {
+                for (uint32_t bpb : {1u, 4u, 8u, 16u}) {
+                    if (bytes % bpb != 0) continue;
+                    const uint32_t w = bytes / bpb;
+                    const auto size = BlockLinear::CalculateBlockLinearSize(w, h, bpb, bh);
+                    assert(size.has_value());
+                    std::vector<uint8_t> src(*size + 1);
+                    for (size_t i = 0; i < src.size(); ++i) {
+                        src[i] = static_cast<uint8_t>((i * 131 + (i >> 3)) ^ (i >> 9));
+                    }
+                    const size_t out_size = size_t{bytes} * h;
+                    std::vector<uint8_t> out(out_size + 2, 0xa5);
+                    assert(BlockLinear::DeswizzleToLinear(src.data() + 1, *size, out.data() + 1, out_size,
+                                                         w, h, bpb, bh) == GpuResult::Success);
+                    const size_t x_tiles = (bytes + 63u) / 64u;
+                    const size_t block_bytes = size_t{block_rows} * 64u;
+                    for (uint32_t y = 0; y < h; ++y) {
+                        const size_t base = (y / block_rows) * x_tiles * block_bytes + ((y % block_rows) / 8u) * 512u;
+                        for (uint32_t x = 0; x < bytes; ++x) {
+                            const size_t off = base + (x / 64u) * block_bytes +
+                                               BlockLinear::IntraGobOffset(x % 64u, y % 8u);
+                            assert(out[1 + size_t{y} * bytes + x] == src[1 + off]);
+                        }
+                    }
+                    assert(out.front() == 0xa5 && out.back() == 0xa5);
+                    assert(BlockLinear::DeswizzleToLinear(src.data() + 1, *size, out.data() + 1, out_size - 1,
+                                                         w, h, bpb, bh) == GpuResult::InvalidArgument);
+                }
+            }
+        }
+    }
+}
+
 void TestBoundedResourceManager() {
     const auto caps = VulkanDeviceCaps::IntelN100Anv();
     MemoryBudgetConfig cfg;
@@ -409,6 +448,7 @@ int main() {
     TestGpuAddressSpace();
     TestFormatMapping();
     TestBlockLinearDeswizzle();
+    TestBlockLinearGobAndSectorBoundaries();
     TestBoundedResourceManager();
     TestDefectRegressions();
     TestConcurrentDestroyAndDestroyAll();

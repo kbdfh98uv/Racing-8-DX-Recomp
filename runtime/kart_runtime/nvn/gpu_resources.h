@@ -216,9 +216,11 @@ inline GpuResult DeswizzleToLinear(const uint8_t* src, size_t src_size, uint8_t*
     if (!linear_pitch) return GpuResult::InvalidArgument;
     const auto required_dst = detail::CheckedMul<size_t>(*linear_pitch, height_blocks);
     if (!required_dst) return GpuResult::InvalidArgument;
-    if (src_size < *required_src || dst_size < *required_dst) return GpuResult::InvalidArgument;
+    if (!required_dst || src_size < *required_src || dst_size < *required_dst) return GpuResult::InvalidArgument;
 
-    const size_t gobs_x = (*linear_pitch + GobWidthBytes - 1) / GobWidthBytes;
+    const size_t full_gobs = *linear_pitch / GobWidthBytes;
+    const size_t tail_bytes = *linear_pitch % GobWidthBytes;
+    const size_t gobs_x = full_gobs + (tail_bytes != 0);
     const size_t gobs_per_block_y = size_t{1} << block_height_log2;
     const size_t block_size_bytes = GobSizeBytes * gobs_per_block_y;
 
@@ -230,20 +232,23 @@ inline GpuResult DeswizzleToLinear(const uint8_t* src, size_t src_size, uint8_t*
         const uint32_t y_in_gob = y & 7u;
 
         uint8_t* dst_row = dst + static_cast<size_t>(y) * (*linear_pitch);
-        size_t bx = 0;
-        // 16-byte sector fast path for Gracemont/N100 (each 16B horizontal slice inside a GOB is contiguous).
-        while (bx + 16 <= *linear_pitch) {
-            const size_t gob_x = bx >> 6;
-            const uint32_t x_in_gob = static_cast<uint32_t>(bx & 63u);
-            const size_t src_off = row_base + gob_x * block_size_bytes + IntraGobOffset(x_in_gob, y_in_gob);
-            std::memcpy(dst_row + bx, src + src_off, 16);
-            bx += 16;
+        // For a given row, each 64-byte GOB contributes four contiguous
+        // sectors. Their horizontal offsets are independent of the row bits.
+        const uint8_t* src_row = src + row_base + IntraGobOffset(0, y_in_gob);
+        constexpr size_t sector_offsets[] = {0, 32, 256, 288};
+        for (size_t x = 0; x < full_gobs; ++x) {
+            const uint8_t* gob = src_row + x * block_size_bytes;
+            uint8_t* out = dst_row + x * GobWidthBytes;
+            for (size_t sector = 0; sector < 4; ++sector) {
+                std::memcpy(out + sector * 16, gob + sector_offsets[sector], 16);
+            }
         }
-        while (bx < *linear_pitch) {
-            const size_t gob_x = bx >> 6;
-            const size_t off = row_base + gob_x * block_size_bytes + IntraGobOffset(static_cast<uint32_t>(bx & 63u), y_in_gob);
-            dst_row[bx] = src[off];
-            ++bx;
+        if (tail_bytes != 0) {
+            const uint8_t* gob = src_row + full_gobs * block_size_bytes;
+            uint8_t* out = dst_row + full_gobs * GobWidthBytes;
+            for (size_t x = 0; x < tail_bytes; x += 16) {
+                std::memcpy(out + x, gob + sector_offsets[x / 16], std::min<size_t>(16, tail_bytes - x));
+            }
         }
     }
     return GpuResult::Success;
