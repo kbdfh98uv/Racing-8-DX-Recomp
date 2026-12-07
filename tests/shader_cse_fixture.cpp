@@ -73,7 +73,32 @@ void TestReadCse() {
     assert(!counts.textures);
     std::cout<<"100000 bounded read CSE cases PASS\\n";
 }
-int main(){TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
+void TestLifetimeGuard() {
+    using namespace KartRecomp::LowSpec;
+    for (Op op : {Op::IAdd32, Op::GetCbufU32, Op::ImageFetch}) {
+        for (bool overlap : {false,true}) {
+            Block b;
+            Inst base{op,{Value{1u},Value{2u}}};
+            b.inst.push_back(base);
+            auto* prior=&b.inst.back();
+            b.inst.push_back({Op::IAdd32,{Value{prior},Value{3u}}});
+            b.inst.push_back(base);
+            auto* candidate=&b.inst.back();
+            b.inst.push_back({Op::Store,{Value{candidate},Value{4u}}});
+            if(overlap)b.inst.push_back({Op::Store,{Value{prior},Value{5u}}});
+            Program p{{&b}};
+            const auto before=LocalSsaPeak<Op>(p);
+            std::size_t removed=0;
+            if(op==Op::IAdd32)removed=EliminateLocalIntegerDuplicates<Op,Program,Value>(p,true);
+            else {auto n=EliminateLocalReadDuplicates<Op,Program,Value>(p,true);removed=n.uniforms+n.textures;}
+            assert(removed==unsigned(overlap));
+            assert((candidate->op==Op::Identity)==overlap);
+            assert(LocalSsaPeak<Op>(p)<=before);
+        }
+    }
+    std::cout<<"6 lifetime guard scenarios PASS\\n";
+}
+int main(){TestLifetimeGuard();TestReadCse();using KartRecomp::LowSpec::EliminateLocalIntegerDuplicates;std::mt19937 rng(46);unsigned cases=0;
  for(unsigned t=0;t<100000;++t){Block b;Op op=static_cast<Op>(rng()%16);Inst a{op,{Value{uint32_t(rng())},Value{uint32_t(rng())}}};Inst c=a;unsigned gap=rng()%10;unsigned mode=rng()%7;
  if(mode==1)c.flags=1;
  if(mode==2)c.pseudo=true;
