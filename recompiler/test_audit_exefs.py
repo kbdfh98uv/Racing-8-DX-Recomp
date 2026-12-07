@@ -55,6 +55,53 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(result['modules_analyzed'],0)
             self.assertTrue(all(m['status']=='error' for m in result['modules']))
 
+    def test_private_root_index_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); raw=nso()
+            (root/'main').write_bytes(raw)
+            index=root/'inputs'/'main'; index.mkdir(parents=True)
+            meta=index/'metadata.json'; table=index/'functions.tsv'
+            meta.write_text(json.dumps(dict(module='main',sha256_original=hashlib.sha256(raw).hexdigest())))
+            header='address\tend_inferred\tend_fde_verified\n'
+            table.write_text(header+'0\t4\t4\n4\t8\t\n8\t10\t10\n')
+            report=audit(root,root_index=index.parent,strict_cfg=True)
+            self.assertEqual(report['modules_error'],0)
+            self.assertEqual(report['modules'][0]['root_index']['selected'],2)
+            self.assertEqual(report['totals']['decoded_slots'],3)
+            all_roots=audit(root,root_index=index.parent,root_policy='all',strict_cfg=True)
+            self.assertEqual(all_roots['modules'][0]['root_index']['selected'],3)
+            self.assertEqual(all_roots['totals']['unsupported_decoded_slots'],1)
+            self.assertEqual(all_roots['modules_blocked'],1)
+            for bad in ('0\t4\t4\n0\t4\t4\n','1\t4\t4\n',
+                        '0\t2000\t4\n','0\t4\t2000\n','0\t4\n'):
+                table.write_text(header+bad)
+                self.assertEqual(audit(root,root_index=index.parent)['modules_error'],1)
+            table.write_text(header+'0\t4\t4\n')
+            meta.write_text(json.dumps(dict(module='main',sha256_original='0'*64)))
+            self.assertEqual(audit(root,root_index=index.parent)['modules_error'],1)
+
+    def test_strict_cfg_unresolved_branch_and_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'main').write_bytes(nso())
+            complete=audit(root,strict_cfg=True)
+            self.assertEqual(complete['missing_static_targets'],0)
+            self.assertEqual(complete['modules_blocked'],0)
+            raw=bytearray(nso())
+            struct.pack_into('<I',raw,0x108,0xd61f0060) # BR X3, no known target
+            raw[0xa0:0xc0]=hashlib.sha256(raw[0x100:0x110]).digest()
+            (root/'main').write_bytes(raw)
+            loose=audit(root)
+            strict=audit(root,strict_cfg=True)
+            self.assertEqual(loose['modules_blocked'],0)
+            self.assertEqual(strict['modules_blocked'],1)
+            self.assertEqual(strict['missing_static_targets'],1)
+            self.assertEqual(strict['modules'][0]['missing_target_counts'],{'indirect':1})
+            run=subprocess.run([sys.executable,str(Path(__file__).with_name('audit_exefs.py')),
+                                '--exefs',tmp,'--strict-cfg'],capture_output=True,text=True)
+            self.assertEqual(run.returncode,1)
+            self.assertEqual(json.loads(run.stdout),strict)
+
     def test_relocation_preflight_across_modules(self):
         from test_run_bundle import fixture
         with tempfile.TemporaryDirectory() as tmp:
