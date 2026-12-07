@@ -6,7 +6,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 kit="$tmp/kit with spaces"; app="$tmp/official app"; profile="$tmp/private profile"
 mkdir -p "$kit/tools" "$app" "$profile/config/kartrecomp" "$tmp/bin"
-cp "$here/tools/ultimate-n100.sh" "$here/tools/n100-anv-profile.py" "$kit/tools/"
+cp "$here/tools/ultimate-n100.sh" "$here/tools/n100-anv-profile.py" "$here/tools/n100-graphics-preset.py" "$kit/tools/"
 cat > "$kit/tools/low-spec-use-release.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -56,4 +56,21 @@ rm "$profile/config/kartrecomp/launch.env"
 if "${run[@]}" play "$app" "$profile" extra; then echo 'extra arguments accepted' >&2; exit 1; fi
 if "${run[@]}" setup "$app" "$profile"; then echo 'missing setup arguments accepted' >&2; exit 1; fi
 if "${run[@]}" nope "$app" "$profile"; then echo 'unknown mode accepted' >&2; exit 1; fi
+if "${run[@]}" preset-360 "$app" "$profile"; then echo 'unvalidated preset accepted' >&2; exit 1; fi
+touch "$profile/.kart-validated-engine"
+printf '[Core]\nuse_speed_limit=false\nspeed_limit=200\n[Other]\nkeep=1\n' > "$profile/config/kartrecomp/sdl2-config.ini"
+printf 'framegen=builtin\nquality=7\nunknown=keep\nframegen=fsr3\n' > "$profile/config/kartrecomp/kartrecomp_overlay.ini"
+KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" preset-360 "$app" "$profile"
+overlay="$profile/config/kartrecomp/kartrecomp_overlay.ini"
+ini="$profile/config/kartrecomp/sdl2-config.ini"
+grep -Fx 'quality=4' "$overlay"
+grep -Fx 'resolution=1' "$overlay"
+grep -Fx 'framegen=off' "$overlay"
+[[ "$(grep -c '^framegen=' "$overlay")" == 1 ]]
+grep -Fx 'unknown=keep' "$overlay"
+grep -Fx 'speed_limit=100' "$ini"
+grep -Fx 'use_speed_limit=true' "$ini"
+grep -Fx 'keep=1' "$ini"
+KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" preset-240 "$app" "$profile"
+grep -Fx 'quality=5' "$overlay"
 echo 'Ultimate N100 wrapper smoke PASS (mock bridge, SSE2 profile and Vulkan probe)'

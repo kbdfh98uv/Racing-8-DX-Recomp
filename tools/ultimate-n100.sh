@@ -11,6 +11,8 @@ ULTIMATE N100 — experimental CLI kit (NOT a rebuilt engine)
 Usage: bash tools/ultimate-n100.sh MODE APPDIR PROFILE [setup options]
   check           inspect CLI dependencies with the existing release bridge
   preflight       read-only RAM/disk/CPU and Intel ANV snapshot
+  preset-360      save 720p output / 360p internal, FSR1, no FG (game stopped)
+  preset-240      save 720p output / 240p internal, FSR1, no FG (game stopped)
   setup           explicit x86-64-v3 + Gracemont, hot O3/cold O0
   setup-sse2      explicit x86-64/SSE2 + Gracemont, hot O3/cold O0
   setup-baseline  host-detected ISA with the compiler's default scheduling tune
@@ -30,6 +32,14 @@ mode="$1"; app="$(realpath -e "$2")"; profile="$(realpath -m "$3")"; shift 3
 bridge=(bash "$here/low-spec-use-release.sh" "$app" "$kit" "$profile")
 case "$mode" in
   check|verify) [[ $# -eq 0 ]] || die "Unexpected extra arguments"; exec "${bridge[@]}" "$mode";;
+  preset-360|preset-240)
+    [[ $# -eq 0 ]] || die "Unexpected extra arguments"
+    [[ -n "${KARTRECOMP_VALIDATED_ENGINE_DIR:-}" && -f "$profile/.kart-validated-engine" ]] || die "Run Setup with a validated engine before setting a preset"
+    "${bridge[@]}" check >/dev/null
+    quality=4
+    [[ "$mode" != preset-240 ]] || quality=5
+    exec python3 "$here/n100-graphics-preset.py" "$profile" "$quality"
+    ;;
   preflight)
     [[ $# -eq 0 ]] || die "Unexpected extra arguments"
     python3 "$here/low-spec-metrics.py" preflight --profile "$profile"
