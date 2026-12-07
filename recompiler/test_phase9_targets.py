@@ -45,7 +45,8 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x4ea0fc00,'FRSQRTS_4S'),(0x5e000000,'SHA1C'),
                           (0x5e004000,'SHA256H'),(0x6ea0f800,'FNEG_4S'),
                           (0x4e21d800,'SCVTF_4S'),(0x4ea0e800,'FCMLT_ZERO_4S'),
-                          (0x5e001000,'SHA1P'),(0x5e005000,'SHA256H2'),(0x2ea0e400,'FCMGT_2S')):
+                          (0x5e001000,'SHA1P'),(0x5e005000,'SHA256H2'),(0x2ea0e400,'FCMGT_2S'),
+                          (0x5e002000,'SHA1M'),(0x5e006000,'SHA256SU1'),(0x2e601c00,'BSL_8B')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')
