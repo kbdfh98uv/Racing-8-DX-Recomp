@@ -2,76 +2,34 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 @@ -5554,44 +5554,55 @@
--    std::optional<VkBuffer> CreateStaging(const void* data, u64 size) {
--        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
--        bci.size = size;
--        bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
--        VkBuffer buffer = VK_NULL_HANDLE;
--        if (vk.vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) {
--            return std::nullopt;
--        }
--        VkMemoryRequirements req;
--        vk.vkGetBufferMemoryRequirements(device, buffer, &req);
--        const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
--                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
--        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
--        mai.allocationSize = req.size;
--        mai.memoryTypeIndex = type.value_or(0);
--        VkDeviceMemory memory = VK_NULL_HANDLE;
--        if (!type || vk.vkAllocateMemory(device, &mai, nullptr, &memory) != VK_SUCCESS) {
--            vk.vkDestroyBuffer(device, buffer, nullptr);
--            return std::nullopt;
--        }
+     std::optional<VkBuffer> CreateStaging(const void* data, u64 size) {
+         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+         bci.size = size;
+         bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+         VkBuffer buffer = VK_NULL_HANDLE;
+         if (vk.vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) {
+             return std::nullopt;
+         }
+         VkMemoryRequirements req;
+         vk.vkGetBufferMemoryRequirements(device, buffer, &req);
+         const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+         mai.allocationSize = req.size;
+         mai.memoryTypeIndex = type.value_or(0);
+         VkDeviceMemory memory = VK_NULL_HANDLE;
+         if (!type || vk.vkAllocateMemory(device, &mai, nullptr, &memory) != VK_SUCCESS) {
+             vk.vkDestroyBuffer(device, buffer, nullptr);
+             return std::nullopt;
+         }
 -        vk.vkBindBufferMemory(device, buffer, memory, 0);
--        void* mapped = nullptr;
--        vk.vkMapMemory(device, memory, 0, size, 0, &mapped);
--        std::memcpy(mapped, data, size);
--        vk.vkUnmapMemory(device, memory);
--        staging_retired.push_back({buffer, memory});
--        return buffer;
--    }
--
--    void DestroyRetired() {
--        for (auto& [buffer, memory] : staging_retired_prev) {
--            vk.vkDestroyBuffer(device, buffer, nullptr);
--            vk.vkFreeMemory(device, memory, nullptr);
--        }
--        staging_retired_prev = std::move(staging_retired);
--        staging_retired.clear();
--        for (auto& t : retired_prev) {
--            for (auto& [type, v] : t.views) vk.vkDestroyImageView(device, v, nullptr);
--            vk.vkDestroyImage(device, t.image, nullptr);
--            vk.vkFreeMemory(device, t.memory, nullptr);
--        }
--        retired_prev = std::move(retired);
--        retired.clear();
--    }
-+    std::optional<VkBuffer> CreateStaging(const void* data, u64 size) {
-+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-+        bci.size = size;
-+        bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-+        VkBuffer buffer = VK_NULL_HANDLE;
-+        if (vk.vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) {
-+            return std::nullopt;
-+        }
-+        VkMemoryRequirements req;
-+        vk.vkGetBufferMemoryRequirements(device, buffer, &req);
-+        const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-+                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-+        mai.allocationSize = req.size;
-+        mai.memoryTypeIndex = type.value_or(0);
-+        VkDeviceMemory memory = VK_NULL_HANDLE;
-+        if (!type || vk.vkAllocateMemory(device, &mai, nullptr, &memory) != VK_SUCCESS) {
-+            vk.vkDestroyBuffer(device, buffer, nullptr);
-+            return std::nullopt;
-+        }
 +        if (vk.vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
 +            vk.vkDestroyBuffer(device, buffer, nullptr);
 +            vk.vkFreeMemory(device, memory, nullptr);
 +            return std::nullopt;
 +        }
-+        void* mapped = nullptr;
+         void* mapped = nullptr;
+-        vk.vkMapMemory(device, memory, 0, size, 0, &mapped);
 +        const auto result = vk.vkMapMemory(device, memory, 0, size, 0, &mapped);
 +        if (result != VK_SUCCESS || !mapped) {
 +            if (result == VK_SUCCESS) vk.vkUnmapMemory(device, memory);
@@ -79,25 +37,29 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            vk.vkFreeMemory(device, memory, nullptr);
 +            return std::nullopt;
 +        }
-+        std::memcpy(mapped, data, size);
-+        vk.vkUnmapMemory(device, memory);
-+        staging_retired.push_back({buffer, memory});
-+        return buffer;
-+    }
-+
-+    void DestroyRetired() {
-+        for (auto& [buffer, memory] : staging_retired_prev) {
-+            vk.vkDestroyBuffer(device, buffer, nullptr);
-+            vk.vkFreeMemory(device, memory, nullptr);
-+        }
+         std::memcpy(mapped, data, size);
+         vk.vkUnmapMemory(device, memory);
+         staging_retired.push_back({buffer, memory});
+         return buffer;
+     }
+ 
+     void DestroyRetired() {
+         for (auto& [buffer, memory] : staging_retired_prev) {
+             vk.vkDestroyBuffer(device, buffer, nullptr);
+             vk.vkFreeMemory(device, memory, nullptr);
+         }
+-        staging_retired_prev = std::move(staging_retired);
+-        staging_retired.clear();
 +        // Keep both generations' host bookkeeping capacity, not GPU resources.
 +        staging_retired_prev.clear();
 +        staging_retired_prev.swap(staging_retired);
-+        for (auto& t : retired_prev) {
-+            for (auto& [type, v] : t.views) vk.vkDestroyImageView(device, v, nullptr);
-+            vk.vkDestroyImage(device, t.image, nullptr);
-+            vk.vkFreeMemory(device, t.memory, nullptr);
-+        }
+         for (auto& t : retired_prev) {
+             for (auto& [type, v] : t.views) vk.vkDestroyImageView(device, v, nullptr);
+             vk.vkDestroyImage(device, t.image, nullptr);
+             vk.vkFreeMemory(device, t.memory, nullptr);
+         }
+-        retired_prev = std::move(retired);
+-        retired.clear();
 +        retired_prev.clear();
 +        retired_prev.swap(retired);
-+    }
+     }
