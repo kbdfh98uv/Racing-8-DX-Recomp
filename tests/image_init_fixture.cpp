@@ -44,7 +44,11 @@ struct Harness {
 /* EXACT_IMAGE_INIT */
 };
 int main(){
+ const char* flag=std::getenv("KARTRECOMP_NATIVE_BATCH_IMAGE_INIT");
+ const char* low=std::getenv("KARTRECOMP_LOW_SPEC");
+ const bool expected=flag?(flag[0]=='1'&&flag[1]=='\0'):(low&&low[0]=='1'&&low[1]=='\0');
  const bool enabled=Harness::BatchImageInitEnabled();
+ assert(enabled==expected);
  for(u32 n=0;n<=257;++n)for(bool active:{false,true}){
   std::vector<Image> images(n);
   Harness h;h.rendering=active;

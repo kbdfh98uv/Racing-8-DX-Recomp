@@ -46,7 +46,8 @@ struct Harness {
 };
 int main(){
  Harness h;
- const bool reuse=std::getenv("KARTRECOMP_NATIVE_PUSH_REUSE")&&!std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE");
+ const char* push_reuse=std::getenv("KARTRECOMP_NATIVE_PUSH_REUSE");
+ const bool reuse=(push_reuse?std::string_view{push_reuse}=="1":KrPlatform::LowSpecEnabled())&&!std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE");
  VkDescriptorBufferInfo buf{3,4,64};VkDescriptorImageInfo im{8,9,1};
  std::vector<VkWriteDescriptorSet> w(2);w[0].descriptorCount=1;w[0].descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;w[0].pBufferInfo=&buf;w[1].dstBinding=1;w[1].descriptorCount=1;w[1].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;w[1].pImageInfo=&im;
  for(int i=0;i<1000;++i){h.BindDrawPipeline(10);h.PushDrawDescriptors(20,w);} assert(h.vk.pushes==(reuse?1u:1000u));

@@ -185,9 +185,12 @@ int main(){
         init_test.write_text(init_fixture)
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(init_test), '-o', str(root / 'image_init_test')], check=True)
-        for enabled in ('0', '1'):
-            subprocess.run([str(root / 'image_init_test')],
-                           env=dict(os.environ, KARTRECOMP_NATIVE_BATCH_IMAGE_INIT=enabled), check=True, timeout=120)
+        for low, override in (('0', None), ('1', None), ('1', '0'), ('0', '1')):
+            env_init = dict(os.environ, KARTRECOMP_LOW_SPEC=low)
+            env_init.pop('KARTRECOMP_NATIVE_BATCH_IMAGE_INIT', None)
+            if override is not None:
+                env_init['KARTRECOMP_NATIVE_BATCH_IMAGE_INIT'] = override
+            subprocess.run([str(root / 'image_init_test')], env=env_init, check=True, timeout=120)
         assert 'if (BatchImageInitEnabled()) FlushPendingImages();' in source
         descriptor_fixture = (ROOT / 'tests/descriptor_sync_fixture.cpp').read_text()
         for marker, start, end in (
