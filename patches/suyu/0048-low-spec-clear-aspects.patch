@@ -1,0 +1,86 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_clear_aspects.h b/src/suyu_cmd/native_gpu/low_spec_clear_aspects.h
+new file mode 100644
+--- /dev/null
++++ b/src/suyu_cmd/native_gpu/low_spec_clear_aspects.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstdint>
++namespace KartRecomp::LowSpec {
++// Vulkan transfer clears can select aspects, not individual stencil bits.
++// Preserve the existing path for unsupported partial stencil writes.
++struct ClearAspects { bool depth, stencil, supported; };
++constexpr ClearAspects SelectClearAspects(bool has_depth, bool has_stencil,
++                                         std::uint32_t depth_enable, std::uint32_t stencil_mask) {
++    if (depth_enable > 1) return {false,false,false};
++    const auto bits = stencil_mask & 0xffu;
++    if (has_stencil && bits && bits != 0xffu) return {false,false,false};
++    return {has_depth && depth_enable != 0, has_stencil && bits != 0, true};
++}
++}
+diff --git a/src/core/nvn_host/nvn_host.cpp b/src/core/nvn_host/nvn_host.cpp
+--- a/src/core/nvn_host/nvn_host.cpp
++++ b/src/core/nvn_host/nvn_host.cpp
+@@ -748,8 +748,9 @@
+     };
+-    h["nvnCommandBufferClearDepthStencil"] = [](HookContext& ctx, State& s) {
+-        Command c{.op = Op::ClearDepthStencil};
+-        c.depth_value = ArgF(ctx, 0);
+-        c.mask = Arg32(ctx, 1);
+-        c.stencil_value = Arg32(ctx, 2);
+-        Append(s, ctx.x[0], std::move(c));
++    h["nvnCommandBufferClearDepthStencil"] = [](HookContext& ctx, State& s) {
++        Command c{.op = Op::ClearDepthStencil};
++        c.depth_value = ArgF(ctx, 0);
++        c.mask = Arg32(ctx, 1);
++        c.index = Arg32(ctx, 3); // ClearDepthStencil: independent stencil write mask
++        c.stencil_value = Arg32(ctx, 2);
++        Append(s, ctx.x[0], std::move(c));
+     };
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -23,3 +23,4 @@
+ #include <algorithm>
+-#include <array>
++#include <array>
++#include "suyu_cmd/native_gpu/low_spec_clear_aspects.h"
+ #include <atomic>
+@@ -9557,12 +9558,27 @@
+                 break;
+-            case Op::ClearDepthStencil:
+-                if (st.depth) {
+-                    EndRendering();
+-                    Prepare(st.depth);
+-                    VkClearDepthStencilValue v{c.depth_value, c.stencil_value};
+-                    if (clears < 40) {
+-                        KartRe::Log("clear-ds depth={} stencil={} mask={:#x}", c.depth_value,
+-                                    c.stencil_value, c.mask);
+-                    }
+-                    auto range = Range(*st.depth);
++            case Op::ClearDepthStencil:
++                if (st.depth) {
++                    EndRendering();
++                    Prepare(st.depth);
++                    VkClearDepthStencilValue v{c.depth_value, c.stencil_value};
++                    if (clears < 40) {
++                        KartRe::Log("clear-ds depth={} stencil={} mask={:#x}", c.depth_value,
++                                    c.stencil_value, c.mask);
++                    }
++                    auto range = Range(*st.depth);
++                    static const bool selective_clear = [] {
++                        const char* v = std::getenv("KARTRECOMP_NATIVE_CLEAR_ASPECTS");
++                        return v && *v == '1';
++                    }();
++                    if (selective_clear) {
++                        const auto plan = KartRecomp::LowSpec::SelectClearAspects(
++                            (range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0,
++                            (range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0,
++                            c.mask, c.index);
++                        if (plan.supported) {
++                            range.aspectMask = (plan.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) |
++                                               (plan.stencil ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
++                            if (!range.aspectMask) break;
++                        }
++                    }
+                     range.baseArrayLayer = std::min(st.depth_layer, st.depth->layers - 1);
