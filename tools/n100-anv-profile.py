@@ -20,6 +20,13 @@ CANDIDATE = {
     "KARTRECOMP_NATIVE_READONLY_REUSE": "1",
     "KARTRECOMP_NATIVE_PUSH_REUSE": "1",
 }
+# The direct CLI does not run Qt's auto-profile. Opt in explicitly without
+# changing the existing candidate and baseline used by previous comparisons.
+LOW_SPEC_DIRECT = {
+    "KARTRECOMP_LOW_SPEC": "1",
+    "KARTRECOMP_NATIVE_DEVICE_CONTEXT": "1",
+}
+
 # Isolated experiments: apply one switch to the baseline, never silently stack
 # unvalidated changes on the normal candidate. Statistics are a separate arm.
 EXPERIMENTS = {
@@ -39,6 +46,8 @@ def profile_settings(mode):
         return {}
     if mode == "candidate":
         return dict(CANDIDATE)
+    if mode == "low-spec-direct":
+        return CANDIDATE | LOW_SPEC_DIRECT
     return dict(EXPERIMENTS[mode])
 
 # Clear presence-sensitive switches and isolate other existing experiment knobs.
@@ -60,6 +69,9 @@ SELECTORS = {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES",
              "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE",
              "MESA_VK_DEVICE_SELECT", "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE",
              "DRI_PRIME"}
+
+def launch_conflict_keys(mode):
+    return CLEAR | SELECTORS | profile_settings(mode).keys()
 
 def parse_devices(summary):
     devices = []
@@ -112,7 +124,7 @@ def probe():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("probe", "baseline", "candidate", *EXPERIMENTS))
+    parser.add_argument("mode", choices=("probe", "baseline", "candidate", "low-spec-direct", *EXPERIMENTS))
     parser.add_argument("command", nargs=argparse.REMAINDER,
                         help="for a runtime profile: -- command [args]; omit for read-only plan")
     args = parser.parse_args()

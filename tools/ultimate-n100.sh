@@ -23,6 +23,7 @@ Usage: bash tools/ultimate-n100.sh MODE APPDIR PROFILE [setup options]
   play-baseline   clean baseline of the same runtime controls
   play-direct     validated fork engine, no resident Qt launcher (clean single player)
   play-direct-baseline  same direct engine, baseline runtime controls
+  play-direct-low-spec  direct engine with the low-spec renderer profile explicitly enabled
 Optional KARTRECOMP_VALIDATED_ENGINE_DIR selects a matching, checksum-verified fork engine/exporter artifact.
 Use separate private profiles for build variants. No game data included.
 HELP
@@ -85,11 +86,16 @@ case "$mode" in
     # Keep original inputs, run the original strict verifier, and prepare GPU caches locally later.
     exec "${bridge[@]}" setup --skip-pipeline-precompile "$@"
     ;;
-  play|play-baseline|play-direct|play-direct-baseline)
+  play|play-baseline|play-direct|play-direct-baseline|play-direct-low-spec)
     [[ $# -eq 0 ]] || die "Unexpected extra arguments"
+    variant=candidate
+    case "$mode" in
+      *-baseline) variant=baseline ;;
+      play-direct-low-spec) variant=low-spec-direct ;;
+    esac
     # A launcher-file override can silently supersede the process-local profile.
     # Reject conflicting settings without editing the private profile.
-    python3 - "$here" "$profile" <<'PY'
+    python3 - "$here" "$profile" "$variant" <<'PY'
 import importlib.util
 from pathlib import Path
 import sys
@@ -100,12 +106,10 @@ p = Path(sys.argv[2]) / "config/kartrecomp/launch.env"
 if p.is_file():
     keys = {line.split("=", 1)[0].strip() for line in p.read_text().splitlines()
             if "=" in line and not line.lstrip().startswith("#")}
-    conflicts = sorted(keys & (mod.CLEAR | mod.SELECTORS))
+    conflicts = sorted(keys & mod.launch_conflict_keys(sys.argv[3]))
     if conflicts:
         sys.exit("Conflicting launch.env keys; review manually: " + ", ".join(conflicts))
 PY
-    variant=candidate
-    case "$mode" in *-baseline) variant=baseline;; esac
     action=play
     case "$mode" in
       play-direct*) [[ -n "${KARTRECOMP_VALIDATED_ENGINE_DIR:-}" ]] || die "Direct launch requires KARTRECOMP_VALIDATED_ENGINE_DIR"; action=play-direct;;

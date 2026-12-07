@@ -56,6 +56,16 @@ class ProfileTest(unittest.TestCase):
         self.assertEqual(original["KARTRECOMP_NATIVE_PREDECODE"], "inherited")
         self.assertEqual(profile.profile_environment("baseline", candidate), base)
 
+    def test_low_spec_direct_opts_in_without_changing_legacy_modes(self):
+        flags = {"KARTRECOMP_LOW_SPEC": "0", "KARTRECOMP_NATIVE_DEVICE_CONTEXT": "0"}
+        original = flags | {"KARTRECOMP_LOW_SPEC_EFFECTS": "original", "KARTRECOMP_LOW_SPEC_RT": "720"}
+        direct = profile.profile_environment("low-spec-direct", original)
+        self.assertEqual(direct, original | profile.CANDIDATE | profile.LOW_SPEC_DIRECT)
+        self.assertEqual(profile.profile_environment("candidate", original), original | profile.CANDIDATE)
+        self.assertEqual(profile.profile_environment("baseline", original), original)
+        self.assertTrue(flags.keys() <= profile.launch_conflict_keys("low-spec-direct"))
+        self.assertFalse(flags.keys() & profile.launch_conflict_keys("candidate"))
+
     def test_isolated_experiments(self):
         original = dict.fromkeys(profile.CLEAR, "inherited")
         original["PATH"] = "/bin"

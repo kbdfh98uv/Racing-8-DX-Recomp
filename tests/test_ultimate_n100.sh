@@ -12,6 +12,9 @@ cat > "$kit/tools/low-spec-use-release.sh" <<'SH'
 set -euo pipefail
 [[ "$1" == "$EXPECT_APP" && "$2" == "$EXPECT_KIT" && "$3" == "$EXPECT_PROFILE" ]]
 printf 'mode=%s arch=%s tune=%s batch=%s\n' "$4" "${KARTRECOMP_TARGET_ARCH:-auto}" "${KARTRECOMP_TARGET_TUNE:-default}" "${KARTRECOMP_NATIVE_TEX_BATCH:-unset}"
+if [[ "$4" == play-direct ]]; then
+  printf 'low-spec=%s device-context=%s effects=%s\n' "${KARTRECOMP_LOW_SPEC:-unset}" "${KARTRECOMP_NATIVE_DEVICE_CONTEXT:-unset}" "${KARTRECOMP_LOW_SPEC_EFFECTS:-unset}"
+fi
 SH
 cat > "$tmp/bin/vulkaninfo" <<'SH'
 #!/bin/sh
@@ -50,6 +53,20 @@ KARTRECOMP_NATIVE_TEX_BATCH=12 "${run[@]}" play-baseline "$app" "$profile" | gre
 if "${run[@]}" play-direct "$app" "$profile"; then echo 'unvalidated direct launch accepted' >&2; exit 1; fi
 KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" play-direct "$app" "$profile" | grep 'mode=play-direct arch=auto tune=default batch=4'
 KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" play-direct-baseline "$app" "$profile" | grep 'mode=play-direct arch=auto tune=default batch=unset'
+if "${run[@]}" play-direct-low-spec "$app" "$profile"; then echo 'unvalidated low-spec launch accepted' >&2; exit 1; fi
+direct="$(KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" KARTRECOMP_LOW_SPEC=0 \
+  KARTRECOMP_NATIVE_DEVICE_CONTEXT=0 KARTRECOMP_LOW_SPEC_EFFECTS=original \
+  "${run[@]}" play-direct-low-spec "$app" "$profile")"
+grep -Fx 'mode=play-direct arch=auto tune=default batch=4' <<< "$direct"
+grep -Fx 'low-spec=1 device-context=1 effects=original' <<< "$direct"
+for key in KARTRECOMP_LOW_SPEC KARTRECOMP_NATIVE_DEVICE_CONTEXT; do
+  printf '%s=0\n' "$key" > "$profile/config/kartrecomp/launch.env"
+  if KARTRECOMP_VALIDATED_ENGINE_DIR="$tmp/mock-engine" "${run[@]}" play-direct-low-spec "$app" "$profile" > "$tmp/out" 2>&1; then
+    echo "low-spec override accepted: $key" >&2; exit 1
+  fi
+  grep -Fx "Conflicting launch.env keys; review manually: $key" "$tmp/out"
+  grep -Fx "$key=0" "$profile/config/kartrecomp/launch.env"
+done
 printf 'KARTRECOMP_NATIVE_TEX_BATCH=16\n' > "$profile/config/kartrecomp/launch.env"
 if "${run[@]}" play "$app" "$profile"; then echo 'override accepted' >&2; exit 1; fi
 rm "$profile/config/kartrecomp/launch.env"

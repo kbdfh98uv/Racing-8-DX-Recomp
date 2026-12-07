@@ -5,4 +5,11 @@ KARTRECOMP_LOW_SPEC_PARTICLES is populated with 0.35 / 0.65 / 1.0 and can be ove
 
 Low-spec defaults to the existing independent image-initialization barrier batching and exact push descriptor reuse, with explicit 0 opt-outs. No barrier is moved across a draw, no live attachment transitions are combined, no command pool is shared across threads. The launcher's existing pipeline jobs use up to three participants and texture jobs two; snapshot and upload pools each default to one helper (explicit env overrides preserved). Secondary command recording is not implemented because the renderer has mutable persistent draw state, image ownership and descriptor/upload ring dependencies. No new queue submission or synchronization shortcut is introduced.
 
+For the Linux CLI kit, `./run.sh play-direct-low-spec "$APPDIR" "$PROFILE"`
+selects the same checksum-verified engine route as `play-direct` and
+explicitly enables low-spec and native device context for that process.
+Plain `play-direct` and its baseline retain their previous behavior. The
+new mode rejects a conflicting `launch.env` rather than changing the file.
+Explicit RT and effects preferences still apply.
+
 The run script no longer forces a minimum GPU clock on --tune; the default keeps kernel DVFS. Set KARTRECOMP_N100_GPU_MIN_MHZ=600 explicitly if thermal and power telemetry support it. No change to the 540p RT default. CPU performance governor remains optional. A/B physical testing and full engine CI are required before claiming lock60.
