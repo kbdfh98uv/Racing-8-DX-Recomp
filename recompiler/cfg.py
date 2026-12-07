@@ -30,13 +30,16 @@ def _single_parent(predecessors, pc, parent):
     parents=predecessors.get(pc,())
     return len(parents)==1 and parents[0]==parent
 
-def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True):
+def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True, seed_entry=True):
     require(max_instructions>0,'invalid instruction budget')
     executable=[s for s in image.segments if 'x' in s.flags]
     relocations=RelocationIndex(image.relocations)
     def executable_pc(pc):
         return pc%4==0 and any(s.va<=pc and pc+4<=s.va+len(s.data) for s in executable)
-    roots=set(image.report()['function_entries']) | set(extra_roots)
+    roots=set(extra_roots)
+    if seed_entry:roots.add(image.entry)
+    roots.update(s['value'] for s in image.symbols if s['defined'] and s['type']==2
+                 and executable_pc(s['value']))
     require(len(roots)<=max_instructions,'CFG root budget exhausted')
     require(all(executable_pc(pc) for pc in roots),'invalid executable root')
     queue=deque(sorted(roots)); queued=set(roots)
@@ -67,6 +70,20 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
             if targets is not None:return targets
         return None
+    def indirect_target(pc, predecessors):
+        trace=[pc];cur=pc
+        while cur not in leaders and len(trace)<64:
+            parents=predecessors.get(cur,())
+            if len(parents)!=1:break
+            prev=next(iter(parents))
+            if prev+4!=cur or seen[prev]['flow']!='next':break
+            trace.append(prev);cur=prev
+        dst=recover(image,[seen[p] for p in reversed(trace)],executable_pc,relocations)
+        if dst is not None:return dst
+        # Address materialization can precede a join or an unrelated store.
+        # Require every known predecessor path to prove the same address.
+        dst=prove_address_before(pc,seen[pc]['operands']['rn'],seen,predecessors,roots)
+        return dst if dst is not None and executable_pc(dst) else None
     while True:
         while queue:
             pc=queue.popleft();queued.remove(pc)
@@ -100,14 +117,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         for pc in sorted(indirect_pcs):
             if pc in recovered or pc in recovered_tables:continue
             ins=seen[pc]
-            trace=[pc];cur=pc
-            while cur not in leaders and len(trace)<64:
-                parents=predecessors.get(cur,())
-                if len(parents)!=1:break
-                prev=next(iter(parents))
-                if prev+4!=cur or seen[prev]['flow']!='next':break
-                trace.append(prev);cur=prev
-            dst=recover(image,[seen[p] for p in reversed(trace)],executable_pc,relocations)
+            dst=indirect_target(pc,predecessors)
             if dst is not None:
                 recovered[pc]=dst
                 add(pc,dst,'call' if ins['flow']=='indirect_call' else 'branch')
@@ -124,14 +134,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     # Retain discovered code as conservative extra entries, but do not claim
     # a stale inferred edge is authoritative.
     for pc,dst in list(recovered.items()):
-        trace=[pc];cur=pc
-        while cur not in leaders and len(trace)<64:
-            parents=predecessors.get(cur,())
-            if len(parents)!=1:break
-            prev=next(iter(parents))
-            if prev+4!=cur or seen[prev]['flow']!='next':break
-            trace.append(prev);cur=prev
-        if recover(image,[seen[p] for p in reversed(trace)],executable_pc,relocations)!=dst:
+        if indirect_target(pc,predecessors)!=dst:
             edges[pc]=[e for e in edges[pc] if e['kind']=='fallthrough' or e['target']!=dst]
             del recovered[pc]
     for pc,targets in list(recovered_tables.items()):
@@ -172,6 +175,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     return dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
                 instructions=[seen[pc] for pc in sorted(seen)],
                 blocks_omitted=not build_blocks,
+                entry_seeded=seed_entry,
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
                 recovered_indirect=[dict(pc=p,target=t) for p,t in sorted(recovered.items())],
                 recovered_switches=[dict(pc=p,targets=t) for p,t in sorted(recovered_tables.items())],
