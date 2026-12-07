@@ -1,0 +1,116 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_shader_modules.h b/src/suyu_cmd/native_gpu/low_spec_shader_modules.h
+new file mode 100644
+--- /dev/null
++++ b/src/suyu_cmd/native_gpu/low_spec_shader_modules.h
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <mutex>
++#include <vector>
++#include <algorithm>
++#include <limits>
++
++namespace KartRecomp::LowSpec {
++// One device, one owner. Only share modules whose entire SPIR-V matches.
++// Explicit slot tokens distinguish cached and independently created handles.
++template<class Handle, class Word = std::uint32_t>
++class ShaderModuleReuse {
++public:
++    static constexpr std::size_t Uncached = std::numeric_limits<std::size_t>::max();
++    static constexpr std::size_t Capacity = 64;
++    static constexpr std::size_t MaxWords = (2u << 20) / sizeof(Word);
++    template<class Create>
++    Handle Acquire(const std::vector<Word>& code, bool enabled, std::size_t& token, Create create) {
++        token = Uncached;
++        if (!enabled || code.empty() || code.size() > MaxWords) return create();
++        std::scoped_lock lock{mutex};
++        std::size_t free = Capacity;
++        for (std::size_t i = 0; i < Capacity; ++i) {
++            auto& e = entries[i];
++            if (!e.refs) { if (free == Capacity) free = i; continue; }
++            if (e.code == code && e.refs != std::numeric_limits<std::size_t>::max()) {
++                ++e.refs;
++                token = i;
++                return e.handle;
++            }
++        }
++        if (free == Capacity || code.size() > MaxWords - words) return create();
++        // Allocate the comparison key before creating a driver object.
++        auto copy = code;
++        const auto handle = create();
++        if (!handle) return {};
++        entries[free] = {std::move(copy), handle, 1};
++        words += code.size();
++        token = free;
++        return handle;
++    }
++    template<class Destroy>
++    void Release(Handle handle, std::size_t token, Destroy destroy) {
++        if (!handle) return;
++        if (token == Uncached) { destroy(handle); return; }
++        std::scoped_lock lock{mutex};
++        auto& e = entries.at(token);
++        if (--e.refs == 0) {
++            words -= e.code.size();
++            destroy(e.handle);
++            e = {};
++        }
++    }
++private:
++    struct Entry { std::vector<Word> code; Handle handle{}; std::size_t refs{}; };
++    std::array<Entry, Capacity> entries{};
++    std::size_t words{};
++    std::mutex mutex;
++};
++} // namespace KartRecomp::LowSpec
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -24,2 +24,3 @@
+ #include <array>
++#include "suyu_cmd/native_gpu/low_spec_shader_modules.h"
+ #include <atomic>
+@@ -955,2 +956,3 @@
+         std::string code_sha1; ///< recorder only: of [data + 0x30, data + 0x30 + code_size) as translated
++        size_t module_token = KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32>::Uncached;
+     };
+@@ -3354,4 +3356,6 @@
+     void DestroyProgram(ProgramEntry& e) {
+         for (auto& st : e.stages) {
+-            vk.vkDestroyShaderModule(device, st.module, nullptr);
++            shader_module_reuse.Release(st.module, st.module_token, [&](VkShaderModule m) {
++                vk.vkDestroyShaderModule(device, m, nullptr);
++            });
+             if (st.module_xfb) vk.vkDestroyShaderModule(device, st.module_xfb, nullptr);
+@@ -3811,3 +3815,11 @@
+-            VkShaderModule module = VK_NULL_HANDLE;
+-            if (vk.vkCreateShaderModule(device, &smci, nullptr, &module) != VK_SUCCESS) {
++            static const bool reuse_modules = [] {
++                const char* v = std::getenv("KARTRECOMP_NATIVE_MODULE_REUSE");
++                return v && *v == '1';
++            }();
++            size_t module_token;
++            const VkShaderModule module = shader_module_reuse.Acquire(t.spirv, reuse_modules, module_token, [&] {
++                VkShaderModule m = VK_NULL_HANDLE;
++                return vk.vkCreateShaderModule(device, &smci, nullptr, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
++            });
++            if (!module) {
+                 entry.error = "vkCreateShaderModule failed";
+@@ -3817,2 +3829,3 @@
++            entry.stages.back().module_token = module_token;
+             entry.stages.back().far_plane = t.far_plane;
+             if (t.far_plane && KartRe::Enabled()) KartRe::Log("far-plane vertex shader {:x}", t.data);
+@@ -10143,3 +10156,5 @@
+             for (auto& s : prog.stages) {
+-                vk.vkDestroyShaderModule(device, s.module, nullptr);
++                shader_module_reuse.Release(s.module, s.module_token, [&](VkShaderModule m) {
++                    vk.vkDestroyShaderModule(device, m, nullptr);
++                });
+                 if (s.module_xfb) vk.vkDestroyShaderModule(device, s.module_xfb, nullptr);
+@@ -10217,2 +10232,3 @@
+     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
++    KartRecomp::LowSpec::ShaderModuleReuse<VkShaderModule, u32> shader_module_reuse;
+     std::vector<std::pair<VkBuffer, VkDeviceMemory>> staging_retired, staging_retired_prev;
