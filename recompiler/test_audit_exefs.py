@@ -102,6 +102,25 @@ class AuditTests(unittest.TestCase):
             self.assertEqual(run.returncode,1)
             self.assertEqual(json.loads(run.stdout),strict)
 
+    def test_initial_plt_targets_are_diagnostic_only(self):
+        from array import array
+        from audit_exefs import initial_plt_targets
+        from inspect_image import Image, Segment
+        from relocate import Mapping
+        source=Image('NSO0',0,[Segment('text',0,bytes(32),32,'rx')])
+        target=Image('NSO0',0,[Segment('text',0,bytes(16),16,'rx')])
+        mappings=[Mapping('main',source,0x10000),Mapping('sdk',target,0x20000)]
+        sites=[dict(pc=i*4,got=0x100+i*8) for i in range(6)]
+        graphs={'main':(array('Q',[0,4]),sites),'sdk':(array('Q',[0,8]),[])}
+        writes={0x100:0x20008,0x108:0x20004,0x110:0x20010,0x118:0,
+                0x120:0x20009}
+        result=initial_plt_targets(mappings,writes,graphs)
+        self.assertEqual([x['status'] for x in result],
+                         ['initial-decoded','initial-not-decoded','not-executable',
+                          'null-initial-pointer','not-executable','missing-relocation'])
+        self.assertEqual((result[0]['target_module'],result[0]['target_pc']),('sdk',8))
+        self.assertNotIn('target_module',result[2])
+
     def test_relocation_preflight_across_modules(self):
         from test_run_bundle import fixture
         with tempfile.TemporaryDirectory() as tmp:
