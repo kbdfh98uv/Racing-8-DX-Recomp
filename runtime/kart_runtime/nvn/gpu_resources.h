@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <bit>
@@ -449,8 +450,7 @@ public:
         total_allocated = 0;
         total_reclaimed = 0;
         last_marked_frame = 0;
-        frame_marks.clear();
-        frame_marks.reserve(MaxPendingFrames);
+        mark_head = mark_count = 0;
         initialized = true;
         return GpuResult::Success;
     }
@@ -463,7 +463,7 @@ public:
         total_allocated = 0;
         total_reclaimed = 0;
         last_marked_frame = 0;
-        frame_marks.clear();
+        mark_head = mark_count = 0;
         initialized = false;
     }
 
@@ -506,22 +506,20 @@ public:
         std::scoped_lock lk{mutex};
         if (!initialized) return GpuResult::InvalidArgument;
         if (frame_id == 0 || frame_id <= last_marked_frame) return GpuResult::InvalidArgument;
-        if (frame_marks.size() >= MaxPendingFrames) return GpuResult::ResourceLimitReached;
+        if (mark_count == MaxPendingFrames) return GpuResult::ResourceLimitReached;
+        frame_marks[(mark_head + mark_count) % MaxPendingFrames] = {frame_id, total_allocated};
+        ++mark_count;
         last_marked_frame = frame_id;
-        frame_marks.push_back(FrameMark{frame_id, total_allocated});
         return GpuResult::Success;
     }
 
     void ReclaimCompletedFrame(uint64_t completed_frame_id) {
         std::scoped_lock lk{mutex};
         if (!initialized) return;
-        size_t erase_count = 0;
-        while (erase_count < frame_marks.size() && frame_marks[erase_count].frame_id <= completed_frame_id) {
-            total_reclaimed = frame_marks[erase_count].total_allocated_at_end;
-            ++erase_count;
-        }
-        if (erase_count > 0) {
-            frame_marks.erase(frame_marks.begin(), frame_marks.begin() + static_cast<ptrdiff_t>(erase_count));
+        while (mark_count != 0 && frame_marks[mark_head].frame_id <= completed_frame_id) {
+            total_reclaimed = frame_marks[mark_head].total_allocated_at_end;
+            mark_head = (mark_head + 1) % MaxPendingFrames;
+            --mark_count;
         }
         if (total_allocated == total_reclaimed) head = 0;
     }
@@ -561,7 +559,11 @@ private:
     uint64_t total_allocated = 0;
     uint64_t total_reclaimed = 0;
     uint64_t last_marked_frame = 0;
-    std::vector<FrameMark> frame_marks;
+    // Fixed-capacity FIFO: no heap allocation at initialization and no
+    // shifting of remaining frame markers while the ring mutex is held.
+    std::array<FrameMark, MaxPendingFrames> frame_marks{};
+    size_t mark_head = 0;
+    size_t mark_count = 0;
 };
 
 } // namespace KartRuntime::Nvn

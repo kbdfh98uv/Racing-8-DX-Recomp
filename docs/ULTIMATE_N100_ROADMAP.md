@@ -323,3 +323,16 @@ Prioritize a usable strict-AOT optimized candidate on the existing compiled engi
 ### Existing-engine N100 delivery: pitched texture row memory
 
 Patch 0033 extends the packed-row reuse from patch 0016 to near-packed padded rows using forward memmove, with capacity overhead limited to 12.5%. The original full guest hash remains before packing, and the heavily padded path is unchanged. Local isolated helper GCC/Clang and ASan/UBSan checks each passed 360 byte-exact cases plus the 32 MiB no-extra-allocation case. Added regression to the exact reconstructed renderer patch test. Full renderer application/build/engine CI pending. No real-title performance claim or reduction in image fidelity; no independent-recompiler changes. This changes the engine fingerprint and requires new matching CLI/engine artifacts and private modules. Keep prior validated pair as fallback.
+
+### Phase 14/17 follow-up: bounded upload retirement bookkeeping
+
+The independent NVN staging ring records frame boundaries in a fixed 16-entry
+FIFO, so initialization no longer allocates a separate marker vector, and
+reclaiming completed frames does not shift remaining markers under the mutex.
+The pending-frame limit, byte accounting and completion order are unchanged.
+Tests cover queue saturation and retry, repeated wraparound, partial/batch
+reclaim, restart, and zero heap allocations even at initialization. A synthetic
+host-side A/B test (seven alternating runs, five million single-frame retire
+and append pairs with the queue full) measured medians of 90.82 ms before and
+72.32 ms after. This measures the queue only, not the active game renderer,
+Intel N100 frame times, or any phase acceptance gate.

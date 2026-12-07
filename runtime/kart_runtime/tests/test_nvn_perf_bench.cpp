@@ -89,14 +89,15 @@ int main() {
                     static_cast<unsigned long long>(steady_allocs));
     }
 
-    // 2. StagingRing suballocation throughput (100,000 uploads with zero heap allocations)
+    // 2. StagingRing suballocation throughput (allocation-free initialization and 100,000 uploads)
     {
         GpuMemoryBudget budget{};
         StagingRing ring{budget, 16ull * 1024 * 1024};
-        assert(ring.Initialize() == GpuResult::Success);
-
         g_alloc_count.store(0, std::memory_order_relaxed);
         g_count_allocs.store(true, std::memory_order_release);
+        assert(ring.Initialize() == GpuResult::Success);
+        assert(g_alloc_count.load(std::memory_order_relaxed) == 0);
+
         const auto t0 = Clock::now();
         for (uint64_t frame = 1; frame <= 100; ++frame) {
             for (int i = 0; i < 1000; ++i) {

@@ -358,6 +358,50 @@ void TestStagingRing() {
     std::printf("nvn staging ring: passed\n");
 }
 
+void TestStagingFrameQueue() {
+    MemoryBudgetConfig cfg;
+    cfg.max_staging_bytes = 4096;
+    GpuMemoryBudget budget{cfg};
+    StagingRing ring{budget, 4096};
+    StagingRing::Allocation a;
+    constexpr uint64_t pending = StagingRing::MaxPendingFrames;
+    for (unsigned restart = 0; restart < 2; ++restart) {
+        assert(ring.Initialize() == GpuResult::Success);
+        assert(ring.MarkFrameEnd(0) == GpuResult::InvalidArgument);
+        for (uint64_t i = 1; i <= pending; ++i) {
+            assert(ring.Allocate(256, 256, &a) == GpuResult::Success);
+            assert(ring.MarkFrameEnd(2 * i) == GpuResult::Success);
+        }
+        assert(ring.MarkFrameEnd(2 * (pending + 1)) == GpuResult::ResourceLimitReached);
+        assert(ring.MarkFrameEnd(2 * pending) == GpuResult::InvalidArgument);
+        ring.ReclaimCompletedFrame(1);
+        assert(ring.UsedBytes() == 4096);
+        // Reclaim one and append one while the queue remains full. This exercises
+        // repeated wraparound and retries the ID rejected while full.
+        for (uint64_t i = 1; i <= 3 * pending; ++i) {
+            ring.ReclaimCompletedFrame(2 * i + 1);
+            assert(ring.UsedBytes() == 4096 - 256);
+            ring.ReclaimCompletedFrame(2 * i);
+            assert(ring.UsedBytes() == 4096 - 256);
+            assert(ring.Allocate(256, 256, &a) == GpuResult::Success);
+            assert(a.offset == ((i - 1) % pending) * 256);
+            assert(ring.MarkFrameEnd(2 * (i + pending)) == GpuResult::Success);
+        }
+        ring.ReclaimCompletedFrame(7 * pending + 1);
+        assert(ring.UsedBytes() == (pending / 2) * 256);
+        ring.ReclaimCompletedFrame(8 * pending);
+        assert(ring.UsedBytes() == 0);
+        assert(ring.MarkFrameEnd(8 * pending) == GpuResult::InvalidArgument);
+
+        // Reset with a marker still pending, then reuse frame IDs after init.
+        assert(ring.Allocate(256, 256, &a) == GpuResult::Success && a.offset == 0);
+        assert(ring.MarkFrameEnd(8 * pending + 2) == GpuResult::Success);
+        ring.Shutdown();
+        assert(budget.UsedStagingBytes() == 0);
+        assert(ring.MarkFrameEnd(8 * pending + 4) == GpuResult::InvalidArgument);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -370,6 +414,7 @@ int main() {
     TestConcurrentDestroyAndDestroyAll();
     TestLifetimeTiedBudgetAccounting();
     TestStagingRing();
+    TestStagingFrameQueue();
     std::printf("nvn_gpu_core: all tests passed\n");
     return 0;
 }
