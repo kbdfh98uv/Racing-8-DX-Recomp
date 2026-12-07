@@ -79,6 +79,27 @@ def candidate_coverage(graph, candidates):
     for key in ('supported','unlowered','unknown'):counts.setdefault(key,0)
     return dict(counts)
 
+def fde_range_coverage(graph, ranges):
+    """Union external function intervals; never assume every slot is code."""
+    merged=[]
+    for lo,hi in sorted(ranges):
+        if merged and lo<=merged[-1][1]:
+            merged[-1]=(merged[-1][0],max(hi,merged[-1][1]))
+        else:merged.append((lo,hi))
+    slots=sum((hi-lo)//4 for lo,hi in merged)
+    inside=0;unsupported=0;idx=0
+    for ins in graph['instructions']:
+        pc=ins['pc']
+        while idx<len(merged) and pc>=merged[idx][1]:idx+=1
+        if idx==len(merged):break
+        if merged[idx][0]<=pc:
+            inside+=1
+            unsupported+=ins['op']=='UNSUPPORTED'
+    require(inside<=slots,'invalid FDE coverage accounting')
+    return dict(hinted_slots=slots,decoded_inside=inside,unsupported_inside=unsupported,
+                unclassified_inside=slots-inside,decoded_outside=len(graph['instructions'])-inside,
+                provenance='external-fde-ranges-not-code-classification')
+
 def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
@@ -107,9 +128,10 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                 if mapped_bytes>LIMIT:
                     relocation_error='combined mapped images exceed limit';images.clear();graphs.clear()
                 else:images.append((name,im))
-            roots=[]; root_info=None
+            roots=[]; root_info=None; fde_ranges=[]
             if root_index is not None:
-                roots,root_info=read_root_index(root_index,name,raw,im,root_policy)
+                roots,root_info=read_root_index(root_index,name,raw,im,root_policy,include_ranges=True)
+                fde_ranges=root_info.pop('fde_ranges')
             function_candidates=set(roots)
             relocation_candidates=seed_roots.get(name,set())
             roots=function_candidates|relocation_candidates
@@ -140,6 +162,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 unresolved_fallthrough=bad_fallthrough,
                                 recovered_switches=graph['recovered_switches'],
                                 recovered_target_sets=graph['recovered_target_sets'],
+                                fde_range_coverage=fde_range_coverage(graph,fde_ranges) if root_info is not None else None,
                                 candidate_coverage=dict(external=candidate_coverage(graph,function_candidates),
                                                         relocation=candidate_coverage(graph,relocation_candidates))))
             for key in ('executable_aligned_slots','decoded_slots','supported_decoded_slots',
