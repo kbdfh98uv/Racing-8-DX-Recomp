@@ -19,13 +19,20 @@ _MORE_FIXED={
     0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',
     0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
     0x4e284800:'AESE',0x4e285800:'AESD',0x4e286800:'AESMC',0x4e287800:'AESIMC',
+    0x6ea0c800:'FCMGE_ZERO_4S',0x7e30d800:'FADDP_SCALAR_S',
+    0x6ea1d800:'FRSQRTE_4S',0x4ea1d800:'FRECPE_4S',0x4ea0f800:'FABS_4S',
+    0x5e280800:'SHA1H',0x5e282800:'SHA256SU0',
+    0x0c000800:'ST4_2S',0x4c008000:'ST2_16B',
 }
 _MORE_THREE_REG={0x2e20d400:'FADDP_2S',0x6e601c00:'BSL_16B',0x0ee0e000:'PMULL_1D',
                  0x1ac04000:'CRC32B',0x1ac04400:'CRC32H',0x1ac04800:'CRC32W',
                  0x9ac04c00:'CRC32X',0x1ac05000:'CRC32CB',0x1ac05400:'CRC32CH',
-                 0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX'}
+                 0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX',
+                 0x6ea0e400:'FCMGT_4S',0x6e20e400:'FCMGE_4S',
+                 0x5e003000:'SHA1SU0',0x4ee0e000:'PMULL2_2D',0x6ea01c00:'BIT_16B'}
 _MORE_IMM={0x4f000400:'MOVI_4S',0x4f006400:'MOVI_4S_LSL24',
-           0x4f008400:'MOVI_8H',0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
+           0x4f008400:'MOVI_8H',0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM',
+           0x0f006400:'MOVI_2S_LSL24',0x4f002400:'MOVI_4S_LSL8'}
 
 def known_fallthrough(w):
     key=w&0xffbffc00
@@ -61,11 +68,15 @@ def known_fallthrough(w):
         imm5=(w>>16)&31
         if imm5 and (imm5&-imm5)<=8:return 'DUP_SCALAR_ELEMENT'
     if w&0xffc0f400==0x5f809000:return 'FMUL_SCALAR_ELEMENT_S'
+    if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
+    if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
     if w&0xff80fc00 in (0x0f008400,0x0f009c00) and 1<=((w>>19)&15)<=7:
         return 'SHRN' if w&0xfc00==0x8400 else 'SQRSHRN'
     if w&0xffc00000==0xf9800000 and w&31 in (3,19):return 'PRFM_UNSIGNED'
     if w&0xffffffe0 in (0xd50b7e20,0xd50b7b20):return 'DC_CACHE_MAINTENANCE'
     if w==0xd5033b9f:return 'DSB_ISH'
+    if w&0xffffffe0==0xd50b7520:return 'IC_IVAU'
+    if w==0xd5033fdf:return 'ISB'
     if w==0xd503203f:return 'YIELD'
     return None
 
