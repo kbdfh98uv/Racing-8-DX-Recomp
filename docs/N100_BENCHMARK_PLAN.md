@@ -1,6 +1,6 @@
 # Intel N100 benchmark plan
 
-**Date:** 2026-12-05  
+**Date:** 2026-12-07 (status review)  
 **Branch:** `low-spec-optimization`  
 **Status:** protocol and ISA-safety work in progress; no real-game N100 benchmark has been recorded.
 
@@ -16,7 +16,7 @@ A frame-rate result is meaningful only after all of the following are true:
 4. The CPU backend is independent of Suyu/Yuzu runtime, kernel and GPU-emulation code. The final graphics backend is native NVN-to-Vulkan, not Maxwell emulation.
 5. The same game build, settings, content version and benchmark scenario can be reproduced between A/B runs.
 
-**Current blocker:** patch 0020 restored the required loader and the full engine compiles. CI 47730647894 passed both positive synthetic guest boots but failed the corrupt-image termination gate. A terminal GW1 rejection is implemented and awaits full engine CI. Real title and N100 measurements remain unavailable, so no current branch FPS claim is valid.
+**Current blocker:** the historical corrupt-image termination gate was resolved in engine CI [47737979395](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47737979395); later engine CI [47824569541](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47824569541) passed at 63f6cf0. Revalidate the complete current patch stack with matching engine/CLI identities. Real title, Windows engine and physical N100 acceptance remain open. The existing-engine delivery track may collect explicitly labeled interim A/B evidence, but it cannot close the independent architecture or final release gates.
 
 ## 2. CPU ISA policy
 
@@ -107,3 +107,17 @@ No result is entered until it comes from the actual Intel N100 and a build that 
 Per-second replay FPS samples must never be called a native frame 1% low. The replay tool retains all samples, rather than choosing an FPS-dependent warm-up cutoff. For a measured race, select matched contiguous native frame ranges and use the `frames` or `present` command in `tools/low-spec-metrics.py`; it reports mean FPS, mean of the slowest 1% converted to FPS, nearest-rank p95/p99 frame duration and worst frame. Use five alternating matched runs per variant for the audit. Native present-return timing is not a display scanout measurement.
 
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or N100 certification.
+
+
+### Isolated ANV experiments (December 7)
+
+The wrapper exposes baseline-derived named modes for shader CSE (4, 6, 7),
+shader statistics, module reuse, depth key, clear aspects, batch image init and
+present full write. See [the mode table](ULTIMATE_N100.md#december-7-update-isolated-renderer-experiments-00460048).
+For attribution, compare baseline with each arm, and compare shader mode 6 with
+7 for the incremental fragment pass. Run instrumentation separately from timed
+runs. Record effective environment, exact engine/source identity and identical
+cold/warm cache policy. The normal candidate and baseline clear these knobs.
+Compare image captures before declaring a fidelity-preserving performance win;
+partial stencil masks, varying liveness, Early-Z and attachment load/store
+proofs remain open. Static compiler spills/fills are not EU occupancy.
