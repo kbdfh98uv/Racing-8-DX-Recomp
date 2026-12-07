@@ -1,0 +1,251 @@
+diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.h b/src/core/arm/recomp/graphics/DeviceContextBridge.h
+new file mode 100644
+--- /dev/null
++++ b/src/core/arm/recomp/graphics/DeviceContextBridge.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <span>
++#include "common/common_types.h"
++
++namespace Core::RecompHooks {
++struct HookContext;
++}
++
++namespace Core::NativeGameFns {
++inline constexpr u64 DeviceContextCtorOffset = 0xA83C10;
++bool MatchesDeviceContextCtor(std::span<const u8> image);
++bool DeviceContextCtorHook(RecompHooks::HookContext& ctx);
++} // namespace Core::NativeGameFns
+diff --git a/src/core/arm/recomp/graphics/DeviceContextBridge.cpp b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/core/arm/recomp/graphics/DeviceContextBridge.cpp
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "core/arm/recomp/graphics/DeviceContextBridge.h"
++
++#include <array>
++#include <cstring>
++#include <limits>
++#include "core/arm/recomp/host_hooks.h"
++#include "core/core.h"
++#include "core/memory.h"
++
++namespace Core::NativeGameFns {
++namespace {
++using RecompHooks::HookContext;
++constexpr u64 kEntry = DeviceContextCtorOffset;
++constexpr u64 kLength = 0xCC;
++constexpr u64 kBaseCtor = 0x6016F8;
++constexpr u64 kVtable = 0x1314058;
++constexpr u64 kSelfRef = 0x130C490;
++constexpr u64 kAttr = 0x12F9E28;
++constexpr u64 kEmpty = 0xED6B28;
++constexpr u64 kOnePair = 0x3F8000003F800000ULL;
++using Calls = std::array<u64, 5>;
++
++s64 SignedImmediate(u64 value, unsigned bits) {
++    const u64 sign = u64{1} << (bits - 1);
++    return static_cast<s64>(value & (sign - 1)) - static_cast<s64>(value & sign);
++}
++
++// Decode the original BL destinations, including the main's import veneers.
++// The separately compiled reference object has unresolved call relocations.
++template <typename Read>
++bool Decode(Read read, Calls& calls) {
++    if (read(kEntry) != 0xA9BE4FF4 || read(kEntry + kLength - 4) != 0xD65F03C0)
++        return false;
++    std::array<u64, 5> sites{};
++    std::array<bool, 4> refs{};
++    std::array<bool, 3> sizes{};
++    constexpr std::array<u64, 4> globals{kVtable, kSelfRef, kAttr, kEmpty};
++    constexpr std::array<u32, 3> size_words{0x52800982, 0x52800A82, 0x52800902};
++    unsigned n = 0;
++    for (u64 at = kEntry; at < kEntry + kLength; at += 4) {
++        const u32 w = read(at);
++        for (unsigned i = 0; i < sizes.size(); ++i)
++            if (w == size_words[i]) sizes[i] = true;
++        if ((w & 0xFC000000) == 0x94000000) {
++            if (n == calls.size()) return false;
++            const s64 target = static_cast<s64>(at) +
++                               4 * SignedImmediate(w & 0x03FFFFFF, 26);
++            if (target <= 0) return false;
++            sites[n] = at;
++            calls[n++] = static_cast<u64>(target);
++        }
++        if ((w & 0x9F000000) != 0x90000000) continue;
++        const s64 page = static_cast<s64>(at & ~u64{0xFFF}) +
++            4096 * SignedImmediate((((w >> 5) & 0x7FFFF) << 2) | ((w >> 29) & 3), 21);
++        for (u64 next = at + 4; next < kEntry + kLength && next <= at + 32; next += 4) {
++            const u32 use = read(next);
++            if (((use >> 5) & 31) != (w & 31)) continue;
++            const bool load = (use & 0xFFC00000) == 0xF9400000;
++            const bool add = (use & 0xFFC00000) == 0x91000000;
++            if (!load && !add) continue;
++            const s64 addr = page + ((use >> 10) & 0xFFF) * (load ? 8 : 1);
++            for (unsigned i = 0; i < globals.size(); ++i)
++                if (addr == static_cast<s64>(globals[i]) && (i == 3 ? add : load))
++                    refs[i] = true;
++            if ((use & 31) == (w & 31)) break;
++        }
++    }
++    return n == calls.size() && sites[0] == kEntry + 0x14 &&
++           sites[1] == kEntry + 0x34 && sites[2] == kEntry + 0x3C &&
++           calls[0] == kBaseCtor && calls[3] == calls[4] &&
++           calls[1] != calls[3] && calls[2] != calls[3] && calls[1] != calls[2] &&
++           refs[0] && refs[1] && refs[2] && refs[3] &&
++           sizes[0] && sizes[1] && sizes[2];
++}
++
++// State belongs to the one-shot return trap, not a host thread or global.
++struct Ctor {
++    u64 base, self, cfg, sp, lr, x19, x20, fp;
++    Calls calls;
++};
++
++void Resume(HookContext& ctx, Ctor state, unsigned step);
++
++void Call(HookContext& ctx, Ctor state, unsigned index) {
++    ctx.x[30] = state.lr;
++    RecompHooks::TrapReturn(ctx, [state, index](HookContext& r) {
++        Resume(r, state, index);
++    });
++    ctx.pc = state.base + state.calls[index];
++}
++
++void Resume(HookContext& ctx, Ctor s, unsigned step) {
++    auto& mem = ctx.system.ApplicationMemory();
++    const u64 p = s.self;
++    switch (step) {
++    case 0:
++        mem.Write64(p, mem.Read64(s.base + kVtable) + 0x10);
++        ctx.x[0] = p + 0xA0;
++        ctx.x[1] = s.cfg;
++        ctx.x[2] = 0x4C;
++        break;
++    case 1:
++        mem.Write64(p + 0xF0, 0);
++        break;
++    case 2:
++        mem.Write64(p + 0xF8, ctx.x[0]);
++        mem.Write64(p + 0x100, 0);
++        mem.Write64(p + 0x108, mem.Read64(s.base + kSelfRef) + 0x10);
++        mem.Write64(p + 0x110, kOnePair);
++        mem.Write64(p + 0x118, 0);
++        mem.Write64(p + 0x120, kOnePair);
++        ctx.x[20] = p + 0x180;
++        ctx.x[0] = p + 0x128;
++        ctx.x[1] = 0;
++        ctx.x[2] = 0x54;
++        break;
++    case 3:
++        ctx.x[0] = p + 0x180;
++        ctx.x[1] = 0;
++        ctx.x[2] = 0x48;
++        break;
++    case 4:
++        mem.Write64(p + 0x1C8, mem.Read64(s.base + kAttr) + 0x10);
++        mem.Write64(p + 0x1D0, s.base + kEmpty);
++        mem.Write64(p + 0x1D8, 0);
++        mem.Write64(p + 0x98, 0);
++        mem.Write8(p + 0x212, 1);
++        mem.Write8(p + 0x213, 0);
++        mem.Write8(p + 0x211, 0);
++        mem.Write8(p + 0x210, 1);
++        // Void constructor: leave x0 from the final guest memset.
++        ctx.x[19] = s.x19;
++        ctx.x[20] = s.x20;
++        ctx.x[29] = s.fp;
++        ctx.x[30] = s.lr;
++        ctx.x[31] = s.sp;
++        ctx.pc = s.lr;
++        return;
++    }
++    Call(ctx, s, step + 1);
++}
++} // namespace
++
++bool MatchesDeviceContextCtor(std::span<const u8> image) {
++    if (image.size() < kEntry + kLength) return false;
++    Calls calls{};
++    if (!Decode([&](u64 at) {
++            u32 word;
++            std::memcpy(&word, image.data() + at, sizeof word);
++            return word;
++        }, calls)) return false;
++    for (const u64 target : calls)
++        if (target > image.size() - 4) return false;
++    return true;
++}
++
++bool DeviceContextCtorHook(RecompHooks::HookContext& ctx) {
++    auto& mem = ctx.system.ApplicationMemory();
++    if (ctx.pc < kEntry || ctx.x[31] < 0x20 || (ctx.x[31] & 15)) return false;
++    Ctor s{ctx.pc - kEntry, ctx.x[0], ctx.x[1], ctx.x[31], ctx.x[30],
++           ctx.x[19], ctx.x[20], ctx.x[29], {}};
++    if ((s.base & 0xFFF) || s.base > std::numeric_limits<u64>::max() - kVtable - 8)
++        return false;
++    const auto valid = [&](u64 addr, u64 size) {
++        return addr != 0 && addr <= std::numeric_limits<u64>::max() - size &&
++               mem.IsValidVirtualAddressRange(addr, size);
++    };
++    // Fail before any write or trap. Once the frame is committed, never
++    // fall back to the original constructor and repeat guest side effects.
++    if (!valid(s.self, 0x2E0) || !valid(s.cfg, 0x4C) ||
++        !valid(s.sp - 0x20, 0x20) || !valid(ctx.pc, kLength) ||
++        !valid(s.base + kVtable, 8) || !valid(s.base + kSelfRef, 8) ||
++        !valid(s.base + kAttr, 8) || !valid(s.base + kEmpty, 1)) return false;
++    if (!Decode([&](u64 at) { return mem.Read32(s.base + at); }, s.calls))
++        return false;
++    for (const u64 target : s.calls)
++        if (target > std::numeric_limits<u64>::max() - s.base ||
++            !valid(s.base + target, 4)) return false;
++
++    // Original 0x20-byte AAPCS64 frame, including guest-visible saved LR.
++    mem.Write64(s.sp - 0x20, s.x20);
++    mem.Write64(s.sp - 0x18, s.x19);
++    mem.Write64(s.sp - 0x10, s.fp);
++    mem.Write64(s.sp - 0x08, s.lr);
++    ctx.x[31] = s.sp - 0x20;
++    ctx.x[29] = s.sp - 0x10;
++    ctx.x[19] = s.self;
++    ctx.x[20] = s.cfg;
++    // memcpy and both memsets run through their original guest call targets.
++    // Do not also CopyBlock/ZeroBlock here: that would duplicate writes.
++    Call(ctx, s, 0);
++    return true;
++}
++} // namespace Core::NativeGameFns
+diff --git a/src/core/arm/recomp/native_game_fns.cpp b/src/core/arm/recomp/native_game_fns.cpp
+--- a/src/core/arm/recomp/native_game_fns.cpp
++++ b/src/core/arm/recomp/native_game_fns.cpp
+@@ -25,4 +25,5 @@
+ #include "common/kart_native_fns.h"
++#include "core/arm/recomp/graphics/DeviceContextBridge.h"
+ #include "core/arm/recomp/host_hooks.h"
+ #include "core/core.h"
+ #include "core/memory.h"
+@@ -497,4 +498,11 @@
+ void NoteModule(Core::System& system, std::span<const u8> image, u64 load_base, std::string_view name) {
+     if (name != "main" || GetMode() == Mode::Off) return;
++    // Independent of sphere detection. Keep the bridge opt-in until runtime QA.
++    const char* dc = std::getenv("KARTRECOMP_NATIVE_DEVICE_CONTEXT");
++    if (GetMode() == Mode::On && dc && std::string_view{dc} == "1" &&
++        MatchesDeviceContextCtor(image)) {
++        const u64 main_base = load_base;
++        RecompHooks::Install(main_base + DeviceContextCtorOffset, DeviceContextCtorHook);
++    }
+     const std::vector<size_t> hits = KartNativeFns::Find(image.data(), image.size());
+     if (hits.size() != 1) {
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -26,4 +26,6 @@
+     arm/recomp/native_hid.h
++    arm/recomp/graphics/DeviceContextBridge.cpp
++    arm/recomp/graphics/DeviceContextBridge.h
+     arm/recomp/native_game_fns.cpp
+     arm/recomp/native_game_fns.h
+     arm/recomp/native_libc.cpp
