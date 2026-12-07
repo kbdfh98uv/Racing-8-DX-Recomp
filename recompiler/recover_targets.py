@@ -6,7 +6,8 @@ from immutable non-executable segments may supply signed table offsets or
 relocated local function pointers. Never interpret mutable data as constants.
 """
 from inspect_image import ImageError
-from aarch64 import MASK,signed
+from aarch64 import MASK,signed,decode
+import struct
 
 from bisect import bisect_left, bisect_right
 
@@ -180,3 +181,37 @@ def recover_bounded_switch(image, trace, executable, relocations):
                     for i in range(0,size,n)})
     if not all(executable(t) for t in targets):return None
     return targets
+
+def recognize_plt(image, start, relocations=None):
+    """Recognize one standard AArch64 PLT veneer, not its dynamic target.
+
+    A mutable GOT may change after relocation. This identifies only the
+    relocation slot and stub identity; callers must not turn it into a
+    proven direct branch or bypass runtime native target validation.
+    """
+    if start%4 or not any('x' in s.flags and s.va<=start and
+                          start+16<=s.va+len(s.data) for s in image.segments):
+        return None
+    if relocations is None:relocations=RelocationIndex(image.relocations)
+    if relocations.overlap(start,16):return None
+    try:
+        ins=[decode(word,start+4*i) for i,(word,) in
+             enumerate(struct.iter_unpack('<I',image.read(start,16)))]
+    except ImageError:return None
+    if [i.op for i in ins]!=['ADRP','LDR','ADD','BR']:return None
+    a,l,d,j=(i.operands for i in ins)
+    if (a['rd']!=16 or l['rn']!=16 or l['rt']!=17 or l['bytes']!=8 or
+            l['width']!=64 or l['signed'] or 'rm' in l or l.get('mode',2)!=2 or
+            d['rn']!=16 or d['rd']!=16 or d['width']!=64 or d['imm']!=l['offset'] or
+            j['rn']!=17):return None
+    got=(a['address']+l['offset'])&MASK
+    if got%8 or not any('w' in s.flags and 'x' not in s.flags and
+                        s.va<=got and got+8<=s.va+s.memsz for s in image.segments):
+        return None
+    matches=relocations.overlap(got,8)
+    if len(matches)!=1:return None
+    rel=matches[0]
+    idx=rel['symbol_index']
+    if rel['target']!=got or rel['type']!=1026 or not 0<idx<len(image.symbols):
+        return None
+    return dict(start=start,pc=start+12,got=got,symbol_index=idx)
