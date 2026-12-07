@@ -85,7 +85,9 @@ jobs:
           cp eng/bin/mk8d-engine eng/bin/kartrecomp-export stage/
           printf '%s\n' "$ENGINE_VERSION" > stage/ENGINE_VERSION
           printf '%s\n' "$ENGINE_SOURCE_SHA256" > stage/ENGINE_SOURCE_SHA256
-          git rev-parse HEAD > stage/SOURCE_COMMIT
+          # Checkout above uses the triggering commit on push and workflow_dispatch.
+          [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid workflow source commit" >&2; exit 1; }
+          printf '%s\n' "$GITHUB_SHA" > stage/SOURCE_COMMIT
           cp LICENSE LEGAL.md stage/
           ldd stage/mk8d-engine > stage/engine-dependencies.txt
           ldd stage/kartrecomp-export > stage/exporter-dependencies.txt

@@ -53,9 +53,7 @@ printf 'candidate_source_sha256=%s\n' "$source_id" > "$build/ENGINE_PATCHSET.txt
 export KARTRECOMP_VALIDATED_ENGINE_DIR="$candidate" EXPECT_ENGINE_DIR="$candidate"
 if bash "$bridge" "$app" "$build" "$profile" verify; then echo 'official profile reused' >&2; exit 1; fi
 export EXPECT_PROFILE="$tmp/candidate profile"
-[[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" setup --base private)" ==  "$bridge" "$app" "$build" "$profile" verify; then echo "missing stamp accepted" >&2; exit 1; fi
-echo PASS
---keep-originals\n--base\nprivate' ]]
+[[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" setup --base private)" == $'--keep-originals\n--base\nprivate' ]]
 [[ "$(bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" play)" == play ]]
 if KARTRECOMP_VALIDATED_ENGINE_DIR= bash "$bridge" "$app" "$build" "$EXPECT_PROFILE" verify; then echo 'candidate profile used with official engine' >&2; exit 1; fi
 printf 'tampered\n' >> "$candidate/mk8d-engine"
