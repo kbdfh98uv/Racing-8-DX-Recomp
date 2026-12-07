@@ -2,10 +2,12 @@
 // kart-recomp runtime: the kernel objects a game sees through handles - service sessions, events - and waiting on them
 // (docs/NATIVE_ENGINE.md, "native services").
 //
-// Handles: the console kernel's handles are (linear id << 15 | table index) with the top two bits clear; ours have bit 30 set,
-// so they can live next to the emulated kernel's while services move over one at a time (`IsNative`).
+// Handles: backed by HandleTable<KernelObject> (bounded capacity, generational validation). Next to the emulated kernel,
+// handles carry bit 30 so they can live beside emulated kernel handles (`IsNative`). In standalone GameKernel mode
+// (`SetPlainHandles`), bit 30 is clear so the SDK's lock-word waiters flag works properly.
 // Sessions: a session leads to one service object, or - after ConvertToDomain - to a table of objects addressed by id
-// ("domain"), as on the console. Requests are answered synchronously on the calling thread.
+// ("domain"), as on the console. Requests are answered synchronously on the calling thread with transactional handle/object
+// rollback on failure or handle exhaustion.
 // Events: the readable side of a console event: signalled by its service, cleared by ResetSignal (or by the service), waited
 // on with WaitSynchronization together with other events.
 //
@@ -20,11 +22,13 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <type_traits>
 #include <vector>
 
+#include "handle_table.h"
 #include "hipc.h"
 
 namespace KartRuntime {
@@ -32,6 +36,7 @@ namespace KartRuntime {
 // Result codes (module 1 = kernel).
 namespace KernelResult {
 constexpr uint32_t Success = 0;
+constexpr uint32_t OutOfHandles = 0xCE01; // 1 | (103 << 9)
 constexpr uint32_t TimedOut = 0xEA01;
 constexpr uint32_t Cancelled = 0xEC01;
 constexpr uint32_t OutOfRange = 0xEE01;
@@ -112,10 +117,11 @@ public:
     uint64_t ReadBufferAddress(size_t i = 0) const;
 
     /// A new interface object: a domain object id when the session is a domain, otherwise a new session (move handle).
+    /// On failure (e.g. handle table exhaustion), marks `allocation_failed` and sets `KernelResult::OutOfHandles`;
+    /// SendSyncRequest rolls back all handles/objects allocated during this request.
     void PushInterface(std::shared_ptr<Service> s);
-    /// A copy handle to `o` (events, shared memory).
+    /// A copy handle to `o` (events, shared memory). On failure, marks `allocation_failed` for rollback.
     void PushCopyObject(std::shared_ptr<KernelObject> o);
-    /// A move handle (raw kernel handle produced elsewhere, e.g. by the emulated kernel).
     /// An interface object passed in by the client: a domain object id, or a session handle (move) on a plain session.
     std::shared_ptr<Service> InputObject(size_t i = 0);
     void PushMoveHandle(uint32_t h) { reply.move_handles.push_back(h); }
@@ -124,6 +130,11 @@ public:
     // Set by the kernel while it runs the request.
     struct SessionState* session = nullptr;
     bool domain = false;
+
+    // Transactional tracking for IPC rollback on exhaustion or error result.
+    std::vector<uint32_t> allocated_handles;
+    std::vector<uint32_t> allocated_domain_objects;
+    bool allocation_failed = false;
 };
 
 /// A service object (an IPC interface). Commands by id; unknown ones answer "unknown command".
@@ -168,6 +179,7 @@ private:
 };
 
 struct SessionState {
+    static constexpr size_t MaxDomainObjects = 4096;
     std::shared_ptr<Service> target;     ///< plain session
     bool domain = false;
     std::map<uint32_t, std::shared_ptr<Service>> objects; ///< domain objects by id
@@ -188,13 +200,16 @@ public:
 
 class NativeKernel {
 public:
+    static constexpr uint32_t DefaultHandleCapacity = 4096;
+
     struct Hooks {
         std::function<bool(uint64_t addr, void* out, size_t n)> read;        ///< guest memory
         std::function<bool(uint64_t addr, const void* in, size_t n)> write;  ///< guest memory
         std::function<void()> before_block, after_block; ///< a thread is about to wait / has stopped waiting
         std::function<uint64_t()> process_id;            ///< the calling thread's process id (the kernel sends it, not the game)
     };
-    explicit NativeKernel(Hooks h) : hooks{std::move(h)} {}
+    explicit NativeKernel(Hooks h, uint32_t handle_capacity = DefaultHandleCapacity)
+        : hooks{std::move(h)}, table{handle_capacity, HandleBit} {}
 
     /// Runs `f` (a host call that may block, e.g. a socket receive) as a wait of the calling thread, so the scheduler lets other
     /// game threads run on its core meanwhile.
@@ -210,35 +225,28 @@ public:
 
     /// Next to the emulated kernel, runtime handles carry bit 30 so the two kinds can be told apart (IsNative). As the game's only
     /// kernel (GameKernel) they must not: the SDK's lock words keep the owner thread's handle and use bit 30 as their "waiters"
-    /// flag, so a handle with bit 30 makes every lock look unowned and contended (SetPlainHandles; handles are then small
-    /// numbers, as on the console).
-    static constexpr uint32_t HandleBit = 1u << 30;
+    /// flag, so a handle with bit 30 makes every lock look unowned and contended (SetPlainHandles; bit 30 is clear).
+    static constexpr uint32_t HandleBit = HandleTable<KernelObject>::HandleBit;
     static bool IsNative(uint32_t handle) { return (handle & 0xC0000000u) == HandleBit; }
-    void SetPlainHandles() { handle_bit = 0; }
-    bool Owns(uint32_t handle) const { return handle != 0 && (handle & 0xC0000000u) == handle_bit; }
-
-    // ---- handle table
-    uint32_t Add(std::shared_ptr<KernelObject> o) {
-        std::scoped_lock lk{table_mutex};
-        uint32_t index = 0;
-        if (!free_slots.empty()) {
-            index = *free_slots.begin();
-            free_slots.erase(free_slots.begin());
-        } else {
-            index = static_cast<uint32_t>(table.size());
-            table.emplace_back();
-        }
-        table[index] = std::move(o);
-        return handle_bit | (index + 1);
+    bool SetPlainHandles() {
+        if (!table.SetPlainHandles()) return false;
+        handle_bit = 0;
+        return true;
     }
-    std::shared_ptr<KernelObject> Get(uint32_t handle) {
-        std::scoped_lock lk{table_mutex};
-        if (!Owns(handle)) return nullptr;
-        const uint32_t index = (handle & ~handle_bit) - 1;
-        return index < table.size() ? table[index] : nullptr;
+    bool Owns(uint32_t handle) const { return table.OwnsFormat(handle); }
+
+    // ---- bounded generational handle table
+    std::optional<uint32_t> TryAdd(std::shared_ptr<KernelObject> o) {
+        return table.Add(std::move(o));
+    }
+    uint32_t Add(std::shared_ptr<KernelObject> o) {
+        return TryAdd(std::move(o)).value_or(0);
+    }
+    std::shared_ptr<KernelObject> Get(uint32_t handle) const {
+        return table.Get(handle);
     }
     template <typename T>
-    std::shared_ptr<T> GetAs(uint32_t handle) {
+    std::shared_ptr<T> GetAs(uint32_t handle) const {
         std::shared_ptr<KernelObject> o = Get(handle);
         if (!o) return nullptr;
         if constexpr (std::is_same_v<T, Waitable>) {
@@ -249,44 +257,43 @@ public:
         return std::static_pointer_cast<T>(o);
     }
     bool Close(uint32_t handle) {
-        std::shared_ptr<KernelObject> dropped; // released outside the lock
-        std::scoped_lock lk{table_mutex};
-        if (!Owns(handle)) return false;
-        const uint32_t index = (handle & ~handle_bit) - 1;
-        if (index >= table.size() || !table[index]) return false;
-        dropped = std::move(table[index]);
-        free_slots.insert(index);
-        return true;
+        return table.Close(handle);
     }
     /// The process is gone: every object behind a handle is released (services finish their work, e.g. the audio renderer).
     void CloseAll() {
-        std::vector<std::shared_ptr<KernelObject>> dropped;
-        {
-            std::scoped_lock lk{table_mutex};
-            dropped.swap(table);
-            free_slots.clear();
-        }
-        dropped.clear();
+        table.CloseAll();
     }
-    size_t HandleCount() {
-        std::scoped_lock lk{table_mutex};
-        return table.size() - free_slots.size();
+    size_t HandleCount() const {
+        return table.Size();
+    }
+    size_t HandleCapacity() const {
+        return table.Capacity();
     }
 
-    /// A new session to `service`: the client handle.
-    uint32_t OpenSession(std::shared_ptr<Service> service) {
+    /// A new session to `service`: the client handle, or nullopt if `service` is null or the handle table is full.
+    std::optional<uint32_t> TryOpenSession(std::shared_ptr<Service> service) {
+        if (!service) return std::nullopt;
         auto st = std::make_shared<SessionState>();
         st->target = std::move(service);
-        return Add(std::make_shared<Session>(std::move(st)));
+        return TryAdd(std::make_shared<Session>(std::move(st)));
+    }
+    uint32_t OpenSession(std::shared_ptr<Service> service) {
+        return TryOpenSession(std::move(service)).value_or(0);
     }
 
     /// SendSyncRequest on one of our sessions: reads the message at `msg` (0x100 bytes, host copy of the thread's TLS), answers
-    /// it, writes the reply back. Returns the system call result.
+    /// it, writes the reply back. Rolls back allocated handles/domain objects on failure or handle exhaustion.
     uint32_t SendSyncRequest(uint32_t handle, uint8_t* msg) {
         const auto session = GetAs<Session>(handle);
         if (!session) return KernelResult::InvalidHandle;
         SessionState& st = *session->state;
-        const bool domain = st.domain;
+        bool domain = false;
+        bool is_closed = false;
+        {
+            std::scoped_lock lk{st.mutex};
+            domain = st.domain;
+            is_closed = st.closed;
+        }
         Hipc::Request req = Hipc::Request::Parse(msg, domain);
         if (!req.valid) return KernelResult::InvalidState;
         if (req.has_pid && hooks.process_id) req.pid = hooks.process_id();
@@ -303,12 +310,13 @@ public:
             Hipc::Reply{}.Write(msg, false);
             return KernelResult::Success;
         }
-        if (st.closed) return KernelResult::SessionClosed;
+        if (is_closed) return KernelResult::SessionClosed;
         Context ctx{*this, req};
         ctx.session = &st;
         ctx.domain = domain && req.has_domain;
         if (req.type == Hipc::Type::Control || req.type == Hipc::Type::ControlWithContext) {
             HandleControl(ctx, handle, st);
+            RollbackIfFailed(ctx, st);
             ctx.reply.Write(msg, false);
             return KernelResult::Success;
         }
@@ -327,6 +335,7 @@ public:
             }
             if (const auto it = st.objects.find(req.object_id); it != st.objects.end()) target = it->second;
         } else {
+            std::scoped_lock lk{st.mutex};
             target = st.target;
         }
         if (!target) {
@@ -335,6 +344,7 @@ public:
         } else {
             target->Handle(ctx);
         }
+        RollbackIfFailed(ctx, st);
         ctx.reply.Write(msg, ctx.domain);
         return KernelResult::Success;
     }
@@ -453,6 +463,33 @@ private:
             for (Waiter* w : it->second) w->cv.notify_one();
     }
 
+    void RollbackIfFailed(Context& ctx, SessionState& st) {
+        if (!ctx.allocation_failed && ctx.reply.result == 0) return;
+        for (const uint32_t h : ctx.allocated_handles) Close(h);
+        ctx.allocated_handles.clear();
+        if (!ctx.allocated_domain_objects.empty()) {
+            std::vector<std::shared_ptr<Service>> dropped;
+            dropped.reserve(ctx.allocated_domain_objects.size());
+            {
+                std::scoped_lock lk{st.mutex};
+                for (const uint32_t id : ctx.allocated_domain_objects) {
+                    if (auto it = st.objects.find(id); it != st.objects.end()) {
+                        dropped.push_back(std::move(it->second));
+                        st.objects.erase(it);
+                    }
+                }
+            }
+            ctx.allocated_domain_objects.clear();
+        }
+        ctx.reply.move_handles.clear();
+        ctx.reply.copy_handles.clear();
+        ctx.reply.out_objects.clear();
+        if (ctx.allocation_failed) {
+            ctx.reply.data.clear();
+            if (ctx.reply.result == 0) ctx.reply.result = KernelResult::OutOfHandles;
+        }
+    }
+
     void HandleControl(Context& ctx, uint32_t handle, SessionState& st) {
         switch (static_cast<Hipc::Control>(ctx.Command())) {
         case Hipc::Control::ConvertToDomain: {
@@ -470,7 +507,14 @@ private:
         case Hipc::Control::CloneEx: {
             // A second client handle to the same session (same domain table).
             const auto obj = Get(handle);
-            ctx.PushMoveHandle(Add(obj));
+            const auto cloned = TryAdd(obj);
+            if (!cloned) {
+                ctx.allocation_failed = true;
+                ctx.SetResult(KernelResult::OutOfHandles);
+                break;
+            }
+            ctx.allocated_handles.push_back(*cloned);
+            ctx.PushMoveHandle(*cloned);
             break;
         }
         case Hipc::Control::QueryPointerBufferSize:
@@ -484,9 +528,7 @@ private:
 
     Hooks hooks;
     uint32_t handle_bit = HandleBit;
-    std::mutex table_mutex;
-    std::vector<std::shared_ptr<KernelObject>> table;
-    std::set<uint32_t> free_slots;
+    HandleTable<KernelObject> table;
 
     std::mutex wait_mutex;
     std::map<const Waitable*, std::vector<Waiter*>> waiters;
@@ -524,13 +566,36 @@ inline size_t Context::WriteBuffer(const void* src, size_t size, size_t i) {
     return size && kernel.Write(b->address, src, size) ? size : 0;
 }
 inline void Context::PushInterface(std::shared_ptr<Service> s) {
+    if (!s) {
+        allocation_failed = true;
+        SetResult(KernelResult::InvalidHandle);
+        return;
+    }
     if (domain && session) {
         std::scoped_lock lk{session->mutex};
-        const uint32_t id = session->next_object++;
+        if (session->objects.size() >= SessionState::MaxDomainObjects) {
+            allocation_failed = true;
+            SetResult(KernelResult::OutOfHandles);
+            return;
+        }
+        uint32_t id = session->next_object++;
+        if (id == 0) id = session->next_object++;
+        while (session->objects.contains(id)) {
+            id = session->next_object++;
+            if (id == 0) id = session->next_object++;
+        }
         session->objects[id] = std::move(s);
+        allocated_domain_objects.push_back(id);
         reply.out_objects.push_back(id);
     } else {
-        reply.move_handles.push_back(kernel.OpenSession(std::move(s)));
+        const auto h = kernel.TryOpenSession(std::move(s));
+        if (!h) {
+            allocation_failed = true;
+            SetResult(KernelResult::OutOfHandles);
+            return;
+        }
+        allocated_handles.push_back(*h);
+        reply.move_handles.push_back(*h);
     }
 }
 inline std::shared_ptr<Service> Context::InputObject(size_t i) {
@@ -542,10 +607,19 @@ inline std::shared_ptr<Service> Context::InputObject(size_t i) {
     }
     if (i >= request.move_handles.size()) return nullptr;
     const auto s = kernel.GetAs<Session>(request.move_handles[i]);
-    return s ? s->state->target : nullptr;
+    if (!s) return nullptr;
+    std::scoped_lock lk{s->state->mutex};
+    return s->state->target;
 }
 inline void Context::PushCopyObject(std::shared_ptr<KernelObject> o) {
-    reply.copy_handles.push_back(kernel.Add(std::move(o)));
+    const auto h = kernel.TryAdd(std::move(o));
+    if (!h) {
+        allocation_failed = true;
+        SetResult(KernelResult::OutOfHandles);
+        return;
+    }
+    allocated_handles.push_back(*h);
+    reply.copy_handles.push_back(*h);
 }
 
 } // namespace KartRuntime

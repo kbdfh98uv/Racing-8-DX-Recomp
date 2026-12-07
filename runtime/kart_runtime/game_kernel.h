@@ -155,6 +155,17 @@ public:
         }
         for (auto& h : hosts)
             if (h.joinable()) h.join();
+        std::vector<uint64_t> leftover_tls;
+        {
+            std::scoped_lock lk{threads_lock};
+            for (auto& t : threads) {
+                if (t->tls != 0) {
+                    leftover_tls.push_back(t->tls);
+                    t->tls = 0;
+                }
+            }
+        }
+        for (const uint64_t tls : leftover_tls) FreeTls(tls);
     }
 
     size_t LiveThreads() {
@@ -393,11 +404,16 @@ private:
         t->ideal_core = core;
         t->start_core = core;
         t->affinity = uint64_t{1} << core;
+        const auto h = kernel.TryAdd(t);
+        if (!h) {
+            FreeTls(tls);
+            return KernelResult::OutOfHandles;
+        }
         {
             std::scoped_lock lk{threads_lock};
             threads.push_back(t);
         }
-        *out = kernel.Add(t);
+        *out = *h;
         return 0;
     }
 
@@ -422,6 +438,11 @@ private:
         }
         sched.Release(t->sched.get());
         exec.Ended(*t);
+        if (t->tls != 0) {
+            const uint64_t tls_addr = t->tls;
+            t->tls = 0;
+            FreeTls(tls_addr);
+        }
         t->ended = true;
         t->Signal(); // waiting for this thread ends
         t_current = nullptr;
@@ -514,7 +535,10 @@ private:
     uint32_t CreateTransferMemory(uint64_t addr, uint64_t size, uint32_t perm, uint32_t* out) {
         if (perm != MemPerm::None && perm != MemPerm::Read && perm != MemPerm::ReadWrite) return MemResult::InvalidNewMemoryPermission;
         if (const uint32_t r = mem.LockTransfer(addr, size, perm); r) return r;
-        *out = kernel.Add(std::make_shared<TransferMemory>(mem, addr, size));
+        auto tm = std::make_shared<TransferMemory>(mem, addr, size);
+        const auto h = kernel.TryAdd(std::move(tm));
+        if (!h) return KernelResult::OutOfHandles; // ~TransferMemory unlocks transfer memory
+        *out = *h;
         return 0;
     }
 
@@ -569,6 +593,34 @@ private:
         if (!page || mem.MapNew(*page, AddressSpace::PageSize, MemState::ThreadLocal, MemPerm::ReadWrite)) return 0;
         tls_pages.emplace_back(*page, 1u);
         return *page;
+    }
+
+    void FreeTls(uint64_t addr) {
+        if (addr == 0) return;
+        uint64_t page_to_unmap = 0;
+        {
+            std::scoped_lock lk{tls_lock};
+            const uint64_t page = addr & ~(AddressSpace::PageSize - 1);
+            const uint64_t offset = addr - page;
+            if (offset % TlsSlot != 0) return;
+            const uint32_t slot = static_cast<uint32_t>(offset / TlsSlot);
+            if (slot >= 8) return;
+            for (auto it = tls_pages.begin(); it != tls_pages.end(); ++it) {
+                if (it->first == page) {
+                    const uint32_t bit = 1u << slot;
+                    if (!(it->second & bit)) return;
+                    static constexpr std::array<uint8_t, TlsSlot> zeros{};
+                    kernel.Write(addr, zeros.data(), zeros.size());
+                    it->second &= ~bit;
+                    if (it->second == 0) {
+                        page_to_unmap = it->first;
+                        tls_pages.erase(it);
+                    }
+                    break;
+                }
+            }
+        }
+        if (page_to_unmap != 0) mem.Unmap(page_to_unmap, AddressSpace::PageSize, MemState::ThreadLocal);
     }
 
     std::shared_ptr<GuestThread> ThreadOf(GuestThread& self, uint32_t handle) {

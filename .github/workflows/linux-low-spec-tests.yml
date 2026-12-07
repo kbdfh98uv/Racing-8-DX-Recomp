@@ -31,11 +31,36 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Install mandatory NVN validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends spirv-tools libvulkan-dev mesa-vulkan-drivers
+          command -v spirv-val
       - name: First-party runtime tests (no Suyu checkout)
         run: |
           mkdir -p "$RUNNER_TEMP/kart-runtime-tests"
           bash runtime/kart_runtime/tests/build_and_run.sh "$RUNNER_TEMP/kart-runtime-tests"
           bash tests/test_kart_runtime_overlay.sh
+      - name: NVN SPIR-V validation with spirv-val (GCC and Clang + ASan/UBSan)
+        run: |
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -pthread runtime/kart_runtime/tests/test_nvn_shader_spirv.cpp -o "$RUNNER_TEMP/nvn-spirv-$cxx"
+            "$RUNNER_TEMP/nvn-spirv-$cxx" --dump-spirv "$RUNNER_TEMP/spv-$cxx"
+            for f in "$RUNNER_TEMP/spv-$cxx"/*.spv; do
+              spirv-val --target-env vulkan1.1 "$f"
+            done
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread runtime/kart_runtime/tests/test_nvn_shader_spirv.cpp -o "$RUNNER_TEMP/nvn-spirv-asan"
+          "$RUNNER_TEMP/nvn-spirv-asan"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread runtime/kart_runtime/tests/test_nvn_gpu_core.cpp -o "$RUNNER_TEMP/nvn-core-asan"
+          "$RUNNER_TEMP/nvn-core-asan"
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -pthread runtime/kart_runtime/tests/test_nvn_vk_backend.cpp -o "$RUNNER_TEMP/nvn-vk-$cxx"
+            "$RUNNER_TEMP/nvn-vk-$cxx"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread runtime/kart_runtime/tests/test_nvn_vk_backend.cpp -o "$RUNNER_TEMP/nvn-vk-asan"
+          "$RUNNER_TEMP/nvn-vk-asan"
+          "$RUNNER_TEMP/nvn-vk-g++" --real-vulkan-smoke
       - name: DM1 installation rollback and actual CPU faults
         run: |
           for cxx in g++ clang++; do

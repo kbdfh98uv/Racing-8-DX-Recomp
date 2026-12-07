@@ -158,6 +158,31 @@ void TestConcurrentAddClose() {
     CHECK(t.Size() == 0);
 }
 
+
+void TestPlainHandleMode() {
+    Table t{4};
+    auto live = t.Add(Make(1));
+    CHECK(live.has_value());
+    CHECK(!t.SetPlainHandles()); // cannot switch while handles are live
+    CHECK(t.Close(*live));
+    CHECK(t.SetPlainHandles());
+    CHECK(t.HandleBitValue() == 0);
+    auto h = t.Add(Make(77));
+    CHECK(h.has_value());
+    CHECK((*h & Table::ReservedMask) == 0); // bit 30 clear for SDK lock-word waiters flag
+    CHECK(t.OwnsFormat(*h));
+    CHECK(!t.OwnsFormat(*h | Table::HandleBit));
+    CHECK(!t.Get(*h | Table::HandleBit));
+    CHECK(!t.Get(*h | 0x20000000u));
+    CHECK(!t.Get(*h | 0x80000000u));
+    CHECK(t.Get(*h)->value == 77);
+    CHECK(t.Close(*h));
+    CHECK(!t.Get(*h));
+    auto h2 = t.Add(Make(88));
+    CHECK(h2.has_value() && *h2 != *h && (*h2 & Table::ReservedMask) == 0);
+    CHECK(!t.Get(*h));
+}
+
 } // namespace
 
 int main() {
@@ -170,6 +195,7 @@ int main() {
     TestGenerationWrapSkipsZero();
     TestCloseAllInvalidatesEverything();
     TestConcurrentAddClose();
+    TestPlainHandleMode();
     if (failures) {
         std::fprintf(stderr, "test_handle_table: %d failure(s)\n", failures);
         return EXIT_FAILURE;

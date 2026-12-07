@@ -82,6 +82,185 @@ private:
 
 } // namespace
 
+
+void TestTlsRecyclingAndExhaustionRollback() {
+    Backend backend;
+    PhysicalAllocator phys(0, 64 << 20);
+    AddressSpace mem(Layout(), backend, phys);
+    GameKernel* gk = nullptr;
+    auto read_mem = [&](uint64_t a, void* out, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t* p = backend.Host(a + i);
+            if (!p) return false;
+            static_cast<uint8_t*>(out)[i] = *p;
+        }
+        return true;
+    };
+    auto write_mem = [&](uint64_t a, const void* in, size_t n) {
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t* p = backend.Host(a + i);
+            if (!p) return false;
+            *p = static_cast<const uint8_t*>(in)[i];
+        }
+        return true;
+    };
+    // Tight handle capacity: 3 handles total (main thread + at most 2 more).
+    NativeKernel handles{{
+        read_mem,
+        write_mem,
+        [&] { gk->BeginWait(); },
+        [&] { gk->EndWait(); },
+        [] { return uint64_t{0x51}; },
+    }, 3};
+    handles.SetPlainHandles();
+    SyncArbiter sync{{
+        [&](uint64_t a) { return reinterpret_cast<uint32_t*>(backend.Host(a)); },
+        [&] { gk->BeginWait(); },
+        [&] { gk->EndWait(); },
+    }};
+    CoreScheduler sched{4, true};
+    ScriptExecutor exec;
+    GameKernel::Config cfg;
+    cfg.program_id = 0x0100152000022000;
+    cfg.entry = 0x8000'0000;
+    cfg.main_core = 0;
+    cfg.total_memory = 0xcd50'0000;
+    cfg.core_mask = 0b1111;
+    GameKernel kernel{cfg, mem, handles, sync, sched, exec};
+    gk = &kernel;
+    sync.Unlock(0);
+
+    constexpr uint64_t worker_entry = 0x8000'3000;
+    uint64_t heap = 0;
+    std::vector<uint64_t> observed_tls;
+    std::mutex obs_mtx;
+    std::atomic<uint32_t> create_fail_res{0}, xfer_fail_res{0};
+    std::atomic<uint32_t> worker_handle{0};
+
+    exec.programs[worker_entry] = {
+        [&](ThreadContext&) {
+            GuestThread* self = GameKernel::Current();
+            assert(self != nullptr && self->tls != 0);
+            {
+                std::scoped_lock lk{obs_mtx};
+                observed_tls.push_back(self->tls);
+            }
+            const uint32_t marker = 0xDEADBEEFu;
+            assert(write_mem(self->tls, &marker, sizeof(marker)));
+            return 0x0A; // ExitThread
+        },
+    };
+
+    exec.programs[0x8000'0000] = {
+        [&](ThreadContext& c) {
+            c.x[1] = 0x200000;
+            return 0x01; // SetHeapSize
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            heap = c.x[1];
+            c.x[1] = worker_entry;
+            c.x[3] = Layout().stack_start + 0x1000'0000;
+            c.x[4] = 44;
+            c.x[5] = 0;
+            return 0x08; // CreateThread
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            worker_handle = static_cast<uint32_t>(c.x[1]);
+            c.x[0] = worker_handle.load();
+            return 0x09; // StartThread
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            const uint32_t h = worker_handle.load();
+            assert(write_mem(heap, &h, 4));
+            c.x[1] = heap;
+            c.x[2] = 1;
+            c.x[3] = static_cast<uint64_t>(-1);
+            return 0x18; // WaitSynchronization
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            c.x[0] = worker_handle.load();
+            return 0x16; // CloseHandle
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            // Second worker should reuse the exact same zeroed TLS slot.
+            c.x[1] = worker_entry;
+            c.x[3] = Layout().stack_start + 0x1000'0000;
+            c.x[4] = 44;
+            c.x[5] = 0;
+            return 0x08;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            worker_handle = static_cast<uint32_t>(c.x[1]);
+            c.x[0] = worker_handle.load();
+            return 0x09;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            const uint32_t h = worker_handle.load();
+            assert(write_mem(heap, &h, 4));
+            c.x[1] = heap;
+            c.x[2] = 1;
+            c.x[3] = static_cast<uint64_t>(-1);
+            return 0x18;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            c.x[0] = worker_handle.load();
+            return 0x16;
+        },
+        [&](ThreadContext& c) {
+            c.x[1] = heap + 0x10000;
+            c.x[2] = 0x10000;
+            c.x[3] = 0;
+            return 0x15; // CreateTransferMemory (slot 2 of 3)
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0);
+            c.x[1] = heap + 0x20000;
+            c.x[2] = 0x10000;
+            c.x[3] = 0;
+            return 0x15; // CreateTransferMemory (slot 3 of 3)
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0] == 0 && handles.HandleCount() == 3);
+            c.x[1] = worker_entry;
+            c.x[3] = Layout().stack_start + 0x1000'0000;
+            c.x[4] = 44;
+            c.x[5] = 0;
+            return 0x08; // CreateThread must fail with OutOfHandles and roll back TLS
+        },
+        [&](ThreadContext& c) {
+            create_fail_res = static_cast<uint32_t>(c.x[0]);
+            c.x[1] = heap + 0x30000;
+            c.x[2] = 0x10000;
+            c.x[3] = 0;
+            return 0x15; // CreateTransferMemory must fail with OutOfHandles and NOT lock heap+0x30000
+        },
+        [&](ThreadContext& c) {
+            xfer_fail_res = static_cast<uint32_t>(c.x[0]);
+            return 0x0A;
+        },
+    };
+
+    assert(kernel.StartMain() == 0);
+    while (!kernel.MainThread()->ended) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(observed_tls.size() == 2);
+    assert(observed_tls[0] == observed_tls[1]); // TLS slot was recycled!
+    assert(create_fail_res == KernelResult::OutOfHandles);
+    assert(xfer_fail_res == KernelResult::OutOfHandles);
+    assert(mem.Query(heap + 0x30000).attribute == 0); // TransferMemory lock rolled back
+    kernel.Shutdown();
+    // After Shutdown, main thread's TLS page is also unmapped cleanly.
+    assert(mem.Query(observed_tls[0]).state == MemState::Free);
+    std::printf("tls & exhaustion: slot recycling, zeroing, unmap on exit, CreateThread/TransferMemory rollback\n");
+}
+
 int main() {
     Backend backend;
     PhysicalAllocator phys(0, 64 << 20);
@@ -309,6 +488,7 @@ int main() {
     assert(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
     assert(kernel.LiveThreads() == 0);
     std::printf("shutdown: a sleeping thread ends at once\n");
+    TestTlsRecyclingAndExhaustionRollback();
     std::printf("game_kernel: all tests passed\n");
     return 0;
 }

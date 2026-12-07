@@ -321,12 +321,143 @@ void TestEvents() {
     std::printf("events: signal, clear, wait any, timeout, cancel, terminate\n");
 }
 
+
+void TestHandleExhaustionAndIpcRollback() {
+    NativeKernel k{{
+        [](uint64_t a, void* out, size_t n) {
+            if (a < 0x1000 || a + n > 0x1000 + guest.size()) return false;
+            std::memcpy(out, guest.data() + (a - 0x1000), n);
+            return true;
+        },
+        [](uint64_t a, const void* in, size_t n) {
+            if (a < 0x1000 || a + n > 0x1000 + guest.size()) return false;
+            std::memcpy(guest.data() + (a - 0x1000), in, n);
+            return true;
+        },
+        {},
+        {},
+        [] { return uint64_t{0x51}; },
+    }, 3}; // capacity = 3 handles total
+    assert(k.HandleCapacity() == 3);
+
+    auto e1 = std::make_shared<Event>(k, "e1");
+    auto e2 = std::make_shared<Event>(k, "e2");
+    auto svc = std::make_shared<Service>("bounded");
+    svc->On(1, [&](Context& ctx) {
+        ctx.PushCopyObject(e1); // succeeds (slot 2 of 3)
+        ctx.PushCopyObject(e2); // succeeds (slot 3 of 3)
+        ctx.PushCopyObject(e1); // fails: table exhausted -> must roll back BOTH e1 and e2
+    });
+    svc->On(2, [&](Context& ctx) {
+        ctx.PushCopyObject(e1); // succeeds, then handler sets explicit error -> must roll back e1
+        ctx.SetResult(0x1234);
+    });
+
+    const uint32_t sess = k.OpenSession(svc);
+    assert(sess != 0 && k.HandleCount() == 1);
+
+    uint8_t msg[0x100]{};
+    Builder b;
+    b.cmd = 1;
+    b.Build(msg);
+    assert(k.SendSyncRequest(sess, msg) == KernelResult::Success);
+    auto r = ParseReply(msg, false, 0, 0);
+    assert(r.result == KernelResult::OutOfHandles);
+    assert(r.copies.empty() && r.moves.empty());
+    assert(k.HandleCount() == 1); // no leaked handles!
+
+    // Handler error also rolls back allocated handles.
+    Builder b2;
+    b2.cmd = 2;
+    b2.Build(msg);
+    assert(k.SendSyncRequest(sess, msg) == KernelResult::Success);
+    r = ParseReply(msg, false, 0, 0);
+    assert(r.result == 0x1234 && r.copies.empty());
+    assert(k.HandleCount() == 1);
+
+    // Fill remaining 2 slots, then test Control::Clone exhaustion.
+    const uint32_t h2 = k.Add(e1);
+    const uint32_t h3 = k.Add(e2);
+    assert(h2 != 0 && h3 != 0 && k.HandleCount() == 3);
+    assert(!k.TryAdd(e1).has_value());
+    assert(!k.TryOpenSession(svc).has_value());
+
+    Builder clone_req;
+    clone_req.type = static_cast<uint32_t>(Hipc::Type::Control);
+    clone_req.cmd = static_cast<uint32_t>(Hipc::Control::Clone);
+    clone_req.Build(msg);
+    assert(k.SendSyncRequest(sess, msg) == KernelResult::Success);
+    r = ParseReply(msg, false, 0, 0);
+    assert(r.result == KernelResult::OutOfHandles && r.moves.empty());
+    assert(k.HandleCount() == 3);
+
+    // Domain session rollback: domain object allocated before failing PushCopyObject must be removed from domain table.
+    Builder conv;
+    conv.type = static_cast<uint32_t>(Hipc::Type::Control);
+    conv.cmd = static_cast<uint32_t>(Hipc::Control::ConvertToDomain);
+    conv.Build(msg);
+    assert(k.SendSyncRequest(sess, msg) == KernelResult::Success);
+    r = ParseReply(msg, false, 4, 0);
+    uint32_t root_id = 0;
+    std::memcpy(&root_id, r.values, 4);
+    assert(root_id == 1);
+
+    auto child = std::make_shared<Service>("child");
+    child->Ok(99);
+    svc->On(3, [&](Context& ctx) {
+        ctx.PushInterface(child); // allocates domain object id 2
+        ctx.PushCopyObject(e1);   // fails: handle table full -> must roll back domain object id 2
+    });
+    Builder dreq;
+    dreq.domain = true;
+    dreq.object = root_id;
+    dreq.cmd = 3;
+    dreq.Build(msg);
+    assert(k.SendSyncRequest(sess, msg) == KernelResult::Success);
+    r = ParseReply(msg, true, 0, 0);
+    assert(r.result == KernelResult::OutOfHandles && r.objects.empty() && r.copies.empty());
+
+    // Confirm domain object id 2 was rolled back and is not reachable.
+    Builder dprobe;
+    dprobe.domain = true;
+    dprobe.object = 2;
+    dprobe.cmd = 99;
+    dprobe.Build(msg);
+    assert(k.SendSyncRequest(sess, msg) == KernelResult::Success);
+    r = ParseReply(msg, true, 0, 0);
+    assert(r.result == CmifResult::InvalidObject);
+
+    assert(k.Close(h2) && k.Close(h3) && k.Close(sess));
+    assert(k.HandleCount() == 0);
+    std::printf("exhaustion & rollback: bounded handles, plain/domain IPC rollback, clone exhaustion\n");
+}
+
+void TestPlainHandleModeInKernel() {
+    NativeKernel k = MakeKernel();
+    assert(k.SetPlainHandles());
+    auto svc = std::make_shared<Service>("plain");
+    svc->Ok(5);
+    const uint32_t h = k.OpenSession(svc);
+    assert(h != 0 && !NativeKernel::IsNative(h) && (h & 0xE0000000u) == 0 && k.Owns(h));
+    uint8_t msg[0x100]{};
+    Builder b;
+    b.cmd = 5;
+    b.Build(msg);
+    assert(k.SendSyncRequest(h, msg) == KernelResult::Success);
+    auto r = ParseReply(msg, false, 0, 0);
+    assert(r.result == 0);
+    assert(k.Close(h) && !k.Get(h));
+    std::printf("plain handles: SDK lock-word compatible handles in NativeKernel\n");
+}
+
 } // namespace
 
 int main() {
     TestMessages();
     TestDomains();
     TestEvents();
+    TestHandleExhaustionAndIpcRollback();
+    TestPlainHandleModeInKernel();
     std::printf("native_kernel: all tests passed\n");
     return 0;
 }
