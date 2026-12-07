@@ -43,7 +43,9 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x0e21d800,'SCVTF_2S'),(0x5e281800,'SHA1SU1'),
                           (0x0c408800,'LD2_2S'),(0x4e20fc00,'FRECPS_4S'),
                           (0x4ea0fc00,'FRSQRTS_4S'),(0x5e000000,'SHA1C'),
-                          (0x5e004000,'SHA256H')):
+                          (0x5e004000,'SHA256H'),(0x6ea0f800,'FNEG_4S'),
+                          (0x4e21d800,'SCVTF_4S'),(0x4ea0e800,'FCMLT_ZERO_4S'),
+                          (0x5e001000,'SHA1P'),(0x5e005000,'SHA256H2'),(0x2ea0e400,'FCMGT_2S')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')
@@ -64,7 +66,9 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=16,target=24)])
         self.assertEqual(discover(im,extra_roots=(16,))['recovered_indirect'],[])
         words[3]=0x10000083 # other arm targets 28
-        self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
+        g=discover(fixture(words))
+        self.assertEqual(g['recovered_indirect'],[])
+        self.assertEqual(g['recovered_target_sets'],[dict(pc=16,targets=[24,28])])
         words[3]=0xd2800003 # clobbered register
         self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
 
@@ -150,5 +154,29 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(discover(im)['recovered_switches'],[])
         im.relocations=[];im.segments[1].data=struct.pack('<iii',32-256,41-256,48-256)
         self.assertEqual(discover(im)['recovered_switches'],[])
+
+    def test_conditional_select_target_set(self):
+        # ADR X1,20; ADR X2,24; CSEL X3,X1,X2,EQ; BLR X3;
+        # RET; RET; RET. Unknown flag selects either known native entry.
+        words=[0x100000a1,0x100000a2,0x9a820023,0xd63f0060,
+               0xd65f03c0,0xd65f03c0,0xd65f03c0]
+        im=fixture(words);g=discover(im)
+        self.assertEqual(g['recovered_target_sets'],[dict(pc=12,targets=[20,24])])
+        self.assertNotIn(dict(pc=12,target=None,kind='indirect_call'),g['unresolved'])
+        self.assertTrue({20,24}.issubset(g['function_entries']))
+        self.assertEqual(discover(im,extra_roots=(8,))['recovered_target_sets'],[])
+        im.relocations=[dict(target=8,type=1027,symbol_index=0,addend=0)]
+        self.assertEqual(discover(im)['recovered_target_sets'],[])
+        words[1]=0xd2800002
+        self.assertEqual(discover(fixture(words))['recovered_target_sets'],[])
+
+    def test_double_pointer_diagnostic_not_proof(self):
+        # LDR X1,[X0]; LDR X3,[X1,#8]; BLR X3; RET.
+        im=fixture([0xf9400001,0xf9400423,0xd63f0060,0xd65f03c0])
+        g=discover(im)
+        self.assertEqual(g['indirect_origin_counts'],{'double-memory-loaded':1})
+        self.assertEqual(g['recovered_target_sets'],[])
+        self.assertIn(dict(pc=8,target=None,kind='indirect_call'),g['unresolved'])
+        self.assertEqual(discover(im,extra_roots=(4,))['indirect_origin_counts'],{'memory-loaded':1})
 
 if __name__=='__main__':unittest.main()
