@@ -2,7 +2,7 @@ diff --git a/src/core/nvn_host/low_spec_shader_cse.h b/src/core/nvn_host/low_spe
 new file mode 100644
 --- /dev/null
 +++ b/src/core/nvn_host/low_spec_shader_cse.h
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,459 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <array>
@@ -335,6 +335,68 @@ new file mode 100644
 +    return counts;
 +}
 +
++// Fragment-only exact CSE. Do not reassociate or fuse floating point, change
++// precision, move derivatives, or delete interface declarations. A matching
++// attribute read must remain in the same straight-line region.
++struct FragmentCseCounts { std::size_t math{}, input{}; };
++template <typename Opcode>
++int FragmentKind(Opcode op) {
++#define N100_FRAG_CASE(name, kind) if constexpr (requires { Opcode::name; }) { if (op == Opcode::name) return kind; }
++    N100_FRAG_CASE(FAdd32, 1)
++    N100_FRAG_CASE(FMul32, 1)
++    N100_FRAG_CASE(FFma32, 1)
++    N100_FRAG_CASE(FAbs32, 1)
++    N100_FRAG_CASE(FNeg32, 1)
++    N100_FRAG_CASE(FMin32, 1)
++    N100_FRAG_CASE(FMax32, 1)
++    N100_FRAG_CASE(FSaturate32, 1)
++    N100_FRAG_CASE(GetAttribute, 2)
++    N100_FRAG_CASE(GetAttributeU32, 2)
++#undef N100_FRAG_CASE
++    return 0;
++}
++
++template <typename Opcode, typename Program, typename Value>
++FragmentCseCounts EliminateFragmentDuplicates(Program& program) {
++    using Inst = std::remove_reference_t<decltype(*program.blocks.front()->begin())>;
++    constexpr std::size_t Window = 6;
++    FragmentCseCounts counts{};
++    for (auto* block : program.blocks) {
++        LocalReuseGuard<Inst> pressure;
++        pressure.Build(*block);
++        std::array<Inst*, Window> recent{};
++        std::size_t cursor = 0;
++        for (auto& inst : block->Instructions()) {
++            const int kind = FragmentKind(inst.GetOpcode());
++            const bool safe = !inst.MayHaveSideEffects() && !inst.HasAssociatedPseudoOperation();
++            // Unknown instructions (including interpolation modes, derivatives,
++            // discard, subgroup ops and output stores) terminate the region.
++            if (!kind || !safe) recent.fill(nullptr);
++            Inst* match = nullptr;
++            if (kind && safe && inst.HasUses()) {
++                for (std::size_t d = 1; d <= Window; ++d) {
++                    auto* prior = recent[(cursor + Window - d) % Window];
++                    if (!prior || !prior->HasUses() || prior->GetOpcode() != inst.GetOpcode() ||
++                        prior->NumArgs() != inst.NumArgs() ||
++                        prior->template Flags<std::uint32_t>() != inst.template Flags<std::uint32_t>() ||
++                        !pressure.Allows(prior, &inst)) continue;
++                    bool exact = true;
++                    for (std::size_t i = 0; i < inst.NumArgs(); ++i)
++                        if (!SameReadOperand(prior->Arg(i), inst.Arg(i))) { exact = false; break; }
++                    if (exact) { match = prior; break; }
++                }
++                if (match) {
++                    inst.ReplaceUsesWith(Value{match});
++                    if (kind == 1) ++counts.math; else ++counts.input;
++                }
++            }
++            recent[cursor] = kind && safe && !match ? &inst : nullptr;
++            cursor = (cursor + 1) % Window;
++        }
++    }
++    return counts;
++}
++
 +// Structural SPIR-V diagnostics only: conditional branch instructions are
 +// not evidence of dynamic SIMD divergence. Reject malformed streams rather
 +// than reporting partial counts as real measurements.
@@ -413,7 +475,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
  
  #include <algorithm>
  #include <exception>
-@@ -23,7 +26,30 @@
+@@ -23,7 +26,33 @@
  
  namespace Core::NvnHost {
  namespace {
@@ -423,29 +485,32 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
 +std::vector<u32> EmitN100Spirv(const Shader::Profile& profile, const Shader::RuntimeInfo& runtime,
 +                              Shader::IR::Program& program, Shader::Backend::Bindings& bindings) {
 +    using namespace KartRecomp::LowSpec;
-+    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both, 4=both with local lifetime guard, 5=shapes only, 6=guarded CSE + shapes; default off.
++    // 0=baseline, 1=integer CSE, 2=read CSE, 3=both, 4=both with local lifetime guard, 5=shapes only, 6=guarded CSE + shapes, 7=6 + fragment CSE; default off.
 +    static const char mode = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE"); return v && *v ? *v : '0'; }();
-+    const bool enabled = mode == '1' || mode == '3' || mode == '4' || mode == '6';
-+    const bool reads_enabled = mode == '2' || mode == '3' || mode == '4' || mode == '6';
-+    const bool guard_pressure = mode == '4' || mode == '6';
-+    const bool shapes_enabled = mode == '5' || mode == '6';
++    const bool enabled = mode == '1' || mode == '3' || mode == '4' || mode == '6' || mode == '7';
++    const bool reads_enabled = mode == '2' || mode == '3' || mode == '4' || mode == '6' || mode == '7';
++    const bool guard_pressure = mode == '4' || mode == '6' || mode == '7';
++    const bool shapes_enabled = mode == '5' || mode == '6' || mode == '7';
 +    static const bool stats = [] { const char* v = std::getenv("KARTRECOMP_NATIVE_SHADER_CSE_STATS"); return v && *v == '1'; }();
 +    const auto before = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    const auto removed = enabled ? EliminateLocalIntegerDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program, guard_pressure) : 0;
 +    const auto reads = reads_enabled ? EliminateLocalReadDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program, guard_pressure) : ReadCseCounts{};
 +    const auto shapes = shapes_enabled ? SimplifyLocalShapes<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program) : ShapeCseCounts{};
++    const auto fragment = mode == '7' && program.stage == Shader::Stage::Fragment
++        ? EliminateFragmentDuplicates<Shader::IR::Opcode, Shader::IR::Program, Shader::IR::Value>(program)
++        : FragmentCseCounts{};
 +    const auto after = stats ? LocalSsaPeak<Shader::IR::Opcode>(program) : 0;
 +    auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
 +    const auto flow = stats ? CountSpirvFlow(words) : SpirvFlowCounts{};
-+    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu extract=%zu construct=%zu conversion=%zu address=%zu select=%zu flow_valid=%u conditional=%zu selections=%zu loops=%zu switches=%zu\n",
++    if (stats) std::fprintf(stderr, "N100_SHADER stage=%d cse=%zu local_ssa_before=%zu local_ssa_after=%zu spv_words=%zu uniform_cse=%zu texture_cse=%zu extract=%zu construct=%zu conversion=%zu address=%zu select=%zu flow_valid=%u conditional=%zu selections=%zu loops=%zu switches=%zu fragment_math=%zu fragment_input=%zu\n",
 +                            static_cast<int>(program.stage), removed, before, after, words.size(), reads.uniforms, reads.textures, shapes.extract, shapes.construct, shapes.conversion, shapes.address, shapes.select,
-+                            unsigned(flow.valid), flow.conditional, flow.selections, flow.loops, flow.switches);
++                            unsigned(flow.valid), flow.conditional, flow.selections, flow.loops, flow.switches, fragment.math, fragment.input);
 +    return words;
 +}
  } // namespace
  
  void SetThreadTextureTypes(const std::unordered_map<u32, Shader::TextureType>* types) {
-@@ -241,7 +267,7 @@
+@@ -241,7 +270,7 @@
          Shader::Backend::Bindings bindings;
          const Shader::Profile profile = DesktopProfile();
          Shader::RuntimeInfo runtime{};
@@ -454,7 +519,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
          out.stage = program.stage;
          out.info = program.info;
          out.ok = !out.spirv.empty();
-@@ -384,7 +410,7 @@
+@@ -384,7 +413,7 @@
              if (st.program.stage == Shader::Stage::VertexB) {
                  runtime.convert_depth_mode = true; // NVN default depth range is GL-style [-1, 1]
              }
@@ -463,7 +528,7 @@ diff --git a/src/core/nvn_host/shader_translate.cpp b/src/core/nvn_host/shader_t
              if (st.program.stage == Shader::Stage::VertexB) t.far_plane = DrawsOnFarPlane(t.spirv);
              // Vertex + fragment only: the vertex stage's position is what reaches the rasterizer, so it can be captured.
              if (st.program.stage == Shader::Stage::VertexB && stages.size() == 2 &&
-@@ -422,7 +448,7 @@
+@@ -422,7 +451,7 @@
          host_info.min_ssbo_alignment = 16;
          auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
          Shader::Backend::Bindings bindings;
