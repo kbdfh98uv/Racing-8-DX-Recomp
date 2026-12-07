@@ -251,3 +251,33 @@ latter uses a bounded must-proof across known predecessor edges and rejects
 unknown writes, calls, conflicting definitions and alternate entry. Final CFG
 predecessor validation still applies. No claim of exhaustive title coverage.
 See the canonical roadmap for remaining gates and private audit command.
+
+
+### Phase 09: real private coverage and relocation-root candidates
+
+The independent CI source-only artifact contains a commit identifier and
+SHA-256 manifest, making offline private audits reproducible even when the
+analysis host cannot clone GitHub. Coverage-only mode omits unnecessary basic
+block materialization, preserving analysis and unsupported-op rejection.
+
+The CFG classifies selected validated non-control encodings as recognized but
+unlowered, traversing their ordinary successor while retaining UNSUPPORTED as
+the opcode. Unknown encoding still stops discovery. The native emitter rejects
+both categories. The report distinguishes these counts; no runtime interpreter
+or newly implemented instruction semantics is implied. A narrowly proven inline
+BL+8 link-literal pattern suppresses its artificial return edge, not the actual
+link write; alternate known entry into the literal is still decoded.
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/archive/original_exefs \
+  --root-index /private/archive/inputs --strict-cfg --relocations \
+  --relocation-roots plt --max-instructions 3000000 > /private/phase9-audit.json
+```
+
+`--relocation-roots plt` adds candidate executable initial JUMP_SLOT destinations;
+`all` additionally includes ABS64/GLOB_DAT/RELATIVE initial pointer writes.
+The option requires relocation preflight; all module hashes and inventory must
+match on subsequent analysis. This seeds conservative candidates, not resolved
+dynamic edges. Use a separate offline analysis host where possible, keep the
+private report local, and see the canonical roadmap for measured slot counts
+and blockers. No title boot or phase closure implied.
