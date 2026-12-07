@@ -247,10 +247,10 @@ class NativeTests(unittest.TestCase):
         rng=random.Random(0x5045524d)
         cases=[(bytes(range(16)),bytes(range(16,32)))]
         cases.extend((rng.randbytes(16),rng.randbytes(16)) for _ in range(24))
-        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
-            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+        for cc,scalar in ((c,s) for c in ('gcc','clang') if shutil.which(c) for s in (False,True)):
+            with self.subTest(cc=cc,scalar=scalar),tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp);(p/'image.c').write_text(code);shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
-                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',*(['-DKART_AOT_SCALAR_PERMUTE'] if scalar else []),str(p/'image.c'),'-o',str(p/'image.so')],check=True)
                 lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
                 lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
                 for pc,kind,total,lane,offset,rd in forms:

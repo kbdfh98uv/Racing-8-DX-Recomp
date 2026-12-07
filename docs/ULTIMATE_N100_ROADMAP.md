@@ -255,3 +255,7 @@ Enabled revised packed FP32 for N100 profile only, following successful Intel an
 ### Block 2: fill paired memory ISA gaps
 
 Added integer LDNP/STNP and LDPSW, plus S/D/Q SIMD/FP LDP/STP and non-temporal pair forms, using FM1 pair optimization for eligible reads. Covers common native stack prologues/epilogues and vector loads without new runtime layers. Fixed second-register sign extension for LDPSW. Independent assembled raw fixtures and all-mode generated-code tests include failure before destination/writeback commit. CI pending. Guard split CI 47728326667 passed 123/123; outlined chained dispatch 226.918 vs 193.750 MIPS (+17.1%), vector 317.196 vs 304.705, code size nearly equal (216112 vs 216008 bytes). Outlined non-chained compact image grew from 239704 to 318400 bytes; do not claim universal code-size reduction.
+
+### Block 2: SIMD permutation lowering
+
+Prior CI 47728766333 passed 124/124 including memory-pair additions. FM1 pair benchmark: 191.945 -> 227.286 million guest instructions/s (+18.4%), binary 44976 -> 49120 bytes. Added SSE2 ZIP/UZP/TRN and contiguous-copy EXT, with independent Python-reference tests for both scalar and optimized paths, plus emitted-code A/B. No new runtime layers or game timing changes. CI pending.

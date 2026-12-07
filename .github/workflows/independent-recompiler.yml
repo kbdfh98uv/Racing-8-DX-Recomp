@@ -32,3 +32,6 @@ jobs:
 
       - name: Native FM1 pair load A/B (informational)
         run: python3 recompiler/benchmark_fm_pair.py --cc gcc
+
+      - name: Native vector permutation A/B (informational)
+        run: python3 recompiler/benchmark_permute.py --cc gcc

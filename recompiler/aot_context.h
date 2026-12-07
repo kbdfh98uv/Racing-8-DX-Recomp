@@ -428,14 +428,89 @@ static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsign
     memcpy(c->vreg[rd],result,sizeof result);
 }
 static inline void aot_vec_extract(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned offset) {
+#ifndef KART_AOT_SCALAR_PERMUTE
+    /* Two contiguous copies replace the byte-at-a-time loop. At each AOT
+     * instruction both sizes are constants; no dynamic shuffle decoding. */
+    uint64_t result[2]={0,0};
+    memcpy(result,(const uint8_t*)c->vreg[rn]+offset,total-offset);
+    memcpy((uint8_t*)result+total-offset,c->vreg[rm],offset);
+    memcpy(c->vreg[rd],result,16);return;
+#else
     uint64_t result[2]={0,0};
     for(unsigned i=0;i<total;++i){
         unsigned j=i+offset;
         aot_set_lane(result,1,i,aot_lane(c->vreg[j<total?rn:rm],1,j%total));
     }
     memcpy(c->vreg[rd],result,sizeof result);
+#endif
 }
+#ifndef KART_AOT_SCALAR_PERMUTE
+static inline __m128i aot_perm_load(const uint64_t v[2]){
+    __m128i a;memcpy(&a,v,16);return a;
+}
+static inline __m128i aot_perm_unpack(__m128i a,__m128i b,unsigned bytes,int high){
+    switch(bytes){
+    case 1:return high?_mm_unpackhi_epi8(a,b):_mm_unpacklo_epi8(a,b);
+    case 2:return high?_mm_unpackhi_epi16(a,b):_mm_unpacklo_epi16(a,b);
+    case 4:return high?_mm_unpackhi_epi32(a,b):_mm_unpacklo_epi32(a,b);
+    default:return high?_mm_unpackhi_epi64(a,b):_mm_unpacklo_epi64(a,b);
+    }
+}
+/* Gather alternating lanes from a and b. Byte/halfword packing is exact:
+ * mask or shift first; for halfwords use sign bias around signed saturation.
+ * D vectors have only four/eight active bytes before the final gather. */
+static inline __m128i aot_perm_unzip(__m128i a,__m128i b,unsigned bytes,unsigned total,unsigned part){
+    if(bytes==1){
+        const __m128i mask=_mm_set1_epi16(255);
+        a=part?_mm_srli_epi16(a,8):_mm_and_si128(a,mask);
+        b=part?_mm_srli_epi16(b,8):_mm_and_si128(b,mask);
+        if(total==8)a=_mm_unpacklo_epi64(a,b);
+        return _mm_packus_epi16(a,b);
+    }
+    if(bytes==2){
+        const __m128i mask=_mm_set1_epi32(65535),bias=_mm_set1_epi32(32768);
+        a=part?_mm_srli_epi32(a,16):_mm_and_si128(a,mask);
+        b=part?_mm_srli_epi32(b,16):_mm_and_si128(b,mask);
+        if(total==8)a=_mm_unpacklo_epi64(a,b);
+        return _mm_xor_si128(_mm_packs_epi32(_mm_sub_epi32(a,bias),_mm_sub_epi32(b,bias)),
+                             _mm_set1_epi16(-32768));
+    }
+    if(bytes==4){
+        a=part?_mm_shuffle_epi32(a,_MM_SHUFFLE(3,1,3,1)):_mm_shuffle_epi32(a,_MM_SHUFFLE(2,0,2,0));
+        b=part?_mm_shuffle_epi32(b,_MM_SHUFFLE(3,1,3,1)):_mm_shuffle_epi32(b,_MM_SHUFFLE(2,0,2,0));
+        return total==8?_mm_unpacklo_epi32(a,b):_mm_unpacklo_epi64(a,b);
+    }
+    return aot_perm_unpack(a,b,8,part);
+}
+#endif
 static inline void aot_vec_permute(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+#ifndef KART_AOT_SCALAR_PERMUTE
+    __m128i a=aot_perm_load(c->vreg[rn]),b=aot_perm_load(c->vreg[rm]),v;
+    const unsigned part=op&1;
+    if(op<2){
+        if(total==8&&part){a=_mm_srli_si128(a,4);b=_mm_srli_si128(b,4);}
+        v=aot_perm_unpack(a,b,bytes,total==16&&part);
+    }else if(op<4){
+        v=aot_perm_unzip(a,b,bytes,total,part);
+    }else{
+        /* TRN interleaves even or odd lanes without cross-group movement. */
+        if(bytes==1){
+            a=part?_mm_srli_epi16(a,8):a;
+            b=part?_mm_slli_epi16(_mm_srli_epi16(b,8),8):_mm_slli_epi16(b,8);
+            v=_mm_or_si128(_mm_and_si128(a,_mm_set1_epi16(255)),_mm_and_si128(b,_mm_set1_epi16(-256)));
+        }else if(bytes==2){
+            a=part?_mm_srli_epi32(a,16):a;
+            b=part?_mm_slli_epi32(_mm_srli_epi32(b,16),16):_mm_slli_epi32(b,16);
+            v=_mm_or_si128(_mm_and_si128(a,_mm_set1_epi32(65535)),_mm_and_si128(b,_mm_set1_epi32(-65536)));
+        }else if(bytes==4){
+            a=part?_mm_srli_epi64(a,32):a;
+            b=part?_mm_slli_epi64(_mm_srli_epi64(b,32),32):_mm_slli_epi64(b,32);
+            v=_mm_or_si128(_mm_and_si128(a,_mm_set_epi32(0,-1,0,-1)),_mm_and_si128(b,_mm_set_epi32(-1,0,-1,0)));
+        }else v=aot_perm_unpack(a,b,8,part);
+    }
+    if(total==8)v=_mm_unpacklo_epi64(v,_mm_setzero_si128());
+    memcpy(c->vreg[rd],&v,16);return;
+#else
     uint64_t result[2]={0,0};
     const unsigned count=total/bytes,half=count/2,part=op&1;
     for(unsigned i=0;i<count;++i){
@@ -446,6 +521,7 @@ static inline void aot_vec_permute(GuestContext*c,unsigned rd,unsigned rn,unsign
         aot_set_lane(result,bytes,i,aot_lane(c->vreg[reg],bytes,index));
     }
     memcpy(c->vreg[rd],result,sizeof result);
+#endif
 }
 static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned op) {
     uint64_t result[2]={0,0};
