@@ -1,0 +1,40 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -880,6 +880,26 @@
+     }
+ }
+ 
++// The pinned UnswizzleImage writes a tightly packed mip chain. Use its
++// exact sizing helper for bounded 2D textures, keeping the previous
++// conservative buffer for other layouts and formats.
++static size_t BlockLinearOutputBytes(const VideoCommon::ImageInfo& info, size_t guest_size) {
++    const size_t fallback = guest_size * 2 + 4096;
++    if (info.type != VideoCommon::ImageType::e2D || info.resources.layers != 1 ||
++        info.size.depth != 1 || info.size.width == 0 || info.size.width > 4096 ||
++        info.size.height == 0 || info.size.height > 4096 ||
++        info.resources.levels < 1 || info.resources.levels > 13 ||
++        VideoCore::Surface::IsPixelFormatASTC(info.format)) {
++        return fallback;
++    }
++    const u32 bpb = VideoCore::Surface::BytesPerBlock(info.format);
++    // UnswizzleImage uses 1 << floor(log2(bpb)). Restrict the exact path
++    // to matching powers of two; these dimensions also bound its u32 sum.
++    if (!bpb || bpb > 16 || (bpb & (bpb - 1))) return fallback;
++    const size_t bytes = VideoCommon::CalculateUnswizzledSizeBytes(info);
++    return bytes != 0 && bytes <= guest_size ? bytes : fallback;
++}
++
+ /// SHA-1 as 40 hex digits. KARTRECOMP_RECORD_PIPELINES names stage code by it for offline tools; the engine links no SHA-1.
+ std::string Sha1Hex(const u8* data, size_t size) {
+     std::vector<u8> msg(data, data + size);
+@@ -5963,8 +5983,7 @@
+                 return d;
+             }
+             d.content_hash = HashBytes(input.data(), input.size());
+-            // Host size: generous upper bound (unswizzled is never larger than guest).
+-            d.output.resize(static_cast<size_t>(d.guest_size) * 2 + 4096);
++            d.output.resize(BlockLinearOutputBytes(info, d.guest_size));
+             // Block-linear unswizzle never touches the memory manager (only the
+             // pitch-linear path, excluded above, reads through it).
+             alignas(Tegra::MemoryManager) static unsigned char no_mm[sizeof(Tegra::MemoryManager)];

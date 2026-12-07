@@ -54,6 +54,7 @@ def main():
         apply('index-accumulators.patch', (patches / '0032-low-spec-index-accumulators.patch').read_text())
         apply('pitched-row-reuse.patch', (patches / '0033-low-spec-pitched-row-reuse.patch').read_text())
         apply('staging-lifetime.patch', (patches / '0034-low-spec-staging-lifetime.patch').read_text())
+        apply('texture-output-size.patch', (patches / '0035-low-spec-texture-output-size.patch').read_text())
         source = (root / RENDERER).read_text()
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2
@@ -194,6 +195,84 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(mem_test), '-o', str(root / 'memory_test')], check=True)
         subprocess.run([str(root / 'memory_test')], check=True)
+        # Compile the actual patched selector; this isolates layout guards
+        # from the full Vulkan build and pinned upstream unswizzler.
+        begin = source.index('static size_t BlockLinearOutputBytes(')
+        end = source.index('\n}', begin) + 2
+        block_size_test = root / 'block_size.cpp'
+        block_size_test.write_text(r'''
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+using u32 = std::uint32_t;
+namespace VideoCore::Surface {
+enum class PixelFormat { Rgba, Bc, Astc, NonPowerOfTwo, Unmapped };
+u32 BytesPerBlock(PixelFormat f) {
+    switch (f) {
+    case PixelFormat::Rgba: return 4;
+    case PixelFormat::Bc: return 16;
+    case PixelFormat::Astc: return 16;
+    case PixelFormat::NonPowerOfTwo: return 12;
+    default: return 0;
+    }
+}
+bool IsPixelFormatASTC(PixelFormat f) { return f == PixelFormat::Astc; }
+}
+namespace VideoCommon {
+enum class ImageType { e2D, e3D, Linear };
+struct ImageInfo {
+    ImageType type = ImageType::e2D;
+    struct { int levels = 1, layers = 1; } resources;
+    struct { u32 width = 1024, height = 1024, depth = 1; } size;
+    VideoCore::Surface::PixelFormat format = VideoCore::Surface::PixelFormat::Rgba;
+};
+static unsigned calls = 0;
+static u32 decoder_bytes = 4u << 20;
+u32 CalculateUnswizzledSizeBytes(const ImageInfo&) { ++calls; return decoder_bytes; }
+}
+''' + source[begin:end] + r'''
+int main() {
+    using namespace VideoCommon;
+    using VideoCore::Surface::PixelFormat;
+    constexpr size_t guest = 4u << 20, old_bytes = 2 * guest + 4096;
+    const ImageInfo normal{};
+    assert(BlockLinearOutputBytes(normal, guest) == guest);
+    auto bc = normal;
+    bc.format = PixelFormat::Bc;
+    bc.resources.levels = 13;
+    decoder_bytes = 1280;
+    assert(BlockLinearOutputBytes(bc, guest) == 1280);
+    decoder_bytes = 0;
+    assert(BlockLinearOutputBytes(normal, guest) == old_bytes);
+    decoder_bytes = guest + 1;
+    assert(BlockLinearOutputBytes(normal, guest) == old_bytes);
+    assert(calls == 4);
+    auto rejected = [&](auto mutate) {
+        auto info = normal;
+        mutate(info);
+        assert(BlockLinearOutputBytes(info, guest) == old_bytes);
+        assert(calls == 4);
+    };
+    rejected([](auto& i) { i.type = ImageType::e3D; });
+    rejected([](auto& i) { i.type = ImageType::Linear; });
+    rejected([](auto& i) { i.resources.layers = 2; });
+    rejected([](auto& i) { i.resources.levels = 0; });
+    rejected([](auto& i) { i.resources.levels = 14; });
+    rejected([](auto& i) { i.size.width = 0; });
+    rejected([](auto& i) { i.size.height = 4097; });
+    rejected([](auto& i) { i.size.depth = 2; });
+    rejected([](auto& i) { i.format = PixelFormat::Astc; });
+    rejected([](auto& i) { i.format = PixelFormat::NonPowerOfTwo; });
+    rejected([](auto& i) { i.format = PixelFormat::Unmapped; });
+}
+''')
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(block_size_test), '-o', str(root / 'block_size_test')], check=True)
+        subprocess.run([str(root / 'block_size_test')], check=True)
+        tiled = source[source.index('    DecodedTexture DecodeTexture('):
+                       source.index('    void ApplyTexturePack(')]
+        assert tiled.index('BlockLinearOutputBytes(info, d.guest_size)') < tiled.index('VideoCommon::UnswizzleImage')
         linear = source[source.index('    DecodedTexture DecodeLinearTexture('):
                         source.index('    SampledTexture UploadTextureInner(')]
         assert linear.index('HashBytes(input.data(), input.size())') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')

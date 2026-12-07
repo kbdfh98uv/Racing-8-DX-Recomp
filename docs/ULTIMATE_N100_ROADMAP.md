@@ -347,3 +347,14 @@ host (GCC -O3 x86-64-v2, seven alternating trials), converting 64 MiB in
 1024x1024 RGBA8 chunks took a median 5.36 -> 4.40 ms; 1023x1023 chunks
 took 5.92 -> 4.28 ms. Output hashes match. This is independent-renderer
 CPU conversion, not the current engine's upload path or N100 gameplay.
+
+### Existing engine: right-size block-linear texture decode buffers
+
+Patch 0035 uses the pinned Suyu decoder's exact packed mip-chain size for
+bounded single-layer 2D textures with compatible power-of-two block sizes.
+The guest read, content hash, decoder and staging bytes are unchanged; ASTC,
+array and 3D inputs keep the previous allocation path. A 1024x1024 RGBA8
+base level with 4 MiB of guest data now requests 4 MiB of output storage,
+instead of 8 MiB + 4 KiB. Local tests apply the exact engine patch and check
+the sizing and fallback cases; full build and real-title rendering are
+separate gates. No measured whole-process memory or in-race FPS claim.
