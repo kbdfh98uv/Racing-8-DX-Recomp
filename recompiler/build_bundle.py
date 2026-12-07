@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build a first-party experimental native ExeFS bundle, without Suyu.
-This is deliberately not a production ABI6 manifest.
+Optional candidate mode emits production ABI6 interfaces and a schema preview.
+Neither mode publishes an engine acceptance manifest.
 """
 import argparse
 import hashlib
@@ -28,7 +29,8 @@ def read_module(path):
     require(len(raw)<=LIMIT,'module too large')
     return raw
 
-def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
+def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
+          candidate=None):
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
     require(not output.is_symlink(),'output is a symlink')
     output=output.resolve()
@@ -46,6 +48,15 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
             require(src.stat().st_size<=LIMIT,f'module too large: {name}')
             sources.append((name,src))
     require(set(roots).issubset({n for n,_ in sources}),'root supplied for absent module')
+    candidate_payload=None
+    if candidate is not None:
+        # Local import avoids a dependency cycle with the manifest inventory.
+        from production_manifest import render_manifest
+        engine_version,update,expected=candidate
+        expected=tuple(expected)
+        candidate_payload=render_manifest(engine_version,update,expected,
+                                          (n for n,_ in sources))
+        validate_relocations=True
     # Optional phase-12 preflight: fail before invoking a compiler or publishing output.
     # Preserve the default experimental workflow for fixtures with unresolved imports.
     relocation_report=None; validated_hashes={}
@@ -82,7 +93,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
                 require(input_hash==validated_hashes[name],f'input changed after relocation preflight: {name}')
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
-            code,graph=generate(im,roots.get(name,()))
+            code,graph=generate(im,roots.get(name,()),production_candidate=candidate is not None)
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'
@@ -104,7 +115,16 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False):
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,modules=entries)
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
-        (output/'bundle.experimental.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n',encoding='utf-8')
+        report_name='bundle.experimental.json'
+        if candidate is not None:
+            from production_manifest import preview
+            candidate_path=preview(output,engine_version,update,expected,suffix)
+            require(candidate_path.read_bytes()==candidate_payload,'candidate schema changed during build')
+            manifest['format']='kart-production-candidate-aot-1'
+            manifest['candidate_manifest_sha256']=digest(candidate_path)
+            manifest['required_features']=3 # FM1 | GG1; not FPX1, DM1 or GW1 skip-check mode
+            report_name='bundle.candidate.json'
+        (output/report_name).write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n',encoding='utf-8')
         return manifest
     except BaseException:
         # Only clean the directory this invocation created.
@@ -117,6 +137,10 @@ def main():
     p.add_argument('--cc',default=os.environ.get('CC','cc'))
     p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
     p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
+    p.add_argument('--candidate',action='store_true',help='build ABI6 candidates, not launchable production modules')
+    p.add_argument('--engine-version')
+    p.add_argument('--update')
+    p.add_argument('--expected-module',action='append',default=[],help='ordered authoritative NSO inventory (repeat)')
     a=p.parse_args()
     try:
         roots={}
@@ -124,7 +148,15 @@ def main():
             name,sep,addr=item.partition('=')
             require(sep and name in NAMES,'invalid --root; expected module=address')
             roots.setdefault(name,[]).append(int(addr,0))
-        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations)
+        candidate=None
+        if a.candidate:
+            require(a.engine_version is not None and a.update is not None and a.expected_module,
+                    'candidate requires engine version, update and expected inventory')
+            candidate=(a.engine_version,a.update,a.expected_module)
+        else:
+            require(a.engine_version is None and a.update is None and not a.expected_module,
+                    'candidate options require --candidate')
+        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

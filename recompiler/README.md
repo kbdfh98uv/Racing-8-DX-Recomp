@@ -160,3 +160,20 @@ Generated experimental modules now expose `recomp_image_guard_gen_v1` (host vers
 `generate(..., production_candidate=True)` emits ABI6 and feature bits FM1|GG1, with mandatory GG1 v2 then FM1 matching, guard-v2 negotiation and valid mapped base before lookup/slice dispatch. It retains instruction checks and does not advertise FPX1, DM1 or GW1 skip-check mode. Invalid/repeated negotiation clears readiness as appropriate. Candidate internal lookup is private to avoid ELF symbol interposition. The default experimental exporter remains unchanged and never publishes production manifests. This is a static candidate interface only, not engine acceptance or full title support.
 
 `production_manifest.py` renders the current closed production schema (engineVersion/update/modules), compares authoritative expected and built inventories, validates exact SO/DLL filenames and refuses symlinks/unexpected native modules. It writes only `module.candidate.json`, exclusively, never an engine-recognized manifest. Unit fixtures extract the actual parser from patch 0024 and test round trips for both extensions. No claim that placeholder test files are native libraries. The ABI candidate also rechecks readiness in retained native entry pointers after quiescent revocation.
+
+### Phase 12 — integrated candidate builder
+
+The existing offline builder now accepts explicit candidate mode:
+```sh
+python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/candidate \
+  --candidate --engine-version ENGINE_ID --update 4.0.1 \
+  --expected-module rtld --expected-module main --expected-module sdk
+```
+Supply the actual ordered inventory from trusted content metadata, including every
+present subsdk; the above names are illustrative, not a title inventory. This mode
+requires relocation preflight, binds validated inputs to compilation, generates
+ABI6 FM1/GG1 candidates, and checks exact native filenames against expected content.
+It writes bundle.candidate.json and module.candidate.json, never module.json,
+module.pending.json, or bundle.experimental.json. The experimental runner does
+not accept candidates. Both readiness flags remain false. Static export inspection
+and fail-before-compiler tests are included; no title execution or launcher switch.

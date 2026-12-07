@@ -76,4 +76,53 @@ class BundleTest(unittest.TestCase):
                 build(src,root/'alias'/'bundle')
             self.assertFalse((src/'bundle').exists())
 
+    def test_candidate_bundle_static_exports_and_manifest(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir()
+            (src/'main').write_bytes(nso())
+            dest=root/'candidate'
+            result=build(src,dest,candidate=('dev-abi6','4.0.1',('main',)))
+            self.assertEqual(result['format'],'kart-production-candidate-aot-1')
+            self.assertFalse(result['engine_compatible'])
+            self.assertFalse(result['coverage_complete'])
+            self.assertEqual(result['required_features'],3)
+            self.assertEqual(result['relocation_preflight'],dict(mapped_bytes=0x3000,writes=1))
+            candidate=dest/'module.candidate.json'
+            self.assertEqual(json.loads(candidate.read_text()),dict(engineVersion='dev-abi6',update='4.0.1',modules=['image']))
+            self.assertEqual(digest(candidate),result['candidate_manifest_sha256'])
+            self.assertEqual(json.loads((dest/'bundle.candidate.json').read_text()),result)
+            for forbidden in ('module.json','module.pending.json','bundle.experimental.json'):
+                self.assertFalse((dest/forbidden).exists())
+            record=result['modules'][0]
+            self.assertEqual(digest(dest/record['filename']),record['native_sha256'])
+            # Static symbol inspection; do not load or execute candidate libraries.
+            symbols=subprocess.check_output(['nm','-D','--defined-only',str(dest/record['filename'])],text=True)
+            exports={line.split()[-1] for line in symbols.splitlines() if line.split()}
+            self.assertTrue({'recomp_image_abi','recomp_image_features','recomp_image_guard_gen_v1',
+                             'recomp_image_fastmem_v1','recomp_image_guard_v2','recomp_image_lookup',
+                             'recomp_image_run_slice','recomp_image_set_base','recomp_image_entry'}<=exports)
+            # The CLI must enforce candidate-only options before compiling anything.
+            cmd=[sys.executable,str(Path(__file__).with_name('build_bundle.py')),
+                 '--exefs',str(src),'--out',str(root/'bad'),'--cc','no-such-compiler']
+            for args in (['--candidate'],['--engine-version','dev']):
+                p=subprocess.run(cmd+args,capture_output=True,text=True)
+                self.assertNotEqual(p.returncode,0)
+                self.assertIn('candidate',p.stderr)
+                self.assertFalse((root/'bad').exists())
+
+    def test_candidate_preflight_rejects_incomplete_inventory_and_imports(self):
+        from test_run_bundle import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir()
+            (src/'main').write_bytes(nso())
+            with self.assertRaisesRegex(ImageError,'inventory differs'):
+                build(src,root/'bad',cc='nonexistent-compiler',candidate=('dev','4.0.1',('main','sdk')))
+            self.assertFalse((root/'bad').exists())
+            (src/'main').write_bytes(fixture((0x14000002,0x1000,0xd2800540,0xd65f03c0),True))
+            with self.assertRaisesRegex(ImageError,'unresolved strong'):
+                build(src,root/'bad',cc='nonexistent-compiler',candidate=('dev','4.0.1',('main',)))
+            self.assertFalse((root/'bad').exists())
+
 if __name__=='__main__':unittest.main()
