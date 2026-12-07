@@ -316,3 +316,48 @@ def recover_hoisted_switch(image, trace, executable, relocations, address_before
     data=image.read(address,size)
     targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',data)})
     return targets if all(executable(t) for t in targets) else None
+
+
+def prove_inline_link_literal(image, pc, target, executable, relocations):
+    """Recognize BL +8 as a PC acquisition idiom, not a normal call.
+
+    Only suppress its synthetic return edge when a signed inline word is
+    consumed through LR and the original LR is overwritten by a direct BL
+    before any further control transfer or possible LR escape. The literal
+    is still decoded if another discovered edge/root reaches it. This is
+    not a proof against arbitrary computed entry from elsewhere.
+    """
+    literal=pc+4
+    if target!=pc+8 or not executable(literal) or relocations.overlap(pc,20):return None
+    def at(addr):
+        if not executable(addr):return None
+        return decode(struct.unpack('<I',image.read(addr,4))[0],addr)
+    ins=[at(target+4*i) for i in range(3)]
+    if any(i is None for i in ins) or [i.op for i in ins]!=['LDR','SBFM','ADD_REG']:return None
+    l,s,a=(i.operands for i in ins); reg=l['rt']
+    if (reg in (30,31) or l['rn']!=30 or l['bytes']!=4 or l['width']!=32 or
+            l['signed'] or l['offset']!=0 or 'rm' in l or l.get('mode',2)!=2 or
+            s['rd']!=reg or s['rn']!=reg or s['width']!=64 or s['r']!=0 or s['s']!=31 or
+            a['rd']!=reg or {a['rn'],a['rm']}!={reg,30} or a['width']!=64 or
+            a['shift']!=0 or a['amount']!=0):return None
+    offset=struct.unpack('<i',image.read(literal,4))[0]
+    address=(literal+offset)&MASK
+    if not offset or not any(seg.va<=address<=seg.va+seg.memsz for seg in image.segments):return None
+    # Do not scan through branches, stores, unknown operations or LR reads.
+    # A second BL overwrites LR before its callee can return to this word.
+    for step in range(12):
+        addr=target+12+4*step; i=at(addr)
+        if i is None:return None
+        if relocations.overlap(addr,4):return None
+        if i.op=='BL':
+            if i.target!=literal and executable(i.target):
+                return dict(pc=pc,literal=literal,address=address,link_overwritten_at=addr)
+            return None
+        if i.flow!='next':return None
+        o=i.operands
+        if i.op in _ADDRESS_RD_OPS:
+            if any(o.get(k)==30 for k in ('rd','rn','rm','ra')):return None
+        elif i.op=='LDR':
+            if o.get('mode',2) in (1,3) or any(o.get(k)==30 for k in ('rt','rn','rm')):return None
+        elif i.op!='NOP':return None
+    return None
