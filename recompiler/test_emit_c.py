@@ -465,6 +465,9 @@ class NativeTests(unittest.TestCase):
                         rd=(imm8+cmode+q+op)%32
                         word=0x0f000400|(q<<30)|(op<<29)|(cmode<<12)
                         word|=((imm8>>5)<<16)|((imm8&31)<<5)|rd
+                        if cmode==15 and not op:
+                            # FP32 FMOV is covered exhaustively by SimdConversionTests.
+                            continue
                         ins=decode(word,0)
                         if cmode not in variants:
                             self.assertEqual(ins.op,'UNSUPPORTED',hex(word))

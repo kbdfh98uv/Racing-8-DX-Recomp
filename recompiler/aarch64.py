@@ -28,6 +28,14 @@ def bitmask(n, immr, imms, width, immediate):
     tmask=replicate((1<<(((s-r)&levels)+1))-1)
     return wmask,tmask
 
+def fp_expand_imm(imm,fp_width):
+    """Expand Arm VFPExpandImm exactly at translation time."""
+    exp_bits=11 if fp_width==64 else 8
+    frac_bits=fp_width-exp_bits-1
+    b6=(imm>>6)&1
+    exponent=((1-b6)<<(exp_bits-1))|(((1<<(exp_bits-3))-1 if b6 else 0)<<2)|((imm>>4)&3)
+    return ((imm>>7)<<(fp_width-1))|(exponent<<frac_bits)|((imm&15)<<(frac_bits-4))
+
 _VCOMPARE_ZERO={0x0e209800:'CMEQ',0x0e208800:'CMGT',0x2e208800:'CMGE',
                 0x0e20a800:'CMLT',0x2e209800:'CMLE'}
 _VREV_GROUP={0x0e201800:2,0x2e200800:4,0x0e200800:8}
@@ -219,6 +227,11 @@ def decode(w, pc):
     if key in (0x2ea0e400,0x6ea0e400,0x6e20e400):
         return Instruction('VFP_COMPARE',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
             'bytes':16 if w&(1<<30) else 8,'cmp':2 if key==0x6e20e400 else 1,'zero':False})
+    # Integer SCVTF (unscaled), signed 2S/4S/2D only.
+    key=w&0xfffffc00
+    if key in (0x0e21d800,0x4e21d800,0x4e61d800):
+        return Instruction('VINT_TO_FP',{'rd':rd,'rn':rn,'width':64 if w&(1<<22) else 32,
+             'bytes':16 if w&(1<<30) else 8})
     # FADDP vector 2S/4S/2D, or scalar from the two low S/D lanes.
     if w&0xbfa0fc00==0x2e20d400 or w&0xffbffc00==0x7e30d800:
         fw=64 if w&(1<<22) else 32;scalar=bool(w&(1<<28))
@@ -266,11 +279,7 @@ def decode(w, pc):
     if w&0xffa01fe0==0x1e201000:
         fp_width=64 if w&(1<<22) else 32
         imm=(w>>13)&255
-        exp_bits=11 if fp_width==64 else 8
-        frac_bits=fp_width-exp_bits-1
-        b6=(imm>>6)&1
-        exponent=((1-b6)<<(exp_bits-1))|(((1<<(exp_bits-3))-1 if b6 else 0)<<2)|((imm>>4)&3)
-        bits=((imm>>7)<<(fp_width-1))|(exponent<<frac_bits)|((imm&15)<<(frac_bits-4))
+        bits=fp_expand_imm(imm,fp_width)
         return Instruction('FMOV_IMM',{'rd':rd,'width':fp_width,'bits':bits})
     # Scalar FP single/double. Half precision remains unsupported.
     key=w&0xffa0fc00
@@ -459,8 +468,7 @@ def decode(w, pc):
         if size!=8 or total==16:
             return Instruction('VCMP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                 'bytes':total,'lane':size,'kind':compare[key]})
-    # AdvSIMD integer MOVI/MVNI. Expand the immediate once, not at runtime.
-    # Other modified-immediate encodings (ORR/BIC and FMOV) are separate.
+    # AdvSIMD MOVI/MVNI and FP32 FMOV. Expand immediate bits at translation time.
     if w&0x9ff80c00==0x0f000400:
         q=(w>>30)&1;op=(w>>29)&1;cmode=(w>>12)&15
         imm8=((w>>11)&0xe0)|((w>>5)&0x1f)
@@ -476,6 +484,8 @@ def decode(w, pc):
         elif cmode==14:
             value=(sum(0xff<<(i*8) for i in range(8) if imm8&(1<<i))
                    if op else imm8*0x0101010101010101)
+        elif cmode==15 and not op:
+            value=fp_expand_imm(imm8,32)*0x100000001
         if value is not None:
             if op and cmode<14:value^=MASK
             return Instruction('VMOV_IMM',{'rd':rd,'low':value,'high':value if q else 0})

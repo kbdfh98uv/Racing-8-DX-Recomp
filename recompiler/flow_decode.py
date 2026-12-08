@@ -10,13 +10,11 @@ from aarch64 import Instruction, decode
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
-    0x4e61d800:'SCVTF_2D',
     0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',
     0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
     0x6ea1d800:'FRSQRTE_4S',0x4ea1d800:'FRECPE_4S',
     0x0c000800:'ST4_2S',0x4c008000:'ST2_16B',
-    0x0e21d800:'SCVTF_2S',0x0c408800:'LD2_2S',
-    0x4e21d800:'SCVTF_4S',
+    0x0c408800:'LD2_2S',
     0x0ea1b800:'FCVTZS_2S',0x2ea1b800:'FCVTZU_2S',
     0x4ea1b800:'FCVTZS_4S',0x6ea1b800:'FCVTZU_4S',
     0x4ee1b800:'FCVTZS_2D',0x6ee1b800:'FCVTZU_2D',
@@ -27,7 +25,6 @@ _MORE_THREE_REG={0x0ee0e000:'PMULL_1D',
                  0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX',
                  0x4ee0e000:'PMULL2_2D',
                  0x4e20fc00:'FRECPS_4S',0x4ea0fc00:'FRSQRTS_4S'}
-_MORE_IMM={0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
 
 def known_fallthrough(w):
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
@@ -38,8 +35,6 @@ def known_fallthrough(w):
     if key in _MORE_FIXED:return _MORE_FIXED[key]
     key=w&0xffe0fc00
     if key in _MORE_THREE_REG:return _MORE_THREE_REG[key]
-    key=w&0xfff8fc00
-    if key in _MORE_IMM:return _MORE_IMM[key]
     if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
     if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
     if w&0xff80fc00==0x0f009c00 and 1<=((w>>19)&15)<=7:

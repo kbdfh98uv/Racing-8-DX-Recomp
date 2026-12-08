@@ -880,13 +880,12 @@ static inline int aot_fp_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned 
 /* Integer to IEEE binary32/binary64, default FPCR round-to-nearest-even.
  * Compute the exact rounded bits from integer magnitude: no double rounding,
  * signed overflow, host FP mode change, or host FP exception leakage. */
-static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned iw,unsigned fw,int is_signed) {
-    if(c->fpcr){c->halted=2;return 0;}
+static inline uint64_t aot_int_to_fp_bits(uint64_t x,unsigned iw,unsigned fw,int is_signed,uint64_t*fpsr) {
     uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
     x&=mask;
     const int neg=is_signed&&((x>>(iw-1))&1);
     uint64_t magnitude=neg?((UINT64_C(0)-x)&mask):x;
-    if(!magnitude){aot_fp_write(c,rd,fw,0);return 1;}
+    if(!magnitude)return 0;
     unsigned exponent=63u-(unsigned)__builtin_clzll(magnitude);
     const unsigned frac=fw==32?23:52;
     uint64_t significand;
@@ -896,14 +895,29 @@ static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned i
         const uint64_t remainder=magnitude&((UINT64_C(1)<<shift)-1);
         const uint64_t halfway=UINT64_C(1)<<(shift-1);
         significand=magnitude>>shift;
-        if(remainder)c->fpsr|=UINT64_C(1)<<4; /* IXC */
+        if(remainder)*fpsr|=UINT64_C(1)<<4; /* IXC */
         if(remainder>halfway||(remainder==halfway&&(significand&1)))++significand;
         if(significand==(UINT64_C(1)<<(frac+1))){significand>>=1;++exponent;}
     }
-    const uint64_t bits=((uint64_t)neg<<(fw-1))|
+    return ((uint64_t)neg<<(fw-1))|
         ((uint64_t)(exponent+(fw==32?127:1023))<<frac)|
         (significand&((UINT64_C(1)<<frac)-1));
-    aot_fp_write(c,rd,fw,bits);return 1;
+}
+static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned iw,unsigned fw,int is_signed) {
+    if(c->fpcr){c->halted=2;return 0;}
+    aot_fp_write(c,rd,fw,aot_int_to_fp_bits(x,iw,fw,is_signed,&c->fpsr));
+    return 1;
+}
+static inline int aot_vec_scvtf(GuestContext*c,unsigned rd,unsigned rn,unsigned width,unsigned total) {
+    if(c->fpcr){c->halted=2;return 0;}
+    uint64_t result[2]={0,0},flags=c->fpsr;
+    const unsigned bytes=width/8;
+    for(unsigned i=0;i<total/bytes;++i){
+        const uint64_t x=aot_lane(c->vreg[rn],bytes,i);
+        aot_set_lane(result,bytes,i,aot_int_to_fp_bits(x,width,width,1,&flags));
+    }
+    memcpy(c->vreg[rd],result,16);c->fpsr=flags;
+    return 1;
 }
 /* FCVT S,D / D,S under default FPCR. Convert the bit representation rather
  * than changing host FP state. ARM detects tininess before rounding in this
