@@ -29,7 +29,7 @@ def initial_plt_targets(mappings, writes, graphs):
     result=[]
     for m in mappings:
         if m.name not in graphs:continue
-        _,sites=graphs[m.name]
+        _,sites=graphs[m.name][:2]
         for site in sites:
             pointer=writes.get(m.bias+site['got']-base)
             item=dict(module=m.name,pc=site['pc'],status='not-executable')
@@ -50,6 +50,50 @@ def initial_plt_targets(mappings, writes, graphs):
                                     else 'initial-not-decoded')
             result.append(item)
     return result
+
+def initial_relocation_entry_coverage(mappings, writes, graphs):
+    """Account for every initial executable pointer and its lowering status.
+
+    Pointer multiplicity and unique entries are separate. Even supported
+    entries are not proof of any dynamic dispatch target or production ABI.
+    Only exceptional candidate details are retained in this private report.
+    """
+    counts=Counter();by_type={};unique={};exceptional=[]
+    if not mappings:return dict(counts={},by_type={},unique_entries={},exceptional_candidates=[])
+    base=mappings[0].bias
+    ranges=sorted((m.bias+s.va,m.bias+s.va+len(s.data),m.name,m.bias)
+                  for m in mappings for s in m.image.segments if 'x' in s.flags and s.data)
+    starts=[r[0] for r in ranges]
+    for m in mappings:
+        for rel in m.image.relocations:
+            kind=rel['type']
+            if kind not in (257,1025,1026,1027):continue
+            pointer=writes.get(m.bias+rel['target']-base)
+            require(pointer is not None,'validated relocation write missing')
+            status='non-executable'
+            if pointer==0:status='null'
+            elif pointer%4==0:
+                idx=bisect_right(starts,pointer)-1
+                if idx>=0:
+                    lo,hi,dest,bias=ranges[idx]
+                    if lo<=pointer and pointer+4<=hi:
+                        pc=pointer-bias
+                        decoded,_,unsupported=graphs[dest]
+                        at=bisect_left(decoded,pc)
+                        status=(unsupported.get(pc,'supported') if at<len(decoded) and decoded[at]==pc
+                                else 'not-decoded')
+                        unique[(dest,pc)]=status
+                        if status!='supported':
+                            exceptional.append(dict(module=m.name,slot=rel['target'],relocation_type=kind,
+                                target_module=dest,target_pc=pc,status=status))
+            counts[status]+=1
+            by_type.setdefault(str(kind),Counter())[status]+=1
+    return dict(counts=dict(sorted(counts.items())),
+                by_type={k:dict(sorted(v.items())) for k,v in sorted(by_type.items())},
+                unique_entries=dict(sorted(Counter(unique.values()).items())),
+                exceptional_candidates=exceptional,
+                provenance='initial-relocated-pointers-not-dynamic-target-proof')
+
 
 def is_nso_metadata_entry(image, name):
     """Identify an implicit NSO library root that is actually a MOD0 header.
@@ -176,7 +220,10 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             fde=fde_range_coverage(graph,fde_ranges) if root_info is not None else None
             if gaps is not None:require(gaps['unclassified_slots']==fde['unclassified_inside'],'FDE gap accounting mismatch')
             if check_relocations and relocation_error is None:
-                graphs[name]=(array('Q',(i['pc'] for i in graph['instructions'])),graph['relocation_backed_plt'])
+                unsupported={i['pc']:('unlowered' if 'encoding_class' in i['operands'] else 'unknown')
+                             for i in graph['instructions'] if i['op']=='UNSUPPORTED'}
+                graphs[name]=(array('Q',(i['pc'] for i in graph['instructions'])),
+                              graph['relocation_backed_plt'],unsupported)
             bad_fallthrough=[e for e in graph['unresolved']
                              if e['target'] is not None and e['kind']=='fallthrough']
             # Returns are dynamic by design; do not count them as missing static
@@ -235,6 +282,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             targets=initial_plt_targets(mappings,writes,graphs)
             report['initial_plt_targets']=targets
             report['initial_plt_target_counts']=dict(Counter(t['status'] for t in targets))
+            report['initial_relocation_entry_coverage']=initial_relocation_entry_coverage(mappings,writes,graphs)
         except ImageError as exc:
             report['relocation_preflight']=dict(status='blocked',error=str(exc))
     return report

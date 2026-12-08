@@ -176,6 +176,28 @@ class AuditTests(unittest.TestCase):
         self.assertEqual((result[0]['target_module'],result[0]['target_pc']),('sdk',8))
         self.assertNotIn('target_module',result[2])
 
+    def test_initial_relocation_entry_coverage(self):
+        from array import array
+        from audit_exefs import initial_relocation_entry_coverage
+        from inspect_image import Image, Segment
+        from relocate import Mapping
+        src=Image('NSO0',0,[Segment('text',0,bytes(32),32,'rx')])
+        dst=Image('NSO0',0,[Segment('text',0,bytes(32),32,'rx')])
+        src.relocations=[dict(type=t,target=0x100+i*8) for i,t in
+                         enumerate((1026,1026,1027,1027,1027,257,1025,1027,1027))]
+        mappings=[Mapping('main',src,0x10000),Mapping('sdk',dst,0x20000)]
+        writes={0x100:0x20004,0x108:0x20004,0x110:0x20008,0x118:0x2000c,
+                0x120:0x20010,0x128:0,0x130:0x20003,0x138:0x20020,0x140:0x10000}
+        graphs={'main':(array('Q',[0]),[],{}),
+                'sdk':(array('Q',[4,8,12]),[],{8:'unknown',12:'unlowered'})}
+        result=initial_relocation_entry_coverage(mappings,writes,graphs)
+        self.assertEqual(result['counts'],{'supported':3,'unknown':1,'unlowered':1,
+                                          'not-decoded':1,'null':1,'non-executable':2})
+        self.assertEqual(result['unique_entries'],{'supported':2,'unknown':1,'unlowered':1,'not-decoded':1})
+        self.assertEqual(result['by_type']['1026'],{'supported':2})
+        self.assertEqual([r['status'] for r in result['exceptional_candidates']],
+                         ['unknown','unlowered','not-decoded'])
+
     def test_relocation_preflight_across_modules(self):
         from test_run_bundle import fixture
         with tempfile.TemporaryDirectory() as tmp:
