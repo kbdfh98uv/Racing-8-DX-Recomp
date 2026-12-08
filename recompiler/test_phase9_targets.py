@@ -28,7 +28,7 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x0ee0e000,'PMULL_1D'),(0x1ac04000,'CRC32B'),
                           (0x9ac04c00,'CRC32X'),(0x1ac05000,'CRC32CB'),
                           (0x9ac05c00,'CRC32CX'),
-                          (0x0f208400,'SHRN'),(0x0f209c00,'SQRSHRN'),
+                          (0x0f209c00,'SQRSHRN'),
                           (0xf9800003,'PRFM_UNSIGNED'),(0xd50b7e20,'DC_CACHE_MAINTENANCE'),
                           (0xd5033b9f,'DSB_ISH'),(0xd503203f,'YIELD'),
                           (0x6ea0c800,'FCMGE_ZERO_4S'),(0x7e30d800,'FADDP_SCALAR_S'),

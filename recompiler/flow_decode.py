@@ -65,8 +65,8 @@ def known_fallthrough(w):
     if w&0xffc0f400==0x5f809000:return 'FMUL_SCALAR_ELEMENT_S'
     if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
     if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
-    if w&0xff80fc00 in (0x0f008400,0x0f009c00) and 1<=((w>>19)&15)<=7:
-        return 'SHRN' if w&0xfc00==0x8400 else 'SQRSHRN'
+    if w&0xff80fc00==0x0f009c00 and 1<=((w>>19)&15)<=7:
+        return 'SQRSHRN'
     if w&0xffc00000==0xf9800000 and w&31 in (3,19):return 'PRFM_UNSIGNED'
     if w&0xffffffe0 in (0xd50b7e20,0xd50b7b20):return 'DC_CACHE_MAINTENANCE'
     if w==0xd5033b9f:return 'DSB_ISH'

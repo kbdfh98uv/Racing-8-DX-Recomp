@@ -276,6 +276,68 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_vector_narrow_shift_immediate_native(self):
+        import random
+        from aarch64 import decode
+        from cfg import coverage_summary,discover
+
+        forms=[];words=[]
+        for upper in (False,True):
+            base=0x0f008400|(int(upper)<<30)
+            for imm in range(8):
+                self.assertEqual(decode(base|(imm<<16),0).op,'VMOV_IMM')
+            for imm in range(64,128):
+                self.assertEqual(decode(base|(imm<<16),0).op,'UNSUPPORTED')
+            for lane in (1,2,4):
+                for shift in range(1,8*lane+1):
+                    for rd,rn in ((0,1),(1,1),(31,31)):
+                        word=base|((16*lane-shift)<<16)|(rn<<5)|rd
+                        ins=decode(word,0)
+                        self.assertEqual(ins.op,'VSHRN',hex(word))
+                        self.assertEqual(ins.operands,dict(rd=rd,rn=rn,lane=lane,shift=shift,upper=upper))
+                        forms.append((len(words)*4,rd,rn,lane,shift,upper))
+                        words.extend((word,0xd65f03c0))
+        for word in (0x0f288c00,0x0f209c00,0x2f208400):
+            self.assertNotEqual(decode(word,0).op,'VSHRN',hex(word))
+        im=image(words);roots=[entry[0] for entry in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        rng=random.Random(0x5348524e)
+        samples=[bytes(16),bytes([255])*16, bytes(range(120,136)),
+                 bytes.fromhex('feff0001 feff0000 0000ff7f feff0080')]
+        samples += [rng.getrandbits(128).to_bytes(16,'little') for _ in range(12)]
+        for cc in (cc for cc in ('gcc','clang') if shutil.which(cc)):
+            for scalar in (False,True):
+                with self.subTest(cc=cc,scalar=scalar),tempfile.TemporaryDirectory() as tmp:
+                    p=Path(tmp);(p/'image.c').write_text(code)
+                    shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                    flags=['-DKART_AOT_SCALAR_VECTOR'] if scalar else []
+                    subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-Wall','-Wextra','-Werror',
+                        *flags,'-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                    lib=C.CDLL(str(p/'image.so'))
+                    lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                    lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                    for pc,rd,rn,lane,shift,upper in forms:
+                        mask=(1<<(lane*8))-1
+                        for si,sample in enumerate(samples):
+                            c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2
+                            c.pending_svc=(1<<64)-1;c.n=1;c.z=0;c.c=1;c.v=0;c.fpsr=0x08000010 if si%2 else 0
+                            c.fpcr=0x00800000
+                            c.vreg[rd][0],c.vreg[rd][1]=0xfedcba9876543210,0x1234567890abcdef
+                            c.vreg[rn][0],c.vreg[rn][1]=struct.unpack('<QQ',sample)
+                            low,hi=0,0
+                            packed=b''.join(((int.from_bytes(sample[i:i+2*lane],'little')>>shift)&mask)
+                                .to_bytes(lane,'little') for i in range(0,16,2*lane))
+                            narrow=int.from_bytes(packed,'little')
+                            if upper:low,hi=c.vreg[rd][0],narrow
+                            else:low=narrow
+                            before=[tuple(v) for v in c.vreg];before[rd]=(low,hi)
+                            fpsr=c.fpsr
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual([tuple(v) for v in c.vreg],before,(pc,sample))
+                            self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr,c.fpcr),
+                                             (0x30000,0,0,1,0,1,0,fpsr,0x00800000))
+
     def test_vector_widen_shift_immediate_native(self):
         import random
         from aarch64 import decode

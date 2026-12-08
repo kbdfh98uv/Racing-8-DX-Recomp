@@ -360,6 +360,35 @@ static inline void aot_vec_widen_shift(GuestContext*c,unsigned rd,unsigned rn,
     memcpy(c->vreg[rd],result,sizeof result);
 #endif
 }
+/* SHRN truncates, never saturates. Range-limit before using SSE2 pack. */
+static inline void aot_vec_narrow_shift(GuestContext*c,unsigned rd,unsigned rn,
+                                        unsigned bytes,unsigned shift,int upper) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    const __m128i a=aot_vload(c->vreg[rn]);
+    __m128i v;
+    if(bytes==1){
+        const __m128i low=_mm_and_si128(_mm_srli_epi16(a,shift),_mm_set1_epi16(255));
+        v=_mm_packus_epi16(low,low);
+    }else if(bytes==2){
+        const __m128i shifted=_mm_srli_epi32(a,shift);
+        /* Sign-extend the truncated 16 bits so PACKSSDW changes no values. */
+        const __m128i low=_mm_srai_epi32(_mm_slli_epi32(shifted,16),16);
+        v=_mm_packs_epi32(low,low);
+    }else{
+        v=_mm_shuffle_epi32(_mm_srli_epi64(a,shift),_MM_SHUFFLE(2,0,2,0));
+    }
+    if(upper)v=_mm_unpacklo_epi64(aot_vload(c->vreg[rd]),v);
+    aot_vwrite(c->vreg[rd],v,upper?16:8);
+#else
+    uint64_t result[2]={upper?c->vreg[rd][0]:0,0};
+    const unsigned count=8/bytes;
+    for(unsigned i=0;i<count;++i){
+        const uint64_t a=aot_lane(c->vreg[rn],2*bytes,i);
+        aot_set_lane(result,bytes,i+(upper?count:0),a>>shift);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+#endif
+}
 static inline void aot_vec_narrow(GuestContext*c,unsigned rd,unsigned rn,unsigned bytes,int upper,unsigned op) {
     uint64_t result[2]={upper?c->vreg[rd][0]:0,0};
     const unsigned count=8/bytes,bits=bytes*8;

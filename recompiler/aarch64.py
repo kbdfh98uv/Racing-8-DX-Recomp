@@ -409,14 +409,17 @@ def decode(w, pc):
         if value is not None:
             if op and cmode<14:value^=MASK
             return Instruction('VMOV_IMM',{'rd':rd,'low':value,'high':value if q else 0})
-    # SSHLL/USHLL and *2 select one source half and widen every lane.
+    # Non-saturating immediate shifts that widen or narrow vector lanes.
     # immh=0 belongs to modified immediates; immh<3>=1 is reserved.
-    if w&0x9f80fc00==0x0f00a400:
+    key=w&0xbf80fc00
+    if key in (0x0f008400,0x0f00a400,0x2f00a400):
         imm=(w>>16)&127
         if 8<=imm<64:
             bits=1<<(imm.bit_length()-1)
-            return Instruction('VSHLL',{'rd':rd,'rn':rn,'lane':bits//8,'shift':imm-bits,
-                'upper':bool(w&(1<<30)),'signed':not bool(w&(1<<29))})
+            args={'rd':rd,'rn':rn,'lane':bits//8,'upper':bool(w&(1<<30))}
+            if key==0x0f008400:
+                return Instruction('VSHRN',dict(args,shift=2*bits-imm))
+            return Instruction('VSHLL',dict(args,shift=imm-bits,signed=key==0x0f00a400))
     # AdvSIMD byte table lookup/extension (1–4 consecutive V registers).
     if w&0xbfe08c00==0x0e000000:
         return Instruction('VTABLE',{'rd':rd,'rn':rn,'rm':(w>>16)&31,

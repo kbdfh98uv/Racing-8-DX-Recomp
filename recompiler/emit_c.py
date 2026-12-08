@@ -143,6 +143,9 @@ def lower(ins):
     elif op=='VSHLL':
         out.append(f'aot_vec_widen_shift(c,{o["rd"]},{o["rn"]},{o["lane"]},'
                    f'{o["shift"]},{int(o["upper"])},{int(o["signed"])});')
+    elif op=='VSHRN':
+        out.append(f'aot_vec_narrow_shift(c,{o["rd"]},{o["rn"]},{o["lane"]},'
+                   f'{o["shift"]},{int(o["upper"])});')
     elif op=='VNARROW':
         kind=('XTN','SQXTN','UQXTN','SQXTUN').index(o['kind'])
         out.append(f'aot_vec_narrow(c,{o["rd"]},{o["rn"]},{o["lane"]},{int(o["upper"])},{kind});')
