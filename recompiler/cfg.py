@@ -175,7 +175,9 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 inline=prove_inline_link_literal(image,pc,ins.target,executable_pc,relocations)
                 if inline is not None:inline_link.append(inline)
             nonreturn=False
-            if ins.op=='BL' and inline is None and executable_pc(ins.target):
+            # Check the call site separately from the cached callee proof.
+            if (ins.op=='BL' and inline is None and executable_pc(ins.target)
+                    and not relocations.overlap(pc,4)):
                 if ins.target not in nonreturn_cache:
                     nonreturn_cache[ins.target]=closed_branch_region(image,ins.target,executable_pc,relocations)
                 nonreturn=nonreturn_cache[ins.target]

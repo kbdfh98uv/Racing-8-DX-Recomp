@@ -304,9 +304,13 @@ without claiming native semantics, and still block the emitter.
 The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and
 `branch_to_entry_candidates`. Origin labels are diagnostics, not resolved
 edges: a relocation-backed slot can change at runtime. Nonreturn proof
-accepts only bounded closed direct-branch/NOP regions with no calls,
-memory access, traps, or returns. A direct B to another known entry is
-only a tail-call candidate. No private Ghidra label alone is authoritative.
+accepts bounded closed regions of direct branches and a narrow scalar
+allowlist, with no relocations, nested calls, memory, traps, or returns.
+A direct B to another known entry is only a tail-call candidate. The
+FDE gap inventory keeps its original flow counts and breaks out gaps
+after proven nonreturning calls, inline link literals, self-branches and
+branch-to-entry candidates. This does not classify the gap as data or
+remove a root. No private Ghidra label alone is authoritative.
 
 The latest measured private audit at 4a15fdd discovered 906 switch sites,
 4,675,829 decoded slots and 34 unknown encoding occurrences; 66,390

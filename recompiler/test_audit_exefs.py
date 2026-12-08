@@ -158,6 +158,47 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([(g['start'],g['end']) for g in result['ranges']],
                          [(0,4),(8,12),(16,20),(28,32),(36,40)])
 
+    def test_fde_gap_inventory_exposes_boundary_evidence_only(self):
+        from audit_exefs import fde_gap_inventory
+        graph={'instructions':[dict(pc=0,op='BL',flow='call',target=12),
+                               dict(pc=12,op='B',flow='branch',target=12),
+                               dict(pc=24,op='BL',flow='call',target=32),
+                               dict(pc=32,op='B',flow='branch',target=44),
+                               dict(pc=44,op='RET',flow='return')],
+               'proven_nonreturn_calls':[dict(pc=0,target=12)],
+               'inline_link_literals':[dict(pc=24,literal=28)],
+               'function_entries':[0,12,44]}
+        inv=fde_gap_inventory(graph,[(0,48)])
+        self.assertEqual(inv['slots_by_previous_flow'],{'branch':4,'call':3})
+        self.assertEqual(inv['slots_by_boundary_evidence'],{'branch-to-entry-candidate':2,
+            'inline-link-literal':1,'proven-nonreturn-call':2,'self-branch':2})
+        self.assertEqual(inv['unclassified_slots'],7)
+        self.assertEqual([g['boundary_evidence'] for g in inv['ranges']],
+            ['proven-nonreturn-call','self-branch','inline-link-literal','branch-to-entry-candidate'])
+        # An independently rooted literal never gets a gap label.
+        graph['instructions'].insert(3,dict(pc=28,op='UNSUPPORTED',flow='unsupported'))
+        inv=fde_gap_inventory(graph,[(0,48)])
+        self.assertNotIn('inline-link-literal',inv['slots_by_boundary_evidence'])
+        self.assertEqual(inv['unclassified_slots'],6)
+
+    def test_strict_audit_keeps_fde_nonreturn_gaps_unclassified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); raw=bytearray(nso())
+            struct.pack_into('<4I',raw,0x100,0x94000002,0x1000,0x14000000,0xffffffff)
+            raw[0xa0:0xc0]=hashlib.sha256(raw[0x100:0x110]).digest()
+            (root/'main').write_bytes(raw)
+            index=root/'inputs'/'main'; index.mkdir(parents=True)
+            (index/'metadata.json').write_text(json.dumps(dict(module='main',
+                sha256_original=hashlib.sha256(raw).hexdigest())))
+            (index/'functions.tsv').write_text('address\tend_inferred\tend_fde_verified\n0\t10\t10\n')
+            report=audit(root,root_index=index.parent,strict_cfg=True)
+            mod=report['modules'][0]
+            self.assertEqual(mod['fde_range_coverage']['unclassified_inside'],2)
+            self.assertEqual(mod['fde_gap_inventory']['slots_by_boundary_evidence'],
+                {'proven-nonreturn-call':1,'self-branch':1})
+            self.assertFalse(report['coverage_complete'])
+            self.assertFalse(report['production_ready'])
+
     def test_candidate_entry_coverage(self):
         from audit_exefs import candidate_coverage
         graph={'instructions':[dict(pc=0,op='RET',operands={}),

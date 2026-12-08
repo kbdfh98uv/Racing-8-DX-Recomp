@@ -133,13 +133,28 @@ def fde_range_analysis(graph, ranges):
         if merged and lo<=merged[-1][1]:
             merged[-1]=(merged[-1][0],max(hi,merged[-1][1]))
         else:merged.append((lo,hi))
-    ins=graph['instructions'];idx=0;gaps=[];counts=Counter()
+    ins=graph['instructions'];idx=0;gaps=[];counts=Counter();evidence_counts=Counter()
+    nonreturn={site['pc'] for site in graph.get('proven_nonreturn_calls',())}
+    literals={site['literal'] for site in graph.get('inline_link_literals',())}
+    entries=graph.get('function_entries',()) # already sorted by discover()
     slots=inside=unsupported=0
     def record(start,end,previous):
         count=(end-start)//4
         boundary='range-start' if previous is None else previous.get('flow','unknown')
         counts[boundary]+=count
-        gaps.append(dict(start=start,end=end,slots=count,previous_flow=boundary))
+        evidence=boundary
+        if previous is not None:
+            if previous['pc'] in nonreturn:evidence='proven-nonreturn-call'
+            elif count==1 and start in literals:evidence='inline-link-literal'
+            elif previous.get('op')=='B':
+                target=previous['target']
+                if target==previous['pc']:evidence='self-branch'
+                else:
+                    at=bisect_left(entries,target)
+                    if at<len(entries) and entries[at]==target:evidence='branch-to-entry-candidate'
+        evidence_counts[evidence]+=count
+        gaps.append(dict(start=start,end=end,slots=count,previous_flow=boundary,
+                         boundary_evidence=evidence))
     for lo,hi in merged:
         slots+=(hi-lo)//4
         while idx<len(ins) and ins[idx]['pc']<lo:idx+=1
@@ -158,6 +173,7 @@ def fde_range_analysis(graph, ranges):
                   provenance='external-fde-ranges-not-code-classification')
     inventory=dict(ranges=gaps,unclassified_slots=sum(counts.values()),
                    slots_by_previous_flow=dict(sorted(counts.items())),
+                   slots_by_boundary_evidence=dict(sorted(evidence_counts.items())),
                    provenance='fde-gap-boundaries-not-data-classification')
     return coverage,inventory
 

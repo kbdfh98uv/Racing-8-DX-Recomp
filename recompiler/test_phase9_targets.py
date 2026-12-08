@@ -297,6 +297,15 @@ class Phase9TargetTests(unittest.TestCase):
         im.relocations=[dict(target=8,type=1027,symbol_index=0,addend=8)]
         self.assertFalse(discover(im)['proven_nonreturn_calls'])
 
+    def test_relocated_call_site_does_not_prove_nonreturn(self):
+        im=fixture([0x94000002,0xd65f03c0,0x14000000])
+        # Parsed bytes at the target still form a closed region, but a write
+        # overlapping the BL means the decoded call cannot prove its target.
+        im.relocations=[dict(target=0,type=1027,symbol_index=0,addend=8)]
+        graph=discover(im)
+        self.assertFalse(graph['proven_nonreturn_calls'])
+        self.assertIn(4,[i['pc'] for i in graph['instructions']])
+
     def test_indirect_origin_diagnostics_are_not_resolution(self):
         # ADR X1,0x100; LDR X3,[X1]; MOV X5,X3; BR X5.
         code=struct.pack('<4I',0x10000801,0xf9400023,0xaa0303e5,0xd61f00a0)
