@@ -51,7 +51,8 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x5e002000,'SHA1M'),(0x5e006000,'SHA256SU1'),(0x2e601c00,'BSL_8B'),
                           (0x0ea1b800,'FCVTZS_2S'),(0x2ea1b800,'FCVTZU_2S'),
                           (0x4ea1b800,'FCVTZS_4S'),(0x6ea1b800,'FCVTZU_4S'),
-                          (0x4ee1b800,'FCVTZS_2D'),(0x6ee1b800,'FCVTZU_2D')):
+                          (0x4ee1b800,'FCVTZS_2D'),(0x6ee1b800,'FCVTZU_2D'),
+                          (0x6e2088e7,'CMGE_ZERO_16B'),(0x6e208a10,'CMGE_ZERO_16B')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')
@@ -280,6 +281,29 @@ class Phase9TargetTests(unittest.TestCase):
         changed=words.copy();changed[3]=0x91040021;changed[4]=0x52800002
         changed[5]=0xb8a05823 # UXTW using bounded W0
         self.assertEqual(discover(make(changed))['recovered_switches'],expected)
+
+    def test_noncontiguous_guarded_switch(self):
+        # CMP W0,#2; B.HI case1; B table; two unrelated words;
+        # ADRP X1,0; MOV W4,W0; ADD X1,X1,#256;
+        # LDRSW X3,[X1,X4,LSL #2]; ADD X3,X3,X1; BR X3.
+        words=[0x7100081f,0x54000168,0x14000003,0xffffffff,0xffffffff,
+               0x90000001,0x2a0003e4,0x91040021,0xb8a47823,0x8b010063,
+               0xd61f0060,0xd65f03c0,0xd65f03c0,0xd65f03c0]
+        def make(ws):
+            code=struct.pack('<'+'I'*len(ws),*ws)
+            data=struct.pack('<iii',44-256,48-256,52-256)
+            return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                                   Segment('table',256,data,len(data),'r')])
+        expected=[dict(pc=40,targets=[44,48,52])]
+        im=make(words)
+        self.assertEqual(discover(im)['recovered_switches'],expected)
+        self.assertEqual(discover(im,extra_roots=(20,))['recovered_switches'],[])
+        bad=words.copy();bad[3]=0x14000002 # alternate independently seeded B to table
+        self.assertEqual(discover(make(bad),extra_roots=(12,))['recovered_switches'],[])
+        im.relocations=[dict(target=8,type=1027,symbol_index=0,addend=20)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+        bad=words.copy();bad[2]=0x94000003 # BL is never proof of ordinary guard path
+        self.assertEqual(discover(make(bad))['recovered_switches'],[])
 
     def test_shared_switch_requires_upper_half_proof(self):
         # MOV W0,W0; CMP W0,#2; B.HI case1; ADRP X1,0;

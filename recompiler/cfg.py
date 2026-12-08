@@ -111,6 +111,31 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations),
                 lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             if targets is not None:return targets
+        # A compiler may jump from the range guard to a shared local table
+        # sequence. Follow at most 16 unique predecessors, checking every
+        # edge and never crossing an independent entry or a call.
+        if (pc-4 not in seen or pc-8 not in seen or
+                seen[pc-4]['op']!='ADD_REG' or seen[pc-8]['op']!='LDR'):
+            return None
+        trace=[pc];visited={pc};cur=pc;direct_jump=False
+        if relocations.overlap(pc,4):return None
+        while len(trace)<16 and cur not in roots:
+            prev=predecessors.only(cur)
+            if prev is None or prev in visited or relocations.overlap(prev,4):break
+            ins=seen[prev];op=ins['op']
+            matching=tuple(e for e in _outgoing(edges[prev]) if e[0]==cur)
+            if op=='B' and matching==((cur,'branch'),):
+                direct_jump=True
+            elif (ins['flow']=='next' or op=='B.cond') and prev+4==cur and matching==((cur,'fallthrough'),):
+                pass
+            else:break
+            trace.append(prev);visited.add(prev);cur=prev
+            if direct_jump and op=='SUBS':
+                ordered=[seen[p] for p in reversed(trace)]
+                targets=recover_interleaved_switch(image,ordered,executable_pc,relocations,
+                    lambda reg:prove_address_before(cur,reg,seen,predecessors,roots,relocations=relocations),
+                    lambda reg:prove_zero_extended_before(cur,reg,seen,predecessors,roots,relocations=relocations))
+                if targets is not None:return targets
         return None
     def indirect_target(pc, predecessors):
         if relocations.overlap(pc,4):return None

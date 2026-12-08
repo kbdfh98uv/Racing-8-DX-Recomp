@@ -39,7 +39,8 @@ def relocated_readonly_pointer(image, va, relocations):
     idx=rel['symbol_index']
     if rel['type'] in (257,1025,1026) and 0<idx<len(image.symbols):
         s=image.symbols[idx]
-        if s['defined'] and 0<s['section']<0xff00 and (s['binding']==0 or s['visibility'] in (1,2,3)):
+        if (s['defined'] and 0<s['section']<0xff00 and s['type'] in (0,1,2) and
+                s['binding'] in (0,1,2) and (s['binding']==0 or s['visibility'] in (1,2,3))):
             return (s['value']+rel['addend'])&MASK
     return None
 
@@ -586,14 +587,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     arithmetic on a bounded index, unknown writes, mutable table reads, or
     ambiguous entry paths are permitted. The caller validates every edge.
     """
-    if not 5<=len(trace)<=11 or trace[0]['op']!='SUBS':return None
+    if not 5<=len(trace)<=16 or trace[0]['op']!='SUBS':return None
     cmp=trace[0]['operands'];index=cmp['rn']
     if cmp['rd']!=31 or index==31 or cmp['width'] not in (32,64):return None
-    # Stores without writeback and NOP preserve NZCV and the compared GPR.
+    # Stores without writeback, NOP and proven direct B preserve NZCV
+    # and the compared GPR. The CFG caller checks the exact branch edge.
     guard_pos=1
-    while guard_pos<=3 and trace[guard_pos]['op'] in ('NOP','STR','STP'):
+    while guard_pos<=3 and trace[guard_pos]['op'] in ('NOP','B','STR','STP'):
         i=trace[guard_pos]
-        if i['op']!='NOP' and i['operands'].get('mode',2) not in (0,2):return None
+        if i['op'] in ('STR','STP') and i['operands'].get('mode',2) not in (0,2):return None
         guard_pos+=1
     if guard_pos>=len(trace)-3 or trace[guard_pos]['op']!='B.cond':return None
     guard=trace[guard_pos]['operands']
@@ -616,7 +618,7 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     bases={};clobbered=set()
     for ins in trace[guard_pos+1:-3]:
         op=ins['op'];o=ins['operands']
-        if op=='NOP':continue
+        if op in ('NOP','B'):continue
         if op not in ('ADR','ADRP','ADD','ORR_REG','ORR_IMM','MOVZ','MOVN'):return None
         rd=o['rd']
         if rd==31:return None
