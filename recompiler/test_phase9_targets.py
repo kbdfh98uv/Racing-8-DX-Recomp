@@ -328,6 +328,54 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(result['recovered_indirect'],[])
         self.assertIn(dict(pc=4,target=None,kind='indirect'),result['unresolved'])
 
+    def test_retracted_destinations_do_not_inherit_incoming_registers(self):
+        def adr(pc, dest, reg):
+            imm=(dest-pc)&((1<<21)-1)
+            return 0x10000000|((imm&3)<<29)|((imm>>2)<<5)|reg
+        def branch(pc, dest):
+            return 0x14000000|(((dest-pc)//4)&((1<<26)-1))
+        def br(reg):
+            return 0xd61f0000|(reg<<5)
+        words=[0xd65f03c0]*26
+        for pc,word in {
+            0:adr(0,32,3), 4:adr(4,40,4), 8:br(3), 32:br(4),
+            64:adr(64,80,6), 68:br(6), 80:adr(80,96,7), 84:br(7),
+            96:adr(96,40,4), 100:branch(100,8),
+        }.items():
+            words[pc//4]=word
+        im=fixture(words)
+        # Without the late path, PC 32 legitimately inherits X4 from PC 8.
+        known=discover(im)
+        self.assertEqual(known['recovered_indirect'],[dict(pc=8,target=32),dict(pc=32,target=40)])
+        # The path via 64 -> 80 -> 96 joins PC 8 without defining X3. It
+        # still defines the same X4, so a one-pass check against the old
+        # predecessor map would incorrectly keep the edge from PC 32.
+        g=discover(im,extra_roots=(64,),diagnostics=True)
+        self.assertEqual(g['recovered_indirect'],[dict(pc=68,target=80),dict(pc=84,target=96)])
+        self.assertIn(dict(pc=8,target=None,kind='indirect'),g['unresolved'])
+        self.assertIn(dict(pc=32,target=None,kind='indirect'),g['unresolved'])
+        self.assertIn(dict(pc=32,kind='indirect',origin='incoming-register',register=4),
+                      g['indirect_sites'])
+        self.assertTrue({32,40}.issubset(i['pc'] for i in g['instructions']))
+
+        # Each chain node sets up the destination two jumps ahead; losing
+        # its predecessor invalidates one more edge per round. Check that
+        # the bounded fallback preserves decoded code but not stale facts.
+        chain=[0xd65f03c0]*64
+        layout={0:adr(0,32,3),4:adr(4,48,4),8:br(3),144:adr(144,160,16),
+                148:br(16),160:adr(160,192,17),164:br(17),192:adr(192,48,4),196:branch(196,8)}
+        for i in range(5):
+            pc=32+16*i
+            layout.update({pc:adr(pc,pc+32,5+i),pc+4:br(4+i)})
+        for pc,word in layout.items():
+            chain[pc//4]=word
+        im=fixture(chain)
+        self.assertEqual(len(discover(im)['recovered_indirect']),6)
+        g=discover(im,extra_roots=(144,),diagnostics=True)
+        self.assertFalse(g['recovered_indirect'])
+        self.assertEqual(len(g['indirect_sites']),8)
+        self.assertTrue({32,48,64,80,96,112,144,160,192}.issubset(i['pc'] for i in g['instructions']))
+
     def test_inline_literal_indirect_link_and_stack_store(self):
         # BL+8; literal; LDR W0,[LR]; SXTW; ADD; STP X0,X1,[SP,#-16]!;
         # BLR X3; RET. BLR stays unresolved.

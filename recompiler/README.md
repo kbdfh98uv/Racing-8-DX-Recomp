@@ -298,7 +298,9 @@ compare followed by a 64-bit index load, all known incoming paths must
 prove the upper half zero via a 32-bit defining write. Without this proof,
 or with a mutable/relocated table, invalid destination, excessive budget
 or alternate entry, the site stays unresolved. The final graph is checked
-again after discovery. Additional fallthrough encodings are classified
+again after discovery. Withdrawn destinations remain possible entries, but
+other proofs can no longer inherit their incoming register facts. Additional
+fallthrough encodings are classified
 without claiming native semantics, and still block the emitter.
 
 Bounded indirect-target proof accepts either register from a 64-bit

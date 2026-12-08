@@ -217,26 +217,30 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                     for target in targets:add(pc,target,'branch')
                     added=True
         if not added:break
-    # A newly discovered edge can add a predecessor in the middle of an
-    # earlier trace. Revalidate every recovered fact on the final graph.
-    # Retain discovered code as conservative extra entries, but do not claim
-    # a stale inferred edge is authoritative.
+    # Preserve code discovered through a withdrawn edge, but treat its
+    # destination as an independent possible entry. Other proofs must not
+    # inherit register facts through that discarded path. Use the original
+    # predecessor superset in each round; removals cannot turn a failure into
+    # a new proof here. Rebuild the index once for the final graph below.
+    families=((recovered,indirect_target,True),(recovered_tables,switch_targets,False),
+              (recovered_sets,indirect_set,False))
     retracted=False
-    for pc,dst in list(recovered.items()):
-        if indirect_target(pc,predecessors)!=dst:
-            edges[pc]=[e for e in _outgoing(edges[pc]) if e[1]=='fallthrough' or e[0]!=dst]
-            del recovered[pc]
-            retracted=True
-    for pc,targets in list(recovered_tables.items()):
-        if switch_targets(pc,predecessors)!=targets:
-            edges[pc]=[e for e in _outgoing(edges[pc]) if e[1]!='branch' or e[0] not in targets]
-            del recovered_tables[pc]
-            retracted=True
-    for pc,targets in list(recovered_sets.items()):
-        if indirect_set(pc,predecessors)!=targets:
-            edges[pc]=[e for e in _outgoing(edges[pc]) if e[1]=='fallthrough' or e[0] not in targets]
-            del recovered_sets[pc]
-            retracted=True
+    max_rechecks=4
+    for attempt in range(max_rechecks+1):
+        withdrawn=set()
+        for candidates,prove,single in families:
+            for pc,old in list(candidates.items()):
+                # Bound adversarial cascades: if root growth keeps invalidating
+                # proofs, drop remaining indirect edges rather than assume them.
+                if attempt<max_rechecks and prove(pc,predecessors)==old:continue
+                targets={old} if single else set(old)
+                edges[pc]=[e for e in _outgoing(edges[pc]) if e[1]=='fallthrough' or e[0] not in targets]
+                del candidates[pc]
+                withdrawn.update(targets)
+        if not withdrawn:break
+        retracted=True
+        if withdrawn.issubset(roots):break
+        roots.update(withdrawn)
     resolved_pcs=recovered.keys()|recovered_tables.keys()|recovered_sets.keys()
     unresolved=[u for u in unresolved if not (u['pc'] in resolved_pcs and u['kind'] in ('indirect','indirect_call'))]
     # The final discovery round added no edges. Reuse its index unless
