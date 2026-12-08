@@ -246,6 +246,20 @@ _ADDRESS_RD_OPS=frozenset((
 ))
 _ADDRESS_NO_GPR_WRITE=frozenset(('NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN'))
 
+def _masked_pointer_count(pc, load, seen, predecessors, roots, relocations):
+    # Accept only a mask on the sole fallthrough arm directly into an
+    # eight-byte indexed load. Small nonnegative results are unchanged
+    # by the architectural zero/sign-extension choices.
+    if (load.get('amount')!=3 or load['rm']==31 or
+            load.get('option') not in (2,3,6,7) or pc in roots):return None
+    parents=predecessors.get(pc,())
+    if len(parents)!=1 or parents[0]!=pc-4 or relocations.overlap(pc-4,4):return None
+    mask=seen[pc-4]
+    if mask['op']!='AND_IMM' or mask['flow']!='next':return None
+    out=mask['operands'];bits=out['imm']
+    if out['rd']!=load['rm'] or bits not in (1,3,7,15):return None
+    return bits+1
+
 def prove_address_before(pc, reg, seen, predecessors, roots, budget=256, *, relocations=None, image=None):
     answers=prove_address_set_before(pc,reg,seen,predecessors,roots,budget,max_targets=1,
                                      relocations=relocations,image=image)
@@ -302,7 +316,11 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                     and o['bytes']==8 and not o.get('signed',False)):
                 if op=='LDR_LITERAL':
                     slots=[o['address']]
-                elif o.get('mode',2) in (0,2) and 'rm' not in o and o['rn']!=31:
+                elif o.get('mode',2) in (0,2) and o['rn']!=31:
+                    count=1; indexed='rm' in o
+                    if indexed:
+                        count=_masked_pointer_count(prev,o,seen,predecessors,roots,relocations)
+                        if count is None:return None
                     allowance=min(load_budget,budget-work)
                     if allowance<=0:return None
                     work+=allowance
@@ -312,6 +330,10 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                                                     _load_depth=_load_depth-1)
                     if bases is None:return None
                     slots=[(base+o['offset'])&MASK for base in bases]
+                    if indexed:
+                        work+=len(slots)*count
+                        if work>budget or any(va%8 or va+8*count>MASK+1 for va in slots):return None
+                        slots=[va+8*i for va in slots for i in range(count)]
                     if op=='LDP':
                         # A pair still reads both words. Require one aligned,
                         # immutable backing span even if only one word is a

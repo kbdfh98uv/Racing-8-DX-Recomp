@@ -305,6 +305,9 @@ Bounded indirect-target proof accepts either register from a 64-bit
 offset-mode `LDP` when the full pair is aligned and backed by one
 immutable data segment, and the selected word has an exact relocation.
 Writeback, writable data and unproven incoming paths remain unresolved.
+A sole fallthrough from a small contiguous index mask can also bound an
+eight-byte indexed pointer load. All candidate table words must be backed,
+immutable and exactly relocated; partial tables never resolve the branch.
 
 The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and
 `branch_to_entry_candidates`. Origin labels are diagnostics, not resolved

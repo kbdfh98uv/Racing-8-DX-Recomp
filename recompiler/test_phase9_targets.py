@@ -102,6 +102,35 @@ class Phase9TargetTests(unittest.TestCase):
             self.assertFalse(g['recovered_target_sets'])
             self.assertFalse(g['recovered_indirect'])
 
+    def test_masked_readonly_pointer_table(self):
+        # ADR X1,0x100; AND W2,W0,#3; LDR X3,[X1,W2,UXTW #3]; BR X3.
+        words=[0x10000801,0x12000402,0xf8625823,0xd61f0060]+[0xd65f03c0]*4
+        rels=[dict(target=0x100+8*i,type=1027,symbol_index=0,addend=16+4*i) for i in range(4)]
+        def make(ws=words,records=rels,flags='r',size=32):
+            im=fixture(ws); im.segments[1]=Segment('targets',0x100,bytes(size),size,flags)
+            im.relocations=records
+            return im
+        g=discover(make())
+        self.assertEqual(g['recovered_target_sets'],[dict(pc=12,targets=[16,20,24,28])])
+        self.assertNotIn(dict(pc=12,target=None,kind='indirect'),g['unresolved'])
+        g=discover(make(records=[dict(r,addend=16) for r in rels]))
+        self.assertEqual(g['recovered_indirect'],[dict(pc=12,target=16)])
+        def unresolved(im, **kw):
+            g=discover(im,**kw)
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertFalse(g['recovered_indirect'])
+            self.assertIn(dict(pc=12,target=None,kind='indirect'),g['unresolved'])
+        unresolved(make(),extra_roots=(8,))
+        unresolved(make(flags='rw'))
+        unresolved(make(size=24))
+        unresolved(make(records=rels[:-1]))
+        unresolved(make(records=rels+[dict(rels[-1])]))
+        unresolved(make(records=rels[:-1]+[dict(rels[-1],addend=0x100)]))
+        unresolved(make(records=rels+[dict(rels[-1],target=4)]))
+        for new_and in (0xd503201f,0x12001002,0x12000401):
+            unresolved(make(ws=words[:1]+[new_and]+words[2:]))
+        unresolved(make(ws=words[:2]+[0xf8624823]+words[3:]))
+
     def test_joined_readonly_pair_load_targets(self):
         # CBZ W0,12; ADR X1,0x100; B 16; ADR X1,0x110;
         # LDP X3,X4,[X1]; BR X4; MOV X0,#1; RET; MOV X0,#2; RET.
