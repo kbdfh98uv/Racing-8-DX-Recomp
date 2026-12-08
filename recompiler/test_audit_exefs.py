@@ -11,6 +11,23 @@ from audit_exefs import audit
 from test_inspect_image import nso
 
 class AuditTests(unittest.TestCase):
+    def test_report_stream_preserves_exact_json_and_bounds_writes(self):
+        from audit_exefs import write_report
+        class Collector:
+            def __init__(self):
+                self.chunks=[]
+            def write(self, data):
+                self.chunks.append(data)
+        report=dict(status='provisión',samples=[dict(pc=i,kind='indirect',target=None)
+                                                 for i in range(3000)],done=False)
+        stream=Collector()
+        write_report(report,stream)
+        expected=json.dumps(report,sort_keys=True,indent=2)+'\n'
+        self.assertEqual(''.join(stream.chunks),expected)
+        self.assertGreater(len(stream.chunks),2)
+        self.assertLess(max(map(len,stream.chunks)),len(expected)//3)
+        self.assertEqual(stream.chunks[-1],'\n')
+
     def test_complete_inventory_even_when_one_module_is_invalid(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

@@ -5,10 +5,12 @@ import argparse
 import csv
 import hashlib
 import struct
+import sys
 from collections import Counter
 from array import array
 from bisect import bisect_left, bisect_right
 import json
+from itertools import islice
 from pathlib import Path
 from inspect_image import ImageError, LIMIT, parse, require
 from cfg import discover, coverage_summary
@@ -328,6 +330,16 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             report['relocation_preflight']=dict(status='blocked',error=str(exc))
     return report
 
+def write_report(report, stream):
+    """Write the same indented JSON without materializing it all at once."""
+    chunks=json.JSONEncoder(sort_keys=True,indent=2).iterencode(report)
+    # Coalesce small encoder tokens to avoid one stream write per token.
+    while True:
+        batch=list(islice(chunks,4096))
+        if not batch:break
+        stream.write(''.join(batch))
+    stream.write('\n')
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--exefs',required=True,type=Path)
@@ -343,7 +355,7 @@ def main():
     if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
     try:
         result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry)
-        print(json.dumps(result,sort_keys=True,indent=2))
+        write_report(result,sys.stdout)
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')
 
