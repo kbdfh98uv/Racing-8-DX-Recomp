@@ -558,7 +558,7 @@ def decode(w, pc):
                     return Instruction('VUMOV',{'rd':rd,'rn':rn,'lane':size,'index':lane})
                 if key==0x0e001c00 and q:
                     return Instruction('VINS',{'rd':rd,'rn':rn,'lane':size,'index':lane})
-    # LD1/ST1 single lane, LD1R and LD1/ST1 contiguous register lists.
+    # LD1/ST1 lane/list, LD1R, and interleaved ST2 stores.
     # The post-index register field is reserved zero without writeback.
     key=w&0xbf200000
     if key in (0x0c000000,0x0d000000):
@@ -570,6 +570,8 @@ def decode(w, pc):
                 count={7:1,10:2,6:3,2:4}.get((w>>12)&15)
                 if count:
                     return Instruction('VSTRUCT',dict(args,kind='list',bytes=8<<q,count=count))
+                if (w>>12)&15==8 and not load and (q or sz<3):
+                    return Instruction('VSTRUCT',dict(args,kind='st2',bytes=8<<q,count=2,lane=1<<sz))
             else:
                 opcode=(w>>13)&7
                 if opcode==0:

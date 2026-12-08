@@ -1679,6 +1679,19 @@ static inline void aot_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t
     if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||addr-c->mem_base_vaddr>c->mem_size-size){c->halted=2;return;}
     memcpy(c->mem+(addr-c->mem_base_vaddr),&value,size);
 }
+/* ST2 writes lane 0 of both registers, then lane 1, and so on.
+ * Keep element-sized accesses (including callbacks), preserve a successfully
+ * written prefix on a fault, and let the caller commit writeback on success. */
+static inline int aot_store_interleaved_pair(GuestContext*c,uint64_t addr,unsigned rt,
+                                             unsigned total,unsigned lane) {
+    const unsigned next=(rt+1)&31;
+    for(unsigned i=0;i<total/lane;++i){
+        aot_store(c,addr,lane,aot_lane(c->vreg[rt],lane,i));if(c->halted)return 0;
+        aot_store(c,addr+lane,lane,aot_lane(c->vreg[next],lane,i));if(c->halted)return 0;
+        addr+=2*lane;
+    }
+    return 1;
+}
 static inline uint64_t aot_excl_load(GuestContext*c,uint64_t addr,unsigned size) {
     const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
     if(!h||!h->excl_load||(addr&(size-1))){c->halted=2;return 0;}

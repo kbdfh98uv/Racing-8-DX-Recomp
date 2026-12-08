@@ -10,9 +10,8 @@ from aarch64 import Instruction, decode
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
-    0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',
     0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
-    0x0c000800:'ST4_2S',0x4c008000:'ST2_16B',
+    0x0c000800:'ST4_2S',
     0x0c408800:'LD2_2S',
     0x0ea1b800:'FCVTZS_2S',0x2ea1b800:'FCVTZU_2S',
     0x4ea1b800:'FCVTZS_4S',0x6ea1b800:'FCVTZU_4S',
