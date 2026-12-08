@@ -263,6 +263,15 @@ def decode(w, pc):
     if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):
         direction='to_gpr' if key in (0x9e660000,0x1e260000) else 'from_gpr' if key in (0x9e670000,0x1e270000) else 'scalar'
         return Instruction('FMOV_BITS',{'rd':rd,'rn':rn,'width':64 if key in (0x9e660000,0x9e670000,0x1e604000) else 32,'direction':direction})
+    # Reverse the order of lanes within 16/32/64-bit groups, not the
+    # bytes within a lane. Equal or wider lanes are reserved encodings.
+    key=w&0xbf3ffc00
+    group={0x0e201800:2,0x2e200800:4,0x0e200800:8}.get(key)
+    if group is not None:
+        lane=1<<((w>>22)&3)
+        if lane<group:
+            return Instruction('VREV',{'rd':rd,'rn':rn,'bytes':16 if w&(1<<30) else 8,
+                                       'group':group,'lane':lane})
     # SIMD logical and lane-wise integer operations. Q=0 clears high half.
     key=w&0xbfe0fc00
     logical={0x0e201c00:'AND',0x0ea01c00:'ORR',0x2e201c00:'EOR',0x0e601c00:'BIC',

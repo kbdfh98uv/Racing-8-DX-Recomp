@@ -581,6 +581,21 @@ static inline void aot_vec_permute(GuestContext*c,unsigned rd,unsigned rn,unsign
     memcpy(c->vreg[rd],result,sizeof result);
 #endif
 }
+static inline void aot_vec_reverse(GuestContext*c,unsigned rd,unsigned rn,unsigned total,
+                                   unsigned group,unsigned lane) {
+    // Reverse element indices by flipping their group-relative bits.
+    // All swaps stay inside a 64-bit half; the AOT constants eliminate
+    // unused stages and allow native byte-swap/rotate/shuffle lowering.
+    const unsigned perm=group-lane;
+    for(unsigned i=0;i<total/8;++i){
+        uint64_t x=c->vreg[rn][i];
+        if(perm&1)x=((x&UINT64_C(0x00ff00ff00ff00ff))<<8)|((x>>8)&UINT64_C(0x00ff00ff00ff00ff));
+        if(perm&2)x=((x&UINT64_C(0x0000ffff0000ffff))<<16)|((x>>16)&UINT64_C(0x0000ffff0000ffff));
+        if(perm&4)x=(x<<32)|(x>>32);
+        c->vreg[rd][i]=x;
+    }
+    if(total==8)c->vreg[rd][1]=0;
+}
 static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned op) {
     uint64_t result[2]={0,0};
     for(unsigned i=0;i<total/8;++i){

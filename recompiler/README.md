@@ -336,6 +336,11 @@ The 64-bit forms clear the upper half of the vector register. These
 forms are no longer counted as known-but-unlowered by the strict audit
 ([encoding fixtures](https://github.com/llvm/llvm-project/blob/main/llvm/test/MC/AArch64/neon-bitwise-instructions.s)).
 
+NEON `REV16`, `REV32` and `REV64` also have native lowering for their
+valid element arrangements. They reverse lane order within each group
+without byte-swapping the lanes themselves
+([Arm Neon intrinsics reference](https://arm-software.github.io/acle/neon_intrinsics/advsimd.html#reverse-elements)).
+
 The latest measured private audit at 4a15fdd discovered 906 switch sites,
 4,675,829 decoded slots and 34 unknown encoding occurrences; 66,390
 register-transfer sites remain unresolved. See the canonical roadmap for

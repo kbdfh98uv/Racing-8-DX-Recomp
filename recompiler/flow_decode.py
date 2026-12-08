@@ -13,7 +13,6 @@ _FP_BIN={0x1e204800:'FMAX',0x1e205800:'FMIN',0x1e206800:'FMAXNM',
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
-    0x4ea00800:'REV64_4S',0x6e200800:'REV32_16B',
     0x4ea0d800:'FCMEQ_ZERO_4S',0x4ea09800:'CMEQ_ZERO_4S',
     0x6ee0f800:'FNEG_2D',0x4e61d800:'SCVTF_2D',
     0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',

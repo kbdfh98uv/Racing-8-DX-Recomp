@@ -225,6 +225,57 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_vector_reverse_native(self):
+        import random
+        from aarch64 import decode
+        from cfg import coverage_summary,discover
+        forms=[];words=[]
+        for base,group in ((0x0e201800,2),(0x2e200800,4),(0x0e200800,8)):
+            for q in (0,1):
+                for size in range(4):
+                    lane=1<<size
+                    for rd,rn in ((0,1),(1,1),(31,31)):
+                        word=base|(q<<30)|(size<<22)|(rn<<5)|rd
+                        decoded=decode(word,0)
+                        if lane>=group:
+                            self.assertEqual(decoded.op,'UNSUPPORTED')
+                            continue
+                        self.assertEqual(decoded.op,'VREV')
+                        self.assertEqual(decoded.operands,dict(rd=rd,rn=rn,bytes=8<<q,group=group,lane=lane))
+                        forms.append((len(words)*4,8<<q,group,lane,rd,rn))
+                        words.extend((word,0xd65f03c0))
+        im=image(words);roots=[f[0] for f in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        rng=random.Random(0x524556)
+        samples=[bytes(range(16)),bytes(16),bytes([255])*16]
+        samples += [rng.getrandbits(128).to_bytes(16,'little') for _ in range(32)]
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-Wall','-Wextra','-Werror',
+                    '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,total,group,lane,rd,rn in forms:
+                    for sample in samples:
+                        c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=(1<<64)-1
+                        c.n=1;c.z=1;c.c=0;c.v=1;c.fpsr=0x08000010
+                        c.vreg[rd][0]=c.vreg[rd][1]=(1<<64)-1
+                        c.vreg[rn][0],c.vreg[rn][1]=struct.unpack('<QQ',sample)
+                        output=bytearray()
+                        for start in range(0,total,group):
+                            lanes=[sample[i:i+lane] for i in range(start,start+group,lane)]
+                            output.extend(b''.join(reversed(lanes)))
+                        before=[tuple(v) for v in c.vreg]
+                        before[rd]=struct.unpack('<QQ',bytes(output).ljust(16,b'\0'))
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual([tuple(v) for v in c.vreg],before,(total,group,lane,rd,rn,sample))
+                        self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                         (0x30000,0,0,1,1,0,1,0x08000010))
+
     def test_vector_compare_native(self):
         import random
         forms=[];words=[]

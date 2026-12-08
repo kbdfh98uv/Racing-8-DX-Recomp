@@ -151,6 +151,8 @@ def lower(ins):
     elif op=='VMINMAX':
         kind=('SMAX','SMIN','UMAX','UMIN').index(o['kind'])
         out.append(f'aot_vec_minmax(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VREV':
+        out.append(f'aot_vec_reverse(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["group"]},{o["lane"]});')
     elif op=='VUNARY':
         kind=('ABS','NEG','CNT','NOT','CLZ','CLS').index(o['kind'])
         out.append(f'aot_vec_unary(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{kind});')
