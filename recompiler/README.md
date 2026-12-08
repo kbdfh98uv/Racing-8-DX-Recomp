@@ -292,6 +292,12 @@ NZCV to decide whether to compare or install their literal NZCV; the skipped
 comparison does not touch FPSR or evaluate its inputs. Evaluated operations
 retain the existing fail-closed limits for non-default FPCR and subnormals.
 
+The Advanced SIMD AES round and column instructions (AESE, AESD, AESMC,
+AESIMC) use [Intel AES-NI](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=140)
+when available. The default compiler ISA remains x86-64; other hosts use
+fixed-loop byte arithmetic without data-indexed lookup tables. The flag
+`KART_AOT_DISABLE_AESNI` allows the portable path to be tested on AES-NI hosts.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

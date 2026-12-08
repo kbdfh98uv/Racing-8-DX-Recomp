@@ -183,6 +183,10 @@ def decode(w, pc):
         opc=(w>>22)&3; size=1<<((w>>30)&3)
         if opc<2 or size<4 or (size==4 and opc==2):
             return Instruction('LDR' if opc else 'STR',{'rt':rd,'rn':rn,'bytes':size,'offset':((w>>10)&0xfff)*size,'signed':opc>=2,'width':64 if size==8 or opc==2 else 32})
+    # Armv8 Advanced SIMD AES transforms, one full 128-bit state.
+    key=w&0xfffffc00
+    if key in (0x4e284800,0x4e285800,0x4e286800,0x4e287800):
+        return Instruction('VAES',{'rd':rd,'rn':rn,'kind':((w>>12)&7)-4})
     # NEON FP32/FP64 arithmetic (vector encodings independently assembled).
     key=w&0xbfa0fc00
     vector_fp={0x0e20d400:'FADD',0x0ea0d400:'FSUB',0x2e20dc00:'FMUL',0x2e20fc00:'FDIV'}

@@ -78,6 +78,8 @@ def lower(ins):
     elif op=='SHIFT_VAR':
         w=o['width']
         out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
+    elif op=='VAES':
+        out.append(f'aot_vec_aes(c,{o["rd"]},{o["rn"]},{o["kind"]});')
     elif op in ('VFP_BINARY','VFP_SQRT'):
         kind=4 if op=='VFP_SQRT' else ('FADD','FSUB','FMUL','FDIV').index(o['kind'])
         out.append(f'if(!aot_vec_fp(c,{o["rd"]},{o["rn"]},{o.get("rm",0)},{o["width"]},{o["bytes"]},{kind})){{return;}}')

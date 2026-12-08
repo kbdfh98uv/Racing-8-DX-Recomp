@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <xmmintrin.h>
 #include <emmintrin.h>
+#include <wmmintrin.h>
 typedef struct {
     uint64_t x[32], pc;
     uint8_t n,z,c,v;
@@ -673,6 +674,90 @@ static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsign
                   op==4?b^((a^b)&d):d^((a^d)&(op==5?b:~b));
     }
     memcpy(c->vreg[rd],result,sizeof result);
+}
+/* Advanced SIMD AES transforms. The baseline fallback has fixed loops
+ * and no state- or key-indexed tables. The accelerated functions require
+ * AES-NI but do not raise the generated module's x86-64 ISA baseline. */
+static inline uint8_t aot_aes_xtime(uint8_t x) {
+    return (uint8_t)(((unsigned)x<<1)^(0x1b&(0u-((unsigned)x>>7))));
+}
+static inline uint8_t aot_aes_mul(uint8_t x,uint8_t y) {
+    uint8_t product=0;
+    for(unsigned i=0;i<8;++i){
+        product^=x&(uint8_t)(0u-(y&1u));
+        x=aot_aes_xtime(x);
+        y>>=1;
+    }
+    return product;
+}
+static inline uint8_t aot_aes_inverse(uint8_t x) {
+    // Successive exponents 1,3,7,...,127, then square to get x^254.
+    uint8_t t=x;
+    for(unsigned i=0;i<6;++i)t=aot_aes_mul(aot_aes_mul(t,t),x);
+    return aot_aes_mul(t,t);
+}
+static inline uint8_t aot_aes_rotl(uint8_t x,unsigned n) {
+    return (uint8_t)(((unsigned)x<<n)|(x>>(8-n)));
+}
+static inline uint8_t aot_aes_sub(uint8_t x,int inverse) {
+    if(inverse)return aot_aes_inverse(aot_aes_rotl(x,1)^aot_aes_rotl(x,3)^aot_aes_rotl(x,6)^0x05);
+    x=aot_aes_inverse(x);
+    return (uint8_t)(x^aot_aes_rotl(x,1)^aot_aes_rotl(x,2)^aot_aes_rotl(x,3)^aot_aes_rotl(x,4)^0x63);
+}
+static inline void aot_aes_mix(uint8_t out[16],const uint8_t src[16],int inverse) {
+    for(unsigned i=0;i<16;i+=4){
+        uint8_t a=src[i],b=src[i+1],c=src[i+2],d=src[i+3];
+        if(inverse){
+            const uint8_t u=aot_aes_xtime(aot_aes_xtime(a^c));
+            const uint8_t v=aot_aes_xtime(aot_aes_xtime(b^d));
+            a^=u;b^=v;c^=u;d^=v;
+        }
+        const uint8_t sum=a^b^c^d;
+        out[i]=a^sum^aot_aes_xtime(a^b);
+        out[i+1]=b^sum^aot_aes_xtime(b^c);
+        out[i+2]=c^sum^aot_aes_xtime(c^d);
+        out[i+3]=d^sum^aot_aes_xtime(d^a);
+    }
+}
+#if !defined(KART_AOT_DISABLE_AESNI)
+__attribute__((target("aes")))
+static inline __m128i aot_aes_round_native(__m128i state,__m128i key,int inverse) {
+    const __m128i x=_mm_xor_si128(state,key),z=_mm_setzero_si128();
+    return inverse?_mm_aesdeclast_si128(x,z):_mm_aesenclast_si128(x,z);
+}
+__attribute__((target("aes")))
+static inline __m128i aot_aes_mix_native(__m128i x,int inverse) {
+    if(inverse)return _mm_aesimc_si128(x);
+    const __m128i z=_mm_setzero_si128();
+    // Undo the substitutions and row shifts before the full forward round.
+    return _mm_aesenc_si128(_mm_aesdeclast_si128(x,z),z);
+}
+#endif
+static inline void aot_vec_aes(GuestContext*c,unsigned rd,unsigned rn,unsigned op) {
+#if !defined(KART_AOT_DISABLE_AESNI)
+    if(__builtin_cpu_supports("aes")){
+        __m128i src,out;
+        memcpy(&src,c->vreg[rn],16);
+        if(op<2){
+            __m128i state;
+            memcpy(&state,c->vreg[rd],16);
+            out=aot_aes_round_native(state,src,op==1);
+        }else out=aot_aes_mix_native(src,op==3);
+        memcpy(c->vreg[rd],&out,16);
+        return;
+    }
+#endif
+    uint8_t src[16],out[16];
+    memcpy(src,c->vreg[rn],16);
+    if(op<2){
+        uint8_t state[16];
+        memcpy(state,c->vreg[rd],16);
+        for(unsigned col=0;col<4;++col)for(unsigned row=0;row<4;++row){
+            const unsigned from=4*((col+(op==0?row:4-row))&3)+row;
+            out[4*col+row]=aot_aes_sub(state[from]^src[from],op==1);
+        }
+    }else aot_aes_mix(out,src,op==3);
+    memcpy(c->vreg[rd],out,16);
 }
 /* Scalar default-FPCR arithmetic. SSE2 is part of x86-64 baseline.
  * Explicit asm prevents optimization from changing exception/rounding behavior.

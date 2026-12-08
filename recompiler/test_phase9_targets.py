@@ -22,8 +22,7 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x6ee0f800,'FNEG_2D'),
                           (0x4e61d800,'SCVTF_2D'),(0x0c9f8800,'ST2_2S_POST'),
                           (0x0c008800,'ST2_2S'),(0x4c408c00,'LD2_2D'),
-                          (0x4c408000,'LD2_16B'),(0x4e284800,'AESE'),
-                          (0x4e285800,'AESD'),(0x4e286800,'AESMC'),(0x4e287800,'AESIMC'),
+                          (0x4c408000,'LD2_16B'),
                           (0x0ee0e000,'PMULL_1D'),(0x1ac04000,'CRC32B'),
                           (0x9ac04c00,'CRC32X'),(0x1ac05000,'CRC32CB'),
                           (0x9ac05c00,'CRC32CX'),
@@ -67,7 +66,7 @@ class Phase9TargetTests(unittest.TestCase):
                 self.scans+=1
                 return super().__iter__()
         for words,scans in (([0xd503201f,0xd65f03c0],1),
-                            ([0x4e284800,0xffffffff,0xd65f03c0],2)):
+                            ([0x6ea1d800,0xffffffff,0xd65f03c0],2)):
             image=fixture(words)
             graph=discover(image,extra_roots=tuple(range(0,len(words)*4,4)))
             graph['instructions']=instructions=Counted(graph['instructions'])
