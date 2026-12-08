@@ -7,10 +7,11 @@ No runtime opcode decoding, interpreter or JIT.
 import argparse
 import hashlib
 import json
+from itertools import islice
 from pathlib import Path
 import shutil
 from inspect_image import parse, require, ImageError, LIMIT
-from cfg import discover
+from cfg import DEFAULT_MAX_INSTRUCTIONS, discover
 from aarch64 import MASK
 
 def u(n): return f'UINT64_C(0x{n&MASK:x})'
@@ -455,9 +456,13 @@ def native_regions(graph,enabled):
             regions.append([block]);count=len(pcs);starts={pcs[0]}
     return regions
 
-def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True, local_chains=False):
-    graph=discover(image,extra_roots=roots)
-    require(not graph['unsupported'],'unsupported reachable instructions: '+', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in graph['instructions'] if i['op']=='UNSUPPORTED'))
+def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
+             local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS):
+    graph=discover(image,max_instructions=max_instructions,extra_roots=roots)
+    if graph['unsupported']:
+        bad=(i for i in graph['instructions'] if i['op']=='UNSUPPORTED')
+        examples=', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in islice(bad,8))
+        require(False,f'unsupported reachable instructions ({graph["unsupported"]}); first at most 8: '+examples)
     for e in graph['unresolved']:
         require(e['target'] is None or e['kind'] in ('call','branch'),f'fallthrough outside executable range at {e["pc"]:#x}')
     code=['/* Generated deterministically. Do not edit. */','#include "aot_context.h"',
@@ -605,11 +610,14 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     return '\n'.join(code)+'\n',graph
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('image',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--root',type=lambda s:int(s,0),action='append',default=[]);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('image',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--root',type=lambda s:int(s,0),action='append',default=[])
+    p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS,
+                   help='fail if the reachable instruction budget is exceeded')
+    a=p.parse_args()
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')
         raw=a.image.read_bytes()
-        source,graph=generate(parse(raw),a.root)
+        source,graph=generate(parse(raw),a.root,max_instructions=a.max_instructions)
         require(not a.out.exists(),'output already exists; choose new directory')
         a.out.mkdir(parents=True)
         (a.out/'image.c').write_text(source)

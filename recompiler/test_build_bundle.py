@@ -123,6 +123,30 @@ class BundleTest(unittest.TestCase):
             with self.assertRaisesRegex(ImageError,'unknown compilation profile'):
                 build(src,root/'bad',profile='native')
             self.assertFalse((root/'bad').exists())
+    def test_cli_instruction_budget_fails_closed_and_accepts_exact_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir()
+            image=src/'main';image.write_bytes(nso())
+            for script,args in (('build_bundle.py',['--exefs',str(src)]),('emit_c.py',[str(image)])):
+                with self.subTest(script=script):
+                    out=root/script
+                    command=[sys.executable,str(Path(__file__).with_name(script)),*args,'--out',str(out),
+                             '--max-instructions']
+                    for cap,error in (('0','invalid instruction budget'),('2','CFG instruction budget exhausted')):
+                        failed=subprocess.run([*command,cap],capture_output=True,text=True)
+                        self.assertEqual(failed.returncode,2)
+                        self.assertIn(error,failed.stderr)
+                        self.assertFalse(out.exists())
+                    subprocess.run([*command,'3'],capture_output=True,text=True,check=True)
+                    if script=='build_bundle.py':
+                        manifest=json.loads((out/'bundle.experimental.json').read_text())
+                        self.assertEqual(manifest['modules'][0]['translated'],3)
+                        self.assertFalse(manifest['coverage_complete'])
+                    else:
+                        report=json.loads((out/'translation.json').read_text())
+                        self.assertEqual(report['translated'],3)
+                        self.assertFalse(report['complete'])
+
     def test_bad_input_does_not_publish(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir()

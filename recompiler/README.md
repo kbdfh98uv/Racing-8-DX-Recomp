@@ -250,6 +250,15 @@ indirect branch. Dynamic transfers still use their runtime register value and
 reject destinations without a compiled native entry. This option does not
 enable candidate bundles in the production engine or establish coverage.
 
+`build_bundle.py` and `emit_c.py` also accept `--max-instructions`, with
+the same default of 2,000,000 reachable instructions **per module** as the
+audit. Increase it explicitly for larger modules, for example
+`--max-instructions 3000000`. Exceeding the limit fails the build rather
+than publishing incomplete native output. A larger budget does not bypass
+unsupported instructions or other compilation checks. Unsupported-instruction
+errors include the full count and at most eight locations; use the private
+audit for the complete inventory.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

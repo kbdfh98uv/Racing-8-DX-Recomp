@@ -16,6 +16,9 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
                              prove_zero_extended_before, recover_shared_switch, prove_address_set_before,
                              recover_interleaved_switch)
 
+DEFAULT_MAX_INSTRUCTIONS=2_000_000
+
+
 class _PredecessorIndex:
     __slots__=('_parents',)
 
@@ -57,7 +60,7 @@ def _predecessors(edges):
     return _PredecessorIndex(result)
 
 
-def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False):
+def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False):
     require(max_instructions>0,'invalid instruction budget')
     executable=[s for s in image.segments if 'x' in s.flags]
     relocations=RelocationIndex(image.relocations)
@@ -362,7 +365,7 @@ def coverage_summary(image, graph):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('image',type=Path);p.add_argument('--max-instructions',type=int,default=2_000_000);p.add_argument('--summary',action='store_true',help='report decoded/unsupported/unclassified slots');a=p.parse_args()
+    p.add_argument('image',type=Path);p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS);p.add_argument('--summary',action='store_true',help='report decoded/unsupported/unclassified slots');a=p.parse_args()
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')
         im=parse(a.image.read_bytes());graph=discover(im,a.max_instructions,build_blocks=not a.summary)

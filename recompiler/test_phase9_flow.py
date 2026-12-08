@@ -32,6 +32,16 @@ class FlowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ImageError,'unsupported reachable'):
                     generate(image)
 
+    def test_unsupported_error_is_bounded_but_reports_all_failures(self):
+        code=struct.pack('<13I',*(0x1e22c000,)*12,0xd65f03c0)
+        image=Image('ELF64',0,[Segment('text',0,code,len(code),'rx')])
+        with self.assertRaisesRegex(ImageError,r'unsupported reachable instructions \(12\)') as err:
+            generate(image,max_instructions=13)
+        message=str(err.exception)
+        self.assertEqual(message.count(':0x'),8)
+        self.assertIn('0x1c:0x1e22c000',message)
+        self.assertNotIn('0x20:0x1e22c000',message)
+
     def test_unknown_and_reserved_encodings_still_stop(self):
         for word in (0xffffffff,0x00000000,0x6e000400,0x6e100400,
                      0x0f40a400,0x1e180000,0x1ee2c000):

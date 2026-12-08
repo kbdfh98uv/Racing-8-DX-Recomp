@@ -13,7 +13,7 @@ import json
 from itertools import islice
 from pathlib import Path
 from inspect_image import ImageError, LIMIT, parse, require
-from cfg import discover, coverage_summary
+from cfg import DEFAULT_MAX_INSTRUCTIONS, discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
@@ -210,7 +210,7 @@ def fde_gap_inventory(graph, ranges):
     return fde_range_analysis(graph,ranges)[1]
 
 
-def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
+def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
@@ -344,7 +344,7 @@ def write_report(report, stream):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--exefs',required=True,type=Path)
-    p.add_argument('--max-instructions',type=int,default=2_000_000)
+    p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS)
     p.add_argument('--relocations',action='store_true',help='also validate experimental cross-module relocation plan')
     p.add_argument('--root-index',type=Path,help='private inputs directory containing module metadata.json and functions.tsv')
     p.add_argument('--root-policy',choices=('fde','all'),default='fde')

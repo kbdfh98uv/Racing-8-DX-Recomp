@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from inspect_image import parse, ImageError, require, LIMIT
 from emit_c import generate
-from cfg import coverage_summary
+from cfg import DEFAULT_MAX_INSTRUCTIONS, coverage_summary
 from relocate import plan
 from root_index import read_root_index
 
@@ -31,7 +31,9 @@ def read_module(path):
     return raw
 
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
-          candidate=None, profile='portable', root_index=None):
+          candidate=None, profile='portable', root_index=None,
+          max_instructions=DEFAULT_MAX_INSTRUCTIONS):
+    require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
     require(not output.is_symlink(),'output is a symlink')
     output=output.resolve()
@@ -110,7 +112,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             if root_index is not None:
                 seeds=sorted(set(seeds).union(indexed_roots[name]))
             code,graph=generate(im,seeds,production_candidate=candidate is not None,
-                                local_chains=profile=='n100')
+                                local_chains=profile=='n100',max_instructions=max_instructions)
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'
@@ -155,6 +157,8 @@ def main():
     p.add_argument('--cc',default=os.environ.get('CC','cc'))
     p.add_argument('--profile',choices=('portable','n100'),default='portable',help='N100 uses Alder Lake scheduling tune without raising the x86-64 ISA baseline')
     p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
+    p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS,
+                   help='fail if any module exceeds this reachable instruction budget')
     p.add_argument('--root-index',type=Path,help='private SHA-256-matched FDE/PLT hint directory for every supplied module')
     p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
     p.add_argument('--candidate',action='store_true',help='build ABI6 candidates, not launchable production modules')
@@ -177,7 +181,7 @@ def main():
             require(a.engine_version is None and a.update is None and not a.expected_module,
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
-                       root_index=a.root_index)
+                       root_index=a.root_index,max_instructions=a.max_instructions)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')
