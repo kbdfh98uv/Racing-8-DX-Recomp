@@ -10,15 +10,13 @@ from aarch64 import Instruction, decode
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
-    0x4ea0d800:'FCMEQ_ZERO_4S',
     0x4e61d800:'SCVTF_2D',
     0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',
     0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
-    0x6ea0c800:'FCMGE_ZERO_4S',
     0x6ea1d800:'FRSQRTE_4S',0x4ea1d800:'FRECPE_4S',
     0x0c000800:'ST4_2S',0x4c008000:'ST2_16B',
     0x0e21d800:'SCVTF_2S',0x0c408800:'LD2_2S',
-    0x4e21d800:'SCVTF_4S',0x4ea0e800:'FCMLT_ZERO_4S',
+    0x4e21d800:'SCVTF_4S',
     0x0ea1b800:'FCVTZS_2S',0x2ea1b800:'FCVTZU_2S',
     0x4ea1b800:'FCVTZS_4S',0x6ea1b800:'FCVTZU_4S',
     0x4ee1b800:'FCVTZS_2D',0x6ee1b800:'FCVTZU_2D',
@@ -27,10 +25,8 @@ _MORE_THREE_REG={0x0ee0e000:'PMULL_1D',
                  0x1ac04000:'CRC32B',0x1ac04400:'CRC32H',0x1ac04800:'CRC32W',
                  0x9ac04c00:'CRC32X',0x1ac05000:'CRC32CB',0x1ac05400:'CRC32CH',
                  0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX',
-                 0x6ea0e400:'FCMGT_4S',0x6e20e400:'FCMGE_4S',
                  0x4ee0e000:'PMULL2_2D',
-                 0x4e20fc00:'FRECPS_4S',0x4ea0fc00:'FRSQRTS_4S',
-                 0x2ea0e400:'FCMGT_2S'}
+                 0x4e20fc00:'FRECPS_4S',0x4ea0fc00:'FRSQRTS_4S'}
 _MORE_IMM={0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
 
 def known_fallthrough(w):

@@ -87,6 +87,9 @@ def lower(ins):
     elif op in ('VFP_BINARY','VFP_SQRT'):
         kind=4 if op=='VFP_SQRT' else ('FADD','FSUB','FMUL','FDIV').index(o['kind'])
         out.append(f'if(!aot_vec_fp(c,{o["rd"]},{o["rn"]},{o.get("rm",0)},{o["width"]},{o["bytes"]},{kind})){{return;}}')
+    elif op=='VFP_COMPARE':
+        out.append(f'if(!aot_vec_fp32_compare(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},'
+                   f'{o["cmp"]},{int(o["zero"])})){{return;}}')
     elif op=='VFP_PAIR_ADD':
         out.append(f'if(!aot_vec_fp_pair_add(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},'
                    f'{o["bytes"]},{int(o["scalar"])})){{return;}}')

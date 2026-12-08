@@ -1278,6 +1278,40 @@ static inline int aot_vec_fp_lanes(GuestContext*c,unsigned rd,unsigned rn,unsign
     }
     memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
 }
+/* Baseline SSE2 integer comparisons preserve exact FP32 ordering, even
+ * for subnormals, without touching the host FP controls. */
+static inline __m128i aot_fp32_order(__m128i bits,__m128i magnitude) {
+    const __m128i zero=_mm_setzero_si128();
+    // Normalize signed zeros, then map negative floats to signed keys.
+    const __m128i x=_mm_andnot_si128(_mm_cmpeq_epi32(magnitude,zero),bits);
+    return _mm_xor_si128(x,_mm_srli_epi32(_mm_srai_epi32(x,31),1));
+}
+static inline int aot_vec_fp32_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
+                                       unsigned total,unsigned op,int zero) {
+    if(c->fpcr){c->halted=2;return 0;}
+    const __m128i z=_mm_setzero_si128(),all=_mm_set1_epi32(-1);
+    const __m128i mag=_mm_set1_epi32(0x7fffffff),inf=_mm_set1_epi32(0x7f800000);
+    __m128i a,b=z;
+    memcpy(&a,c->vreg[rn],16);if(!zero)memcpy(&b,c->vreg[rm],16);
+    const __m128i am=_mm_and_si128(a,mag),bm=_mm_and_si128(b,mag);
+    const __m128i an=_mm_cmpgt_epi32(am,inf),bn=_mm_cmpgt_epi32(bm,inf);
+    const __m128i unordered=_mm_or_si128(an,bn);
+    __m128i invalid=unordered;
+    if(op==0){
+        const __m128i qbit=_mm_set1_epi32(0x00400000);
+        invalid=_mm_or_si128(_mm_and_si128(an,_mm_cmpeq_epi32(_mm_and_si128(a,qbit),z)),
+                             _mm_and_si128(bn,_mm_cmpeq_epi32(_mm_and_si128(b,qbit),z)));
+    }
+    const __m128i ka=aot_fp32_order(a,am),kb=aot_fp32_order(b,bm);
+    __m128i mask=op==0?_mm_cmpeq_epi32(ka,kb):op==1?_mm_cmpgt_epi32(ka,kb):
+                 op==2?_mm_xor_si128(_mm_cmpgt_epi32(kb,ka),all):_mm_cmpgt_epi32(kb,ka);
+    mask=_mm_andnot_si128(unordered,mask);
+    // Only active lanes can signal. The inactive high half of a 2S result is zero.
+    if(total==8)mask=_mm_unpacklo_epi64(mask,z);
+    if(_mm_movemask_ps(_mm_castsi128_ps(invalid))&(total==8?3:15))c->fpsr|=1;
+    memcpy(c->vreg[rd],&mask,16);
+    return 1;
+}
 /* Pairwise add reads adjacent lanes before making any destination or FPSR
  * changes. An unsupported later lane leaves the original state intact. */
 static inline int aot_vec_fp_pair_add(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,

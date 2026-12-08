@@ -210,6 +210,15 @@ def decode(w, pc):
         width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
         if width==32 or total==16:
             return Instruction('VFP_SQRT',{'rd':rd,'rn':rn,'width':width,'bytes':total})
+    # Observed FP32 SIMD comparisons. The zero forms have no Vm field.
+    key=w&0xfffffc00
+    if key in (0x4ea0d800,0x6ea0c800,0x4ea0e800):
+        cmp=0 if key==0x4ea0d800 else 2 if key==0x6ea0c800 else 3
+        return Instruction('VFP_COMPARE',{'rd':rd,'rn':rn,'rm':0,'bytes':16,'cmp':cmp,'zero':True})
+    key=w&0xffe0fc00
+    if key in (0x2ea0e400,0x6ea0e400,0x6e20e400):
+        return Instruction('VFP_COMPARE',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+            'bytes':16 if w&(1<<30) else 8,'cmp':2 if key==0x6e20e400 else 1,'zero':False})
     # FADDP vector 2S/4S/2D, or scalar from the two low S/D lanes.
     if w&0xbfa0fc00==0x2e20d400 or w&0xffbffc00==0x7e30d800:
         fw=64 if w&(1<<22) else 32;scalar=bool(w&(1<<28))
