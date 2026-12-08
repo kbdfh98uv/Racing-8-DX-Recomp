@@ -1,10 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes as C
+import hashlib
 import json
 from pathlib import Path
 import shutil
+import struct
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from build_bundle import build,digest
 from inspect_image import ImageError
 from test_inspect_image import nso
@@ -31,6 +36,79 @@ class BundleTest(unittest.TestCase):
                 self.assertFalse(hasattr(lib,'recomp_image_abi'))
             with self.assertRaises(ImageError):build(src,dest)
             self.assertTrue((dest/'bundle.experimental.json').is_file())
+    @staticmethod
+    def write_root_index(index,name,original,rows):
+        module=index/name
+        module.mkdir(parents=True,exist_ok=True)
+        (module/'metadata.json').write_text(json.dumps(
+            dict(module=name,sha256_original=hashlib.sha256(original).hexdigest())))
+        (module/'functions.tsv').write_text('address\tend_inferred\tend_fde_verified\n'+rows)
+
+    def test_indexed_root_runs_only_when_selected_by_native_branch(self):
+        from run_bundle import Bundle,compile_runner
+        from test_run_bundle import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();index=root/'index'
+            # Branch past MOD0, dynamic BR X1, then three otherwise unreferenced RETs.
+            raw=bytearray(fixture((0x14000002,0x1000,0xd61f0020,0xd65f03c0)))
+            raw[272:272]=struct.pack('<2I',0xd65f03c0,0xd65f03c0)
+            for off,value in ((0x18,24),(0x60,24),(0x20,280),(0x30,536)):
+                struct.pack_into('<I',raw,off,value)
+            raw[0xa0:0xc0]=hashlib.sha256(raw[256:280]).digest()
+            (src/'main').write_bytes(raw)
+            self.write_root_index(index,'main',raw,'c\t10\t10\n10\t14\t\n')
+            baseline=root/'baseline';dest=root/'indexed'
+            build(src,baseline)
+            # Exercise the public CLI and manual root union as well.
+            result=subprocess.run([sys.executable,str(Path(__file__).with_name('build_bundle.py')),
+                                   '--exefs',str(src),'--out',str(dest),'--root-index',str(index),
+                                   '--root','main=0x14'],check=True,capture_output=True,text=True)
+            manifest=json.loads(result.stdout)
+            self.assertFalse(manifest['coverage_complete'])
+            self.assertFalse(manifest['engine_compatible'])
+            report=json.loads((dest/'main'/'image.json').read_text())
+            self.assertEqual(report['root_index']['selected_functions'],1)
+            self.assertEqual(report['root_index']['provenance'],'external-hints-not-certified')
+            self.assertNotIn(str(index),(dest/'main'/'image.json').read_text())
+            self.assertTrue(any(x['pc']==8 and x['target'] is None for x in report['unresolved']))
+            runner=root/'runner.so';compile_runner(runner)
+            for directory,offset,status in ((baseline,12,4),(dest,12,1),
+                                            (dest,16,4),(dest,20,1)):
+                with self.subTest(directory=directory.name,offset=offset):
+                    b=Bundle(src,directory,runner)
+                    c=b.context(budget=8);c.x[1]=b.maps[0].bias+offset
+                    self.assertEqual(b.run(c),status)
+                    self.assertEqual(c.pc,c.x[30] if status==1 else c.x[1])
+
+    def test_root_index_preflights_all_modules_before_compiler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();index=root/'index';dest=root/'bad'
+            (src/'rtld').write_bytes(nso(True));(src/'main').write_bytes(nso())
+            self.write_root_index(index,'rtld',nso(True),'8\t10\t10\n')
+            for original,rows,error in ((nso(True),'8\t10\t10\n','root index identity mismatch'),
+                                        (nso(),'8\t10\t14\n','FDE hint outside executable range')):
+                with self.subTest(error=error):
+                    self.write_root_index(index,'main',original,rows)
+                    with patch('build_bundle.shutil.which',side_effect=AssertionError('compiler checked too early')):
+                        with self.assertRaisesRegex(ImageError,error):build(src,dest,root_index=index)
+                    self.assertFalse(dest.exists())
+
+    def test_root_index_pins_module_across_preflight_and_emission(self):
+        import build_bundle
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();index=root/'index';dest=root/'bad'
+            module=src/'main';module.write_bytes(nso())
+            self.write_root_index(index,'main',nso(),'8\t10\t10\n')
+            original=build_bundle.read_root_index
+            def swap_after_index(*args,**kwargs):
+                result=original(*args,**kwargs)
+                module.write_bytes(nso(True))
+                return result
+            with patch('build_bundle.read_root_index',side_effect=swap_after_index):
+                with self.assertRaisesRegex(ImageError,'input changed after root index preflight'):
+                    build(src,dest,root_index=index)
+            self.assertFalse(dest.exists())
+
     def test_n100_profile_preserves_portable_isa(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir()
@@ -66,7 +144,6 @@ class BundleTest(unittest.TestCase):
             self.assertFalse(report['engine_compatible'])
 
     def test_preflight_binds_compiled_input_identity(self):
-        from unittest.mock import patch
         import build_bundle
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir()
@@ -91,8 +168,6 @@ class BundleTest(unittest.TestCase):
             self.assertFalse((src/'bundle').exists())
 
     def test_candidate_bundle_static_exports_and_manifest(self):
-        import subprocess
-        import sys
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir()
             (src/'main').write_bytes(nso())

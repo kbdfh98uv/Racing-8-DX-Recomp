@@ -15,6 +15,7 @@ from inspect_image import parse, ImageError, require, LIMIT
 from emit_c import generate
 from cfg import coverage_summary
 from relocate import plan
+from root_index import read_root_index
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
@@ -30,7 +31,7 @@ def read_module(path):
     return raw
 
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
-          candidate=None, profile='portable'):
+          candidate=None, profile='portable', root_index=None):
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
     require(not output.is_symlink(),'output is a symlink')
     output=output.resolve()
@@ -57,23 +58,31 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         candidate_payload=render_manifest(engine_version,update,expected,
                                           (n for n,_ in sources))
         validate_relocations=True
-    # Optional phase-12 preflight: fail before invoking a compiler or publishing output.
-    # Preserve the default experimental workflow for fixtures with unresolved imports.
-    relocation_report=None; validated_hashes={}
-    if validate_relocations:
+    # Validate optional private hints and relocation inputs before selecting a
+    # compiler or creating output. Pin the original bytes across both passes.
+    relocation_report=None; validated_hashes={}; indexed_roots={}; index_reports={}
+    if root_index is not None:
+        root_index=Path(root_index).resolve(strict=True)
+        require(root_index.is_dir(),'expected root index directory')
+        require(not output.is_relative_to(root_index),'output must be outside root index directory')
+    if validate_relocations or root_index is not None:
         images=[];mapped=0
         for name,src in sources:
             raw=read_module(src)
             validated_hashes[name]=hashlib.sha256(raw).hexdigest()
             im=parse(raw)
-            del raw
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
-            mapped+=sum(s.memsz for s in im.segments)
-            require(mapped<=LIMIT,'combined mapped images exceed limit')
-            images.append((name,im))
-        _,size,_,writes=plan(images)
-        relocation_report=dict(mapped_bytes=size,writes=len(writes))
-        del images,im,writes,_
+            if root_index is not None:
+                indexed_roots[name],index_reports[name]=read_root_index(root_index,name,raw,im,'fde')
+            if validate_relocations:
+                mapped+=sum(seg.memsz for seg in im.segments)
+                require(mapped<=LIMIT,'combined mapped images exceed limit')
+                images.append((name,im))
+            del raw,im
+        if validate_relocations:
+            _,size,_,writes=plan(images)
+            relocation_report=dict(mapped_bytes=size,writes=len(writes))
+            del images,writes,_
     # Keep the portable ISA baseline even for the N100 tuning profile.
     require(profile in ('portable','n100'),'unknown compilation profile')
     # This tool targets the portable x86-64 baseline with GCC or Clang.
@@ -92,11 +101,15 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         for name,src in sources:
             raw=read_module(src)
             input_hash=hashlib.sha256(raw).hexdigest()
-            if validate_relocations:
-                require(input_hash==validated_hashes[name],f'input changed after relocation preflight: {name}')
+            if validated_hashes:
+                preflight='relocation' if validate_relocations else 'root index'
+                require(input_hash==validated_hashes[name],f'input changed after {preflight} preflight: {name}')
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
-            code,graph=generate(im,roots.get(name,()),production_candidate=candidate is not None,
+            seeds=roots.get(name,())
+            if root_index is not None:
+                seeds=sorted(set(seeds).union(indexed_roots[name]))
+            code,graph=generate(im,seeds,production_candidate=candidate is not None,
                                 local_chains=profile=='n100')
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
@@ -108,6 +121,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             metadata.update(dict(translated=len(graph['instructions']),blocks=len(graph['blocks']),
                                  unresolved=graph['unresolved'],complete=False,
                                  coverage=coverage_summary(im,graph)))
+            if root_index is not None:metadata['root_index']=index_reports[name]
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
             entries.append(dict(name=name,filename=native.name,entry=im.entry,
@@ -141,6 +155,7 @@ def main():
     p.add_argument('--cc',default=os.environ.get('CC','cc'))
     p.add_argument('--profile',choices=('portable','n100'),default='portable',help='N100 uses Alder Lake scheduling tune without raising the x86-64 ISA baseline')
     p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
+    p.add_argument('--root-index',type=Path,help='private SHA-256-matched FDE/PLT hint directory for every supplied module')
     p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
     p.add_argument('--candidate',action='store_true',help='build ABI6 candidates, not launchable production modules')
     p.add_argument('--engine-version')
@@ -161,7 +176,8 @@ def main():
         else:
             require(a.engine_version is None and a.update is None and not a.expected_module,
                     'candidate options require --candidate')
-        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile)
+        manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
+                       root_index=a.root_index)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

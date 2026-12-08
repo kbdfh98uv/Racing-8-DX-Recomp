@@ -239,6 +239,17 @@ rows against actual instructions and unique JUMP_SLOT relocation metadata.
 run. No private inputs are needed for the unit tests. The root metadata is not
 proof of actual function boundaries or exhaustive reachability.
 
+`build_bundle.py --root-index /private/archive/inputs` uses the same default
+FDE-marked function and validated PLT hints in the native build. It checks the
+index for each supplied NSO before starting the compiler, rechecks the pinned
+NSO hashes as it emits code, and unions the imported roots with manual
+`--root` entries. Use a private output directory outside both inputs. Counts
+and hint provenance are recorded in each module's private report. An indexed
+entry becomes a candidate for native translation, not a known target of any
+indirect branch. Dynamic transfers still use their runtime register value and
+reject destinations without a compiled native entry. This option does not
+enable candidate bundles in the production engine or establish coverage.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with
