@@ -2,7 +2,7 @@ name: Independent AArch64 recompiler
 on:
   push:
     branches: [low-spec-optimization]
-    paths: ['recompiler/**', 'runtime/kart_runtime/**', 'docs/ULTIMATE_N100_ROADMAP.md', 'docs/ULTIMATE_N100_HISTORY.md', '.github/workflows/**']
+    paths: ['recompiler/**', 'tests/test_repository_policy.py', 'runtime/kart_runtime/**', 'docs/ULTIMATE_N100_ROADMAP.md', 'docs/ULTIMATE_N100_HISTORY.md', '.github/workflows/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Verify repository development policy
+        run: python3 -m unittest discover -s tests -p test_repository_policy.py -v
       # Source-only artifact for offline private-title audits. Never upload
       # game content, local audit reports, or recompiled game code.
       - name: Package exact independent recompiler source
