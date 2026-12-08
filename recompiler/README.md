@@ -298,6 +298,11 @@ when available. The default compiler ISA remains x86-64; other hosts use
 fixed-loop byte arithmetic without data-indexed lookup tables. The flag
 `KART_AOT_DISABLE_AESNI` allows the portable path to be tested on AES-NI hosts.
 
+Scalar [FCVTZS](https://support.arm.com/documentation/dui0801/j/A64-Floating-point-Instructions/FCVTZS--scalar--fixed-point-?lang=en)
+and FCVTZU fixed-point S/D to W/X convert using the encoded fractional-bit
+scale and round toward zero, with integer-only scaling and ARM saturation
+and exception flags. Non-default FPCR and FP16 stay outside this path.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

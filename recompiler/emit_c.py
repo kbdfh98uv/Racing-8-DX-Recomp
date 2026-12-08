@@ -128,6 +128,11 @@ def lower(ins):
         w=o['width']
         out.append(f'uint64_t value;if(!aot_fp_to_int(c,c->vreg[{o["rn"]}][0],{w},{o["fp_width"]},{int(o["signed"])},&value)){{return;}}')
         out.append(wr(o['rd'],'value',w))
+    elif op=='FP_TO_FIXED':
+        w=o['width']
+        out.append(f'uint64_t value;if(!aot_fp_to_int_scaled(c,c->vreg[{o["rn"]}][0],{w},{o["fp_width"]},'
+                   f'{int(o["signed"])},4,{o["fbits"]},&value)){{return;}}')
+        out.append(wr(o['rd'],'value',w))
     elif op=='FMOV_IMM':
         out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},{u(o["bits"])});')
     elif op=='FMOV_BITS':

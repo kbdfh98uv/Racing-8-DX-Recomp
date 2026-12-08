@@ -292,6 +292,12 @@ def decode(w, pc):
     if key in (0x1e380000,0x1e390000):
         return Instruction('FP_TO_INT',{'rd':rd,'rn':rn,'width':width,
             'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e380000})
+    # Scalar floating-point to fixed-point W/X, rounding toward zero.
+    key=w&0x7fbf0000
+    fbits=64-((w>>10)&63)
+    if key in (0x1e180000,0x1e190000) and fbits<=width:
+        return Instruction('FP_TO_FIXED',{'rd':rd,'rn':rn,'width':width,
+            'fp_width':64 if w&(1<<22) else 32,'signed':key==0x1e180000,'fbits':fbits})
     # FMOV bit transfers and scalar register copies, not FP arithmetic.
     key=w&0xfffffc00
     if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):

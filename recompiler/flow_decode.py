@@ -37,9 +37,6 @@ _MORE_THREE_REG={0x2e20d400:'FADDP_2S',0x0ee0e000:'PMULL_1D',
 _MORE_IMM={0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
 
 def known_fallthrough(w):
-    key=w&0x7fbf0000
-    if key in (0x1e180000,0x1e190000) and (w&(1<<31) or (w>>10)&63>=32):
-        return 'FCVTZU_FIXED' if key==0x1e190000 else 'FCVTZS_FIXED'
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
     if w==0xd5033f9f:return 'DSB_SY'
     if w&0xffc00000==0xf9800000 and w&31 in (0,16):return 'PRFM_UNSIGNED'
