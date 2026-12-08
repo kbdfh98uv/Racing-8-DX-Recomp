@@ -431,11 +431,20 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
     return None
 
 
+# Scalar integer updates that cannot trap or change the PC. Exclude LR
+# and SP destinations below, even where register 31 would instead be ZR.
+_CLOSED_REGION_SCALAR=frozenset((
+    'MOVZ','MOVN','MOVK','ADD','ADDS','SUB','SUBS',
+    'AND_IMM','ORR_IMM','EOR_IMM','ANDS_IMM',
+    'AND_REG','ORR_REG','EOR_REG','ANDS_REG',
+))
+
+
 def closed_branch_region(image, target, executable, relocations, budget=32):
-    """Prove a bounded, closed region containing only direct branches/NOP.
+    """Prove a bounded, closed region with direct branches and safe updates.
 
     Every possible ordinary successor remains in the region. No call,
-    memory access, LR write, trap, indirect branch, or return is permitted.
+    memory access, LR/SP write, trap, indirect branch, or return is permitted.
     This proves no normal return from the entry, not program termination.
     """
     pending=[target]; visited=set()
@@ -448,7 +457,8 @@ def closed_branch_region(image, target, executable, relocations, budget=32):
         if ins.op=='B':pending.append(ins.target)
         elif ins.op in ('B.cond','CBZ','CBNZ','TBZ','TBNZ'):
             pending.extend((ins.target,(pc+4)&MASK))
-        elif ins.op=='NOP':pending.append((pc+4)&MASK)
+        elif ins.op=='NOP' or (ins.op in _CLOSED_REGION_SCALAR and ins.operands['rd'] not in (30,31)):
+            pending.append((pc+4)&MASK)
         else:return False
     return bool(visited)
 

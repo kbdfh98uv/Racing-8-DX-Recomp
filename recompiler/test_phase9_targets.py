@@ -278,6 +278,25 @@ class Phase9TargetTests(unittest.TestCase):
         tail=discover(fixture([0x14000002,0xffffffff,0xd65f03c0]),extra_roots=(8,))
         self.assertEqual(tail['branch_to_entry_candidates'],1)
 
+    def test_nonreturn_region_can_include_bounded_scalar_updates(self):
+        # BL enters a counter loop. Both branch outcomes stay in the region.
+        # SUBS W0,W0,#1; B.NE to SUBS; B to itself.
+        words=[0x94000002,0xffffffff,0x71000400,0x54ffffe1,0x14000000]
+        graph=discover(fixture(words))
+        self.assertEqual(graph['proven_nonreturn_calls'],[dict(pc=0,target=8)])
+        self.assertNotIn(4,[ins['pc'] for ins in graph['instructions']])
+        self.assertIn(4,[ins['pc'] for ins in discover(fixture(words),extra_roots=(4,))['instructions']])
+        for update in (0xd280001e,0x910043ff,0xf9400000,0xd4200000,0xffffffff):
+            with self.subTest(update=hex(update)):
+                graph=discover(fixture(words[:2]+[update]+words[3:]))
+                self.assertFalse(graph['proven_nonreturn_calls'])
+                self.assertIn(4,[ins['pc'] for ins in graph['instructions']])
+        # A return on either path invalidates the proof, regardless of flags.
+        self.assertFalse(discover(fixture(words[:-1]+[0xd65f03c0]))['proven_nonreturn_calls'])
+        im=fixture(words)
+        im.relocations=[dict(target=8,type=1027,symbol_index=0,addend=8)]
+        self.assertFalse(discover(im)['proven_nonreturn_calls'])
+
     def test_indirect_origin_diagnostics_are_not_resolution(self):
         # ADR X1,0x100; LDR X3,[X1]; MOV X5,X3; BR X5.
         code=struct.pack('<4I',0x10000801,0xf9400023,0xaa0303e5,0xd61f00a0)
