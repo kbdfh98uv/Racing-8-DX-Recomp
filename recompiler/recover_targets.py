@@ -24,14 +24,16 @@ class RelocationIndex:
         hi=bisect_left(self.addresses,va+n)
         return self.records[lo:hi]
 
+def _readonly_backed(image, va, size):
+    return any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags
+               and s.va<=va and va+size<=s.va+len(s.data) for s in image.segments)
+
 def relocated_readonly_pointer(image, va, relocations):
     """An exact image-relative pointer in immutable, non-executable bytes.
     Raw numeric values, preemptible imports, partial/duplicate relocations,
     writable storage and unbacked addresses never establish a target.
     """
-    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags
-               and s.va<=va and va+8<=s.va+len(s.data) for s in image.segments):
-        return None
+    if not _readonly_backed(image,va,8):return None
     matches=relocations.overlap(va,8)
     if len(matches)!=1 or matches[0]['target']!=va:return None
     rel=matches[0]
@@ -59,7 +61,7 @@ def recover(image, instructions, executable, relocations=None):
         va=address[0]
         # Mutable GOT/data pointers may have been changed at any earlier
         # point. Never claim a static proof from their initial relocations.
-        if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and s.va<=va and va+n<=s.va+len(s.data) for s in image.segments):return None
+        if not _readonly_backed(image,va,n):return None
         overlaps=relocations.overlap(va,n)
         if overlaps:
             # A duplicate or partial relocation makes the pointer ambiguous.
@@ -294,8 +296,10 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                         o['rn']!=31 and o['rm']!=31):
                     pending.extend(((prev,o['rn'],delta),(prev,o['rm'],delta)));continue
                 return None
-            if (image is not None and _load_depth>0 and op in ('LDR','LDR_LITERAL') and o['rt']==r and
-                    o['bytes']==8 and o.get('width')==64 and not o.get('signed',False)):
+            if (image is not None and _load_depth>0 and (
+                    (op in ('LDR','LDR_LITERAL') and o['rt']==r and o.get('width')==64) or
+                    (op=='LDP' and o['mode']==2 and r in (o['rt'],o['rt2'])))
+                    and o['bytes']==8 and not o.get('signed',False)):
                 if op=='LDR_LITERAL':
                     slots=[o['address']]
                 elif o.get('mode',2) in (0,2) and 'rm' not in o and o['rn']!=31:
@@ -308,6 +312,12 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                                                     _load_depth=_load_depth-1)
                     if bases is None:return None
                     slots=[(base+o['offset'])&MASK for base in bases]
+                    if op=='LDP':
+                        # A pair still reads both words. Require one aligned,
+                        # immutable backing span even if only one word is a
+                        # pointer, then select that register's exact slot.
+                        if any(va%8 or not _readonly_backed(image,va,16) for va in slots):return None
+                        if r==o['rt2']:slots=[va+8 for va in slots]
                 else:return None
                 for slot in slots:
                     target=relocated_readonly_pointer(image,slot,relocations)

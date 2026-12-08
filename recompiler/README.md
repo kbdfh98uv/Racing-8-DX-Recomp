@@ -301,6 +301,11 @@ or alternate entry, the site stays unresolved. The final graph is checked
 again after discovery. Additional fallthrough encodings are classified
 without claiming native semantics, and still block the emitter.
 
+Bounded indirect-target proof accepts either register from a 64-bit
+offset-mode `LDP` when the full pair is aligned and backed by one
+immutable data segment, and the selected word has an exact relocation.
+Writeback, writable data and unproven incoming paths remain unresolved.
+
 The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and
 `branch_to_entry_candidates`. Origin labels are diagnostics, not resolved
 edges: a relocation-backed slot can change at runtime. Nonreturn proof

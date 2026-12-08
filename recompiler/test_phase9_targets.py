@@ -102,6 +102,58 @@ class Phase9TargetTests(unittest.TestCase):
             self.assertFalse(g['recovered_target_sets'])
             self.assertFalse(g['recovered_indirect'])
 
+    def test_joined_readonly_pair_load_targets(self):
+        # CBZ W0,12; ADR X1,0x100; B 16; ADR X1,0x110;
+        # LDP X3,X4,[X1]; BR X4; MOV X0,#1; RET; MOV X0,#2; RET.
+        words=[0x34000060,0x100007e1,0x14000002,0x10000821,
+               0xa9401023,0xd61f0080,0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0]
+        def make(ws=words, flags='r', size=32):
+            im=fixture(ws)
+            im.segments[1]=Segment('pairs',0x100,bytes(size),size,flags)
+            return im
+        def rel(slot,target):
+            return dict(target=slot,type=1027,symbol_index=0,addend=target)
+        a,b=rel(0x108,24),rel(0x118,32)
+        im=make();im.relocations=[a,b]
+        g=discover(im)
+        self.assertEqual(g['recovered_target_sets'],[dict(pc=20,targets=[24,32])])
+        self.assertNotIn(dict(pc=20,target=None,kind='indirect'),g['unresolved'])
+        # Either destination can be selected and the unselected half need not
+        # hold a pointer.
+        first=make(words[:5]+[0xd61f0060]+words[6:])
+        first.relocations=[rel(0x100,24),rel(0x110,32)]
+        self.assertEqual(discover(first)['recovered_target_sets'],[dict(pc=20,targets=[24,32])])
+        im.relocations=[a,dict(b,addend=24)]
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=20,target=24)])
+        def unresolved(img, **kw):
+            g=discover(img,**kw)
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertFalse(g['recovered_indirect'])
+            self.assertIn(dict(pc=20,target=None,kind='indirect'),g['unresolved'])
+        for records in ([a],[a,b,dict(b)],[a,rel(0x118,0x100)],[a,b,rel(16,24)]):
+            im.relocations=records
+            unresolved(im)
+        im.relocations=[a,b]
+        unresolved(im,extra_roots=(16,))
+        # A valid signed pair offset or a destination that also supplies the
+        # base does not invalidate the proof when there is no writeback.
+        offset=make(words[:4]+[0xa9411021]+words[5:],size=48)
+        offset.relocations=[rel(0x118,24),rel(0x128,32)]
+        self.assertEqual(discover(offset)['recovered_target_sets'],[dict(pc=20,targets=[24,32])])
+        unaligned=make(words[:3]+[0x10000841]+words[4:],size=36)
+        unaligned.relocations=[a,rel(0x11c,32)]
+        unresolved(unaligned)
+        im.segments[1].flags='rw'
+        unresolved(im)
+        for replacement in (0xa8c01023,0xa9c01023,0x29401023): # writeback or 32-bit pair
+            im=make(words[:4]+[replacement]+words[5:]);im.relocations=[a,b]
+            unresolved(im)
+        # The selected first slot alone cannot justify a pair spanning two
+        # backing segments; one immutable segment must contain the whole read.
+        first.segments[1]=Segment('pairs',0x100,bytes(24),24,'r')
+        first.segments.append(Segment('next',0x118,bytes(8),8,'r'))
+        unresolved(first)
+
     def test_joined_two_level_immutable_pointer_slots(self):
         # Join two ADRs before LDR X3,[X1]; LDR X3,[X3,#8]; BR X3.
         # Every candidate table slot must independently prove its target.
