@@ -276,6 +276,32 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_native_indirect_join_after_vector_work(self):
+        # X3 points at a different return block on either path. SHRN writes
+        # V3, not X3, so both entries can be recovered and emitted.
+        im=image([0x34000060,0x100000a3,0x14000002,0x100000a3,0x0f208403,0xd61f0060,
+                  0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0])
+        code,graph=generate(im)
+        self.assertEqual(graph['recovered_target_sets'],[dict(pc=20,targets=[24,32])])
+        self.assertFalse(any(edge['kind']=='indirect' for edge in graph['unresolved']))
+        for cc in (cc for cc in ('gcc','clang') if shutil.which(cc)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+                    '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for selector,value,target in ((0,2,32),(1,1,24),(1<<32,2,32)):
+                    c=Context();c.pc=0x10000;c.x[0]=selector;c.x[30]=0x30000;c.chain_budget=12
+                    c.pending_svc=(1<<64)-1
+                    c.vreg[0][0],c.vreg[0][1]=0x12345678abcdef01,0x78912345abcdef01
+                    c.vreg[3][0]=c.vreg[3][1]=(1<<64)-1
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual((c.x[0],c.x[3],c.pc,c.halted),(value,0x10000+target,0x30000,0))
+                    self.assertEqual(tuple(c.vreg[3]),(0x7891234512345678,0))
+
     def test_vector_narrow_shift_immediate_native(self):
         import random
         from aarch64 import decode

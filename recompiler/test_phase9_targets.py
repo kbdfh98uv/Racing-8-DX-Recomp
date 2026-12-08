@@ -96,6 +96,50 @@ class Phase9TargetTests(unittest.TestCase):
         words[3]=0xd2800003 # clobbered register
         self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
 
+    def test_vector_register_ops_preserve_indirect_addresses_at_join(self):
+        # Both incoming paths set X3; the intervening instruction writes V3.
+        from aarch64 import decode
+        variants=((0x4f000423,'VMOV_IMM'),(0x0f208403,'VSHRN'),
+                  (0x0f10a403,'VSHLL'),(0x5e010403,'VDUP_SCALAR'),
+                  (0x6e010403,'VINS_LANE'),(0x4e209803,'VCMP_ZERO'))
+        for word,op in variants:
+            with self.subTest(op=op):
+                self.assertEqual(decode(word,16).op,op)
+                words=[0x34000060,0x100000a3,0x14000002,0x100000a3,word,
+                       0xd61f0060,0xd65f03c0,0xd65f03c0,0xd65f03c0]
+                im=fixture(words)
+                self.assertEqual(discover(im)['recovered_target_sets'],[dict(pc=20,targets=[24,32])])
+                self.assertFalse(discover(im,extra_roots=(16,))['recovered_target_sets'])
+                im.relocations=[dict(target=16,type=1027,symbol_index=0,addend=0x100)]
+                self.assertFalse(discover(im)['recovered_target_sets'])
+                words[3]=0x10000063 # Both addresses now point to 24.
+                g=discover(fixture(words))
+                self.assertEqual(g['recovered_indirect'],[dict(pc=20,target=24)])
+        for word,op in ((0x4e083c03,'VUMOV'),(0x4c9f7063,'VSTRUCT'),
+                        (0x9e660003,'FMOV_BITS')):
+            with self.subTest(op=op):
+                self.assertEqual(decode(word,16).op,op)
+                words=[0x34000060,0x100000a3,0x14000002,0x100000a3,word,
+                       0xd61f0060,0xd65f03c0,0xd65f03c0,0xd65f03c0]
+                g=discover(fixture(words))
+                self.assertFalse(g['recovered_target_sets'])
+                self.assertFalse(g['recovered_indirect'])
+                self.assertIn(dict(pc=20,target=None,kind='indirect'),g['unresolved'])
+
+    def test_vector_work_preserves_pre_guard_index_width(self):
+        # MOV W0,W0; MOVI V0.4S,#1; CMP W0,#2; B.HI default;
+        # ADRP/ADD X1,base; LDRSW X3,[X1,X0,LSL #2]; ADD X3,X3,X1; BR X3.
+        words=[0x2a0003e0,0x4f000420,0x7100081f,0x54000108,0x90000001,
+               0x91040021,0xb8a07823,0x8b010063,0xd61f0060]+[0xd65f03c0]*5
+        def make(ws):
+            im=fixture(ws);im.segments[1].data=struct.pack('<iii',36-256,44-256,52-256)
+            return im
+        self.assertEqual(discover(make(words))['recovered_switches'],
+                         [dict(pc=32,targets=[36,44,52])])
+        self.assertFalse(discover(make(words),extra_roots=(4,))['recovered_switches'])
+        words[1]=0x4e083c00 # UMOV X0,V0.D[0] overwrites the high half.
+        self.assertFalse(discover(make(words))['recovered_switches'])
+
     def test_joined_immutable_pointer_slots(self):
         # CBZ W0,12; ADR X1,0x100; B 16; ADR X1,0x108;
         # LDR X3,[X1]; BR X3; two RET targets.
@@ -533,6 +577,15 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(discover(im)['indirect_origin_counts'],{'memory-loaded':1})
         self.assertEqual(discover(fixture([0xd61f0060]))['indirect_origin_counts'],{'incoming-register':1})
         self.assertEqual(discover(im,extra_roots=(12,))['indirect_origin_counts'],{'incoming-register':1})
+        # An unrelated write to V5 neither changes X5 nor makes a mutable
+        # relocated pointer eligible for native proof.
+        code=struct.pack('<5I',0x10000801,0xf9400023,0xaa0303e5,0x4f000425,0xd61f00a0)
+        im.segments[0]=Segment('text',0,code,len(code),'rx')
+        im.relocations=[rel]
+        g=discover(im)
+        self.assertEqual(g['indirect_origin_counts'],{'relocated-slot':1})
+        self.assertIn(dict(pc=16,target=None,kind='indirect'),g['unresolved'])
+        self.assertFalse(g['recovered_indirect'])
 
     def test_interleaved_guarded_switch(self):
         # CMP W0,#2; B.HI case1; ADRP X1,0; MOV W4,W0;

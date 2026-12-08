@@ -244,7 +244,15 @@ _ADDRESS_RD_OPS=frozenset((
     'SBFM','BFM','UBFM','ADC','SBC','EXTR','CSEL','CSINC','CSINV','CSNEG',
     'MADD','MSUB','SMULH','UMULH','SMADDL','UMADDL','SMSUBL','UMSUBL',
 ))
-_ADDRESS_NO_GPR_WRITE=frozenset(('NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN'))
+_ADDRESS_NO_GPR_WRITE=frozenset((
+    'NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN',
+    # Only register-only integer SIMD forms. Keep GPR extracts, mixed
+    # FP/GPR moves, and vector memory/writeback out of the allowlist.
+    'VLOGIC','VINT','VSHIFT_IMM','VMAC','VPAIR','VACROSS','VWIDEN','VNARROW',
+    'VSAT','VSHIFT','VMINMAX','VREV','VUNARY','VCMP_ZERO','VCMP','VMOV_IMM',
+    'VSHLL','VSHRN','VTABLE','VEXT','VPERM','VDUP_SCALAR','VINS_LANE',
+    'VDUP_LANE','VDUP','VINS',
+))
 
 def _bounded_pointer_count(pc, load, seen, predecessors, roots, relocations):
     # A pointer load must have the original eight-byte scale. The only
