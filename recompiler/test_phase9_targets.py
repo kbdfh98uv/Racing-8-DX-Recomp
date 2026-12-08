@@ -102,6 +102,48 @@ class Phase9TargetTests(unittest.TestCase):
             self.assertFalse(g['recovered_target_sets'])
             self.assertFalse(g['recovered_indirect'])
 
+    def test_joined_two_level_immutable_pointer_slots(self):
+        # Join two ADRs before LDR X3,[X1]; LDR X3,[X3,#8]; BR X3.
+        # Every candidate table slot must independently prove its target.
+        words=[0x34000060,0x100007e1,0x14000002,0x100007e1,
+               0xf9400023,0xf9400463,0xd61f0060,0xd65f03c0,0xd65f03c0]
+        im=fixture(words)
+        im.segments.append(Segment('tables',0x110,bytes(32),32,'r'))
+        def rel(slot,target):
+            return dict(target=slot,type=1027,symbol_index=0,addend=target)
+        full=[rel(0x100,0x110),rel(0x108,0x120),rel(0x118,28),rel(0x128,32)]
+        im.relocations=full
+        self.assertEqual(discover(im)['recovered_target_sets'],[dict(pc=24,targets=[28,32])])
+        self.assertFalse(discover(im,extra_roots=(16,))['recovered_target_sets'])
+        im.relocations=full[:-1]+[rel(0x128,28)]
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=24,target=28)])
+        im.relocations=full
+        for segment in im.segments[1:]:
+            segment.flags='rw'
+            g=discover(im)
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertFalse(g['recovered_indirect'])
+            segment.flags='r'
+        for candidate in (full[:-1],full+[full[-1]],full[:-1]+[rel(0x128,0x110)]):
+            im.relocations=candidate
+            g=discover(im)
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertFalse(g['recovered_indirect'])
+
+    def test_joined_three_level_pointer_exceeds_proof_depth(self):
+        words=[0x34000060,0x100007e1,0x14000002,0x100007e1,
+               0xf9400023,0xf9400463,0xf9400063,0xd61f0060,0xd65f03c0]
+        im=fixture(words)
+        im.segments.append(Segment('tables',0x110,bytes(48),48,'r'))
+        im.relocations=[dict(target=slot,type=1027,symbol_index=0,addend=target)
+                        for slot,target in ((0x100,0x110),(0x108,0x120),
+                                            (0x118,0x130),(0x128,0x138),
+                                            (0x130,32),(0x138,32))]
+        g=discover(im)
+        self.assertIn(dict(pc=28,target=None,kind='indirect'),g['unresolved'])
+        self.assertFalse(g['recovered_target_sets'])
+        self.assertFalse(g['recovered_indirect'])
+
     def test_relocated_instruction_is_not_static_proof(self):
         # A relocation footprint covering ADR or BR invalidates the
         # instruction-derived address even when original bytes decode.

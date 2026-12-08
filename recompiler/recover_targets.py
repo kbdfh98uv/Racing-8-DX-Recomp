@@ -250,7 +250,7 @@ def prove_address_before(pc, reg, seen, predecessors, roots, budget=256, *, relo
     return answers[0] if answers is not None else None
 
 def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
-                             max_targets=16, relocations=None, image=None):
+                             max_targets=16, relocations=None, image=None, _load_depth=2):
     """Bounded conservative set over every known predecessor path.
 
     All paths must reach an image-relative definition. CSEL may choose either
@@ -261,8 +261,8 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
     if not 1<=max_targets<=32:return None
     if image is not None and relocations is None:relocations=RelocationIndex(image.relocations)
     pending=[(pc,reg,0)]; visited=set(); answers=set(); work=0
-    # The nested base proof is deliberately one level deep; charge its
-    # bounded allowance to the outer proof. Never recurse through loads.
+    # Permit at most two proven immutable loads across a join. Charge each
+    # reserved base-proof allowance to its caller so the total stays bounded.
     load_budget=64
     while pending:
         at,r,delta=pending.pop()
@@ -294,7 +294,7 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                         o['rn']!=31 and o['rm']!=31):
                     pending.extend(((prev,o['rn'],delta),(prev,o['rm'],delta)));continue
                 return None
-            if (image is not None and op in ('LDR','LDR_LITERAL') and o['rt']==r and
+            if (image is not None and _load_depth>0 and op in ('LDR','LDR_LITERAL') and o['rt']==r and
                     o['bytes']==8 and o.get('width')==64 and not o.get('signed',False)):
                 if op=='LDR_LITERAL':
                     slots=[o['address']]
@@ -303,7 +303,9 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                     if allowance<=0:return None
                     work+=allowance
                     bases=prove_address_set_before(prev,o['rn'],seen,predecessors,roots,allowance,
-                                                    max_targets=16,relocations=relocations)
+                                                    max_targets=16,relocations=relocations,
+                                                    image=image if _load_depth>1 else None,
+                                                    _load_depth=_load_depth-1)
                     if bases is None:return None
                     slots=[(base+o['offset'])&MASK for base in bases]
                 else:return None
