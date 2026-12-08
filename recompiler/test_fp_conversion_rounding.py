@@ -88,4 +88,67 @@ class FpConversionRoundingTests(unittest.TestCase):
                     c.fpcr=1<<22;c.x[rd]=123;c.fpsr=2
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr),(2,0x10000+off,123,2))
+
+    def test_scalar_simd_integer_to_fp_native(self):
+        forms=[];words=[]
+        for width in (32,64):
+            for signed in (False,True):
+                for rn,rd in ((1,0),(31,31),(31,0)):
+                    word=(0x5e21d800 if signed else 0x7e21d800)|((width==64)<<22)|(rn<<5)|rd
+                    d=decode(word,0)
+                    self.assertEqual((d.op,d.operands),
+                                     ('SIMD_INT_TO_FP',dict(rd=rd,rn=rn,width=width,signed=signed)))
+                    forms.append((4*len(words),width,signed,rn,rd))
+                    words.extend((word,0xd65f03c0))
+        for word in (0x5e79d820,0x7e79d820,0x4e21d820,0x6e61d820):
+            self.assertNotEqual(decode(word,0).op,'SIMD_INT_TO_FP')
+        code,g=generate(image(words),roots=[f[0] for f in forms])
+        self.assertEqual(g['unsupported'],0)
+        rng=random.Random(0x53435654)
+        samples={}
+        for width in (32,64):
+            mask=(1<<width)-1
+            vals={0,1,mask}
+            for exp in (23,24,25,31,32,52,53,54,63,64):
+                for delta in (-2049,-1025,-3,-2,-1,0,1,2,3,1025,2049):
+                    val=(1<<exp)+delta
+                    vals.update((val&mask,(-val)&mask))
+            vals.update(rng.getrandbits(width) for _ in range(384))
+            samples[width]=sorted(vals)
+
+        for cc in ('gcc','clang'):
+            if not shutil.which(cc):continue
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',
+                                str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64]
+                lib.recomp_image_set_base(0x10000);lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for off,width,signed,rn,rd in forms:
+                    fmt='<f' if width==32 else '<d'
+                    flags=0x08000002
+                    for raw in samples[width]:
+                        c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
+                        c.vreg[rn][:]=((0x8877aa55<<32)|raw if width==32 else raw,0xdeadcafe)
+                        src=tuple(c.vreg[rn]);c.x[31]=0x11223344;c.n=1;c.c=1;c.fpsr=flags
+                        num=raw-(1<<width) if signed and raw>>(width-1) else raw
+                        # binary32 inputs fit exactly in Python binary64 first;
+                        # binary64 cases are rounded only once by int-to-float.
+                        packed=struct.pack(fmt,float(num))
+                        expected=int.from_bytes(packed,'little')
+                        inexact=16 if int(struct.unpack(fmt,packed)[0])!=num else 0
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
+                                         (0,0x10004+off,(expected,0),flags|inexact))
+                        self.assertEqual((c.x[31],c.n,c.z,c.c,c.v),(0x11223344,1,0,1,0))
+                        if rd!=rn:self.assertEqual(tuple(c.vreg[rn]),src)
+                    for mode in (1<<22,1<<24,1<<25,1<<12):
+                        c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
+                        c.fpcr=mode;c.fpsr=flags;c.vreg[rn][:]=(0xffff,0x1234)
+                        if rd!=rn:c.vreg[rd][:]=(0xaabb,0x3344)
+                        prior=tuple(c.vreg[rd])
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
+                                         (2,0x10000+off,prior,flags))
 if __name__=='__main__':unittest.main()

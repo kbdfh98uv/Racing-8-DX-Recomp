@@ -259,6 +259,12 @@ unsupported instructions or other compilation checks. Unsupported-instruction
 errors include the full count and at most eight locations; use the private
 audit for the complete inventory.
 
+The scalar Advanced SIMD `SCVTF` and `UCVTF` S/D forms lower natively using
+the same integer-only, nearest-even conversion as the GPR-source forms.
+They read the low lane, clear the upper destination bits, and accumulate
+FPSR.IXC on inexact rounding. Only default FPCR is supported; other modes stop
+at the original instruction without changing the destination or FPSR.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

@@ -41,9 +41,6 @@ _MORE_THREE_REG={0x2e20d400:'FADDP_2S',0x0ee0e000:'PMULL_1D',
 _MORE_IMM={0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
 
 def known_fallthrough(w):
-    key=w&0xffbffc00
-    if key in (0x5e21d800,0x7e21d800):
-        return 'SIMD_UCVTF' if w&(1<<29) else 'SIMD_SCVTF'
     if w&0xfffffc00 in (0x1e22c000,0x1e624000):return 'FCVT_SD'
     key=w&0xffa0fc00
     if key in _FP_BIN:return _FP_BIN[key]

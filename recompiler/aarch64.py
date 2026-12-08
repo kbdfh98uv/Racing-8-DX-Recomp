@@ -256,6 +256,11 @@ def decode(w, pc):
     if key in rounds:
         return Instruction('FP_ROUND',{'rd':rd,'rn':rn,'width':64 if w&(1<<22) else 32,
             'rounding':rounds[key]})
+    # Advanced SIMD scalar, unscaled integer bits in the low S/D lane.
+    key=w&0xffbffc00
+    if key in (0x5e21d800,0x7e21d800):
+        return Instruction('SIMD_INT_TO_FP',{'rd':rd,'rn':rn,
+            'width':64 if w&(1<<22) else 32,'signed':key==0x5e21d800})
     # Unscaled scalar integer-to-FP conversion, W/X to S/D.
     key=w&0x7fbffc00
     if key in (0x1e220000,0x1e230000):

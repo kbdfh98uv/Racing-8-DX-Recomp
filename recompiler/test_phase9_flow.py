@@ -9,8 +9,7 @@ from inspect_image import Image,Segment,ImageError
 
 class FlowTests(unittest.TestCase):
     def test_known_flow_keeps_emitter_blocked(self):
-        for word,name in ((0x5e21d800,'SIMD_SCVTF'),(0x7e61d821,'SIMD_UCVTF'),
-                          (0x1e22c000,'FCVT_SD'),(0x1e214800,'FMAX'),
+        for word,name in ((0x1e22c000,'FCVT_SD'),(0x1e214800,'FMAX'),
                           (0x1e215800,'FMIN'),(0x1e228800,'FNMUL'),
                           (0x1e214404,'FCCMP'),
                           (0x1e18c909,'FCVTZS_FIXED'),
