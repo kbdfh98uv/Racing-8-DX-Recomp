@@ -210,6 +210,20 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(candidate_coverage(graph,[]),
                          dict(candidates=0,supported=0,unlowered=0,unknown=0,not_decoded=0))
 
+    def test_sparse_candidate_coverage_uses_existing_pc_order(self):
+        from audit_exefs import candidate_coverage
+        class NoScan(list):
+            def __iter__(self):
+                raise AssertionError('sparse case scanned every instruction')
+        seq=[dict(pc=4*i,op='NOP',operands={}) for i in range(4096)]
+        seq[2048]=dict(pc=8192,op='UNSUPPORTED',operands={'encoding_class':'SHA1M'})
+        seq[-1]=dict(pc=16380,op='UNSUPPORTED',operands={})
+        graph={'instructions':NoScan(seq)}
+        self.assertEqual(candidate_coverage(graph,()),
+            dict(candidates=0,supported=0,unlowered=0,unknown=0,not_decoded=0))
+        self.assertEqual(candidate_coverage(graph,[0,8192,8192,16380,16384]),
+            dict(candidates=4,supported=1,unlowered=1,unknown=1,not_decoded=1))
+
     def test_initial_plt_targets_are_diagnostic_only(self):
         from array import array
         from audit_exefs import initial_plt_targets

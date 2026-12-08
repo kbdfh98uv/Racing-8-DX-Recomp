@@ -113,20 +113,37 @@ def is_nso_metadata_entry(image, name):
         return word==0 and offset>=8 and offset%4==0 and image.read(image.entry+offset,4)==b'MOD0'
     except ImageError:return False
 
+def _candidate_hits(instructions, pending):
+    n=len(instructions)
+    # Sparse input (including an empty root set) should not make us walk a
+    # multi-million-instruction graph. Use its existing PC order, without
+    # allocating a second full index. Dense input costs less in one sweep.
+    if len(pending)*n.bit_length()<=n//16:
+        for pc in pending:
+            lo,hi=0,n
+            while lo<hi:
+                mid=(lo+hi)//2
+                if instructions[mid]['pc']<pc:lo=mid+1
+                else:hi=mid
+            if lo<n and instructions[lo]['pc']==pc:yield instructions[lo]
+    else:
+        for ins in instructions:
+            pc=ins['pc']
+            if pc in pending:
+                pending.remove(pc)
+                yield ins
+                if not pending:break
+
 def candidate_coverage(graph, candidates):
     """Account for all candidate entry slots without certifying dynamic use."""
-    pending=set(candidates);counts=Counter()
-    counts['candidates']=len(pending)
-    for ins in graph['instructions']:
-        pc=ins['pc']
-        if pc not in pending:continue
-        pending.remove(pc)
-        if ins['op']!='UNSUPPORTED':counts['supported']=counts['supported']+1
-        elif 'encoding_class' in ins['operands']:counts['unlowered']+=1
-        else:counts['unknown']+=1
-    counts['not_decoded']=len(pending)
-    for key in ('supported','unlowered','unknown'):counts.setdefault(key,0)
-    return dict(counts)
+    pending=set(candidates)
+    total=len(pending); supported=unlowered=unknown=0
+    for ins in _candidate_hits(graph['instructions'],pending):
+        if ins['op']!='UNSUPPORTED':supported+=1
+        elif 'encoding_class' in ins['operands']:unlowered+=1
+        else:unknown+=1
+    return dict(candidates=total,supported=supported,unlowered=unlowered,unknown=unknown,
+                not_decoded=total-supported-unlowered-unknown)
 
 def fde_range_analysis(graph, ranges):
     """Measure FDE coverage and gaps in one sweep of sorted instructions.
