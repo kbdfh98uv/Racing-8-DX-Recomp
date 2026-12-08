@@ -453,22 +453,28 @@ _CLOSED_REGION_SCALAR=frozenset((
 def closed_branch_region(image, target, executable, relocations, budget=32):
     """Prove a bounded, closed region with direct branches and safe updates.
 
-    Every possible ordinary successor remains in the region. No call,
-    memory access, LR/SP write, trap, indirect branch, or return is permitted.
-    This proves no normal return from the entry, not program termination.
+    Every ordinary successor must remain in the region. One forward direct
+    call per path is allowed as a wrapper if its callee is also closed.
+    Memory accesses, explicit LR/SP writes, traps, indirect transfers and
+    returns are not permitted. This proves no normal return, not termination.
     """
-    pending=[target]; visited=set()
+    pending=[(target,False)]; visited=set()
     while pending:
-        pc=pending.pop()
-        if pc in visited:continue
+        pc,nested=pending.pop()
+        state=(pc,nested)
+        if state in visited:continue
         if len(visited)>=budget or not executable(pc) or relocations.overlap(pc,4):return False
-        visited.add(pc)
+        visited.add(state)
         ins=decode(struct.unpack('<I',image.read(pc,4))[0],pc)
-        if ins.op=='B':pending.append(ins.target)
+        if ins.op=='B':pending.append((ins.target,nested))
+        elif ins.op=='BL' and not nested and ins.target>pc+4:
+            # No synthetic return edge: the callee is checked in the same
+            # bounded walk, and a reachable RET invalidates the caller proof.
+            pending.append((ins.target,True))
         elif ins.op in ('B.cond','CBZ','CBNZ','TBZ','TBNZ'):
-            pending.extend((ins.target,(pc+4)&MASK))
+            pending.extend(((ins.target,nested),((pc+4)&MASK,nested)))
         elif ins.op=='NOP' or (ins.op in _CLOSED_REGION_SCALAR and ins.operands['rd'] not in (30,31)):
-            pending.append((pc+4)&MASK)
+            pending.append(((pc+4)&MASK,nested))
         else:return False
     return bool(visited)
 

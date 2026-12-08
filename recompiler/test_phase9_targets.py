@@ -349,6 +349,43 @@ class Phase9TargetTests(unittest.TestCase):
         im.relocations=[dict(target=8,type=1027,symbol_index=0,addend=8)]
         self.assertFalse(discover(im)['proven_nonreturn_calls'])
 
+    def test_nonreturn_wrapper_one_forward_call(self):
+        # Outer BL calls a register-only wrapper ending in another BL.
+        # Neither continuation is ordinary code unless seeded separately.
+        # The nested target branches back to itself.
+        words=[0x94000003,0xffffffff,0xd65f03c0,
+               0xd2800020,0x94000003,0xffffffff,0xd65f03c0,
+               0x14000000]
+        g=discover(fixture(words))
+        self.assertEqual(g['proven_nonreturn_calls'],[dict(pc=0,target=12),dict(pc=16,target=28)])
+        self.assertEqual([i['pc'] for i in g['instructions']],[0,12,16,28])
+        g=discover(fixture(words),extra_roots=(4,20))
+        self.assertIn(4,[i['pc'] for i in g['instructions']])
+        self.assertIn(20,[i['pc'] for i in g['instructions']])
+
+        def retains_outer_continuation(ws, relocs=()):
+            im=fixture(ws);im.relocations=list(relocs)
+            g=discover(im)
+            self.assertNotIn(dict(pc=0,target=12),g['proven_nonreturn_calls'])
+            self.assertIn(4,[i['pc'] for i in g['instructions']])
+
+        for replacement in (0xd65f03c0,0xd61f0060,0xd4200000):
+            retains_outer_continuation(words[:-1]+[replacement])
+        # The conditional wrapper can take an escaping return; knowing that
+        # the other arm cannot return is not enough.
+        retains_outer_continuation(words[:3]+[0x34000060]+words[4:])
+        retains_outer_continuation(words[:4]+[0x97ffffff]+words[5:])
+        retains_outer_continuation(words[:-1]+[0x94000001,0x14000000])
+        retains_outer_continuation(words,[dict(target=16,type=1027,symbol_index=0,addend=28)])
+
+    def test_nonreturn_wrapper_shares_instruction_budget(self):
+        from recover_targets import closed_branch_region, RelocationIndex
+        # Two wrapper instructions plus two callee instructions.
+        im=fixture([0xd503201f,0x94000002,0xd65f03c0,0xd503201f,0x14000000])
+        executable=lambda pc:pc%4==0 and 0<=pc<20
+        self.assertTrue(closed_branch_region(im,0,executable,RelocationIndex([]),budget=4))
+        self.assertFalse(closed_branch_region(im,0,executable,RelocationIndex([]),budget=3))
+
     def test_relocated_call_site_does_not_prove_nonreturn(self):
         im=fixture([0x94000002,0xd65f03c0,0x14000000])
         # Parsed bytes at the target still form a closed region, but a write
