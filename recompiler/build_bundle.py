@@ -15,6 +15,7 @@ from inspect_image import parse, ImageError, require, LIMIT
 from emit_c import generate
 from cfg import DEFAULT_MAX_INSTRUCTIONS, coverage_summary
 from relocate import plan
+from relocation_roots import roots_from_plan
 from root_index import read_root_index
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
@@ -32,8 +33,10 @@ def read_module(path):
 
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
-          max_instructions=DEFAULT_MAX_INSTRUCTIONS):
+          max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
+    require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
+    if relocation_roots is not None:validate_relocations=True
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
     require(not output.is_symlink(),'output is a symlink')
     output=output.resolve()
@@ -63,6 +66,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
     # Validate optional private hints and relocation inputs before selecting a
     # compiler or creating output. Pin the original bytes across both passes.
     relocation_report=None; validated_hashes={}; indexed_roots={}; index_reports={}
+    initial_roots={}; initial_root_report=None
     if root_index is not None:
         root_index=Path(root_index).resolve(strict=True)
         require(root_index.is_dir(),'expected root index directory')
@@ -82,9 +86,13 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                 images.append((name,im))
             del raw,im
         if validate_relocations:
-            _,size,_,writes=plan(images)
+            mappings,size,regions,writes=plan(images)
             relocation_report=dict(mapped_bytes=size,writes=len(writes))
-            del images,writes,_
+            if relocation_roots is not None:
+                initial_roots,counts=roots_from_plan(mappings,writes,relocation_roots)
+                initial_root_report=dict(policy=relocation_roots,counts=counts,
+                                         provenance='initial-pointers-not-proven-dynamic-edges')
+            del images,mappings,regions,writes
     # Keep the portable ISA baseline even for the N100 tuning profile.
     require(profile in ('portable','n100'),'unknown compilation profile')
     # This tool targets the portable x86-64 baseline with GCC or Clang.
@@ -109,8 +117,8 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
             seeds=roots.get(name,())
-            if root_index is not None:
-                seeds=sorted(set(seeds).union(indexed_roots[name]))
+            if root_index is not None or relocation_roots is not None:
+                seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
             code,graph=generate(im,seeds,production_candidate=candidate is not None,
                                 local_chains=profile=='n100',max_instructions=max_instructions)
             dest=output/name;dest.mkdir()
@@ -124,6 +132,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                                  unresolved=graph['unresolved'],complete=False,
                                  coverage=coverage_summary(im,graph)))
             if root_index is not None:metadata['root_index']=index_reports[name]
+            if relocation_roots is not None:metadata['relocation_root_count']=len(initial_roots[name])
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
             entries.append(dict(name=name,filename=native.name,entry=im.entry,
@@ -135,6 +144,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
+        if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
         if candidate is not None:
             from production_manifest import preview
@@ -161,6 +171,8 @@ def main():
                    help='fail if any module exceeds this reachable instruction budget')
     p.add_argument('--root-index',type=Path,help='private SHA-256-matched FDE/PLT hint directory for every supplied module')
     p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
+    p.add_argument('--relocation-roots',choices=('plt','all'),
+                   help='seed candidate entries from initial pointers in a validated relocation plan')
     p.add_argument('--candidate',action='store_true',help='build ABI6 candidates, not launchable production modules')
     p.add_argument('--engine-version')
     p.add_argument('--update')
@@ -181,7 +193,8 @@ def main():
             require(a.engine_version is None and a.update is None and not a.expected_module,
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
-                       root_index=a.root_index,max_instructions=a.max_instructions)
+                       root_index=a.root_index,max_instructions=a.max_instructions,
+                       relocation_roots=a.relocation_roots)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

@@ -80,6 +80,52 @@ class BundleTest(unittest.TestCase):
                     self.assertEqual(b.run(c),status)
                     self.assertEqual(c.pc,c.x[30] if status==1 else c.x[1])
 
+    def test_relocation_roots_compile_candidates_without_freezing_mutable_pointer(self):
+        from run_bundle import Bundle,compile_runner
+        from test_run_bundle import fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();index=root/'index'
+            # LDR X1,[X2]; BR X1. Three unreferenced RETs can be admitted
+            # independently by the relocation, index and manual-root paths.
+            raw=bytearray(fixture((0x14000002,0x1000,0xf9400041,0xd61f0020)))
+            raw[272:272]=struct.pack('<3I',*(0xd65f03c0,)*3)
+            for off,value in ((0x18,28),(0x60,28),(0x20,284),(0x30,540)):
+                struct.pack_into('<I',raw,off,value)
+            struct.pack_into('<QQq',raw,540+0x80,0x20c0,1027,16) # RELATIVE
+            raw[0xa0:0xc0]=hashlib.sha256(raw[256:284]).digest()
+            raw[0xe0:0x100]=hashlib.sha256(raw[540:]).digest()
+            (src/'main').write_bytes(raw)
+            self.write_root_index(index,'main',raw,'14\t18\t18\n')
+            plt=root/'plt';merged=root/'all'
+            first=build(src,plt,relocation_roots='plt')
+            self.assertEqual(first['relocation_roots']['counts']['unique_roots'],0)
+            cmd=[sys.executable,str(Path(__file__).with_name('build_bundle.py')),
+                 '--exefs',str(src),'--out',str(merged),'--relocation-roots','all',
+                 '--root-index',str(index),'--root','main=0x18']
+            manifest=json.loads(subprocess.run(cmd,check=True,capture_output=True,text=True).stdout)
+            self.assertEqual(manifest['relocation_roots'],dict(
+                policy='all',counts=dict(examined=1,executable_pointers=1,unique_roots=1),
+                provenance='initial-pointers-not-proven-dynamic-edges'))
+            self.assertEqual(manifest['relocation_preflight']['writes'],1)
+            self.assertFalse(manifest['coverage_complete'])
+            self.assertFalse(manifest['engine_compatible'])
+            report=json.loads((merged/'main'/'image.json').read_text())
+            self.assertEqual(report['relocation_root_count'],1)
+            self.assertEqual(report['root_index']['selected_functions'],1)
+            self.assertIn(dict(pc=12,target=None,kind='indirect'),report['unresolved'])
+            runner=root/'runner.so';compile_runner(runner)
+            for folder,targets in ((plt,((16,4),)),(merged,((16,1),(20,1),(24,1),(4,4)))):
+                b=Bundle(src,folder,runner);bias=b.maps[0].bias
+                slot=bias+0x20c0;pos=slot-b.base
+                self.assertEqual(struct.unpack_from('<Q',b.memory,pos)[0],bias+16)
+                for target,status in targets:
+                    with self.subTest(folder=folder.name,target=target):
+                        if target!=16:struct.pack_into('<Q',b.memory,pos,bias+target)
+                        c=b.context(budget=8);c.x[2]=slot
+                        self.assertEqual(b.run(c),status)
+                        self.assertEqual(c.x[1],bias+target)
+                        self.assertEqual(c.pc,c.x[30] if status==1 else bias+target)
+
     def test_root_index_preflights_all_modules_before_compiler(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir();index=root/'index';dest=root/'bad'
@@ -161,6 +207,8 @@ class BundleTest(unittest.TestCase):
             (src/'main').write_bytes(fixture((0x14000002,0x1000,0xd2800540,0xd65f03c0),True))
             with self.assertRaisesRegex(ImageError,'unresolved strong'):
                 build(src,root/'bad',cc='nonexistent-compiler',validate_relocations=True)
+            with self.assertRaisesRegex(ImageError,'unresolved strong'):
+                build(src,root/'bad',cc='nonexistent-compiler',relocation_roots='all')
             self.assertFalse((root/'bad').exists())
             (src/'main').write_bytes(nso())
             report=build(src,root/'good',validate_relocations=True)

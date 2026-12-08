@@ -250,6 +250,15 @@ indirect branch. Dynamic transfers still use their runtime register value and
 reject destinations without a compiled native entry. This option does not
 enable candidate bundles in the production engine or establish coverage.
 
+`build_bundle.py --relocation-roots plt|all` also imports executable
+candidate entries from a single validated initial relocation plan. `plt`
+uses JUMP_SLOT entries; `all` adds the other supported full-word pointer
+classes. This implies `--validate-relocations` and combines with manual and
+indexed roots. The bundle records the policy, candidate counts and provenance.
+These are not proven dynamic edges: runtime transfers still use the actual
+guest value and only enter a native block if one was compiled for it. The
+wider policy can expose additional compilation blockers rather than hide them.
+
 `build_bundle.py` and `emit_c.py` also accept `--max-instructions`, with
 the same default of 2,000,000 reachable instructions **per module** as the
 audit. Increase it explicitly for larger modules, for example
