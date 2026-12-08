@@ -90,21 +90,23 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         for count in (5,6,7,8,9):
             pcs=list(range(pc-4*(count-1),pc+1,4))
             if not all(p in seen for p in pcs):continue
+            if relocations.overlap(pcs[0],4*count):continue
             if any(cur in roots or predecessors.only(cur)!=prev
                    or [e for e in _outgoing(edges[prev]) if e[0]==cur]!=[(cur,'fallthrough')]
                    for prev,cur in zip(pcs,pcs[1:])):continue
             if count in (6,7):
                 targets=recover_shared_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
-                    lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots))
+                    lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
                 if targets is not None:return targets
             if count in (5,6):
                 targets=recover_hoisted_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
-                    lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots))
+                    lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             else:
                 targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
             if targets is not None:return targets
         return None
     def indirect_target(pc, predecessors):
+        if relocations.overlap(pc,4):return None
         trace=[pc];cur=pc
         while cur not in leaders and len(trace)<64:
             prev=predecessors.only(cur)
@@ -115,12 +117,13 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if dst is not None:return dst
         # Address materialization can precede a join or an unrelated store.
         # Require every known predecessor path to prove the same address.
-        dst=prove_address_before(pc,seen[pc]['operands']['rn'],seen,predecessors,roots)
+        dst=prove_address_before(pc,seen[pc]['operands']['rn'],seen,predecessors,roots,
+                                 relocations=relocations,image=image)
         return dst if dst is not None and executable_pc(dst) else None
     def indirect_set(pc, predecessors):
         if relocations.overlap(pc,4):return None
         targets=prove_address_set_before(pc,seen[pc]['operands']['rn'],seen,predecessors,roots,
-                                         relocations=relocations)
+                                         relocations=relocations,image=image)
         return targets if targets is not None and all(executable_pc(t) for t in targets) else None
     while True:
         while queue:

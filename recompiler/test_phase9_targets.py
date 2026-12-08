@@ -78,6 +78,42 @@ class Phase9TargetTests(unittest.TestCase):
         words[3]=0xd2800003 # clobbered register
         self.assertEqual(discover(fixture(words))['recovered_indirect'],[])
 
+    def test_joined_immutable_pointer_slots(self):
+        # CBZ W0,12; ADR X1,0x100; B 16; ADR X1,0x108;
+        # LDR X3,[X1]; BR X3; two RET targets.
+        words=[0x34000060,0x100007e1,0x14000002,0x100007e1,
+               0xf9400023,0xd61f0060,0xd65f03c0,0xd65f03c0]
+        im=fixture(words)
+        a=dict(target=0x100,type=1027,symbol_index=0,addend=24)
+        b=dict(a,target=0x108,addend=28)
+        im.relocations=[a,b]
+        self.assertEqual(discover(im)['recovered_target_sets'],[dict(pc=20,targets=[24,28])])
+        im.relocations=[a,dict(b,addend=24)]
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=20,target=24)])
+        im.relocations=[a,b]
+        self.assertFalse(discover(im,extra_roots=(16,))['recovered_target_sets'])
+        im.segments[1].flags='rw'
+        self.assertFalse(discover(im)['recovered_target_sets'])
+        im.segments[1].flags='r'
+        for rels in ([a], [a,b,dict(b)], [a,dict(b,target=0x104)], [a,dict(b,type=1026,symbol_index=0)]):
+            im.relocations=rels
+            g=discover(im)
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertFalse(g['recovered_indirect'])
+
+    def test_relocated_instruction_is_not_static_proof(self):
+        # A relocation footprint covering ADR or BR invalidates the
+        # instruction-derived address even when original bytes decode.
+        words=[0x10000043,0xd61f0060,0xd65f03c0]
+        im=fixture(words)
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=4,target=8)])
+        for pc in (0,4):
+            im.relocations=[dict(target=pc,type=1027,symbol_index=0,addend=8)]
+            g=discover(im)
+            self.assertFalse(g['recovered_indirect'])
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertIn(dict(pc=4,target=None,kind='indirect'),g['unresolved'])
+
     def test_compact_predecessors_preserve_joins_and_address_zero(self):
         edges={0:[(4,'fallthrough'),(8,'branch'),(4,'branch'),(16,'branch')],
                12:[(4,'branch'),(4,'fallthrough')],

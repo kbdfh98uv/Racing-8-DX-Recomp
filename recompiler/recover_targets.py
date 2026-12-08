@@ -24,6 +24,25 @@ class RelocationIndex:
         hi=bisect_left(self.addresses,va+n)
         return self.records[lo:hi]
 
+def relocated_readonly_pointer(image, va, relocations):
+    """An exact image-relative pointer in immutable, non-executable bytes.
+    Raw numeric values, preemptible imports, partial/duplicate relocations,
+    writable storage and unbacked addresses never establish a target.
+    """
+    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags
+               and s.va<=va and va+8<=s.va+len(s.data) for s in image.segments):
+        return None
+    matches=relocations.overlap(va,8)
+    if len(matches)!=1 or matches[0]['target']!=va:return None
+    rel=matches[0]
+    if rel['type']==1027 and rel['symbol_index']==0:return rel['addend']&MASK
+    idx=rel['symbol_index']
+    if rel['type'] in (257,1025,1026) and 0<idx<len(image.symbols):
+        s=image.symbols[idx]
+        if s['defined'] and 0<s['section']<0xff00 and (s['binding']==0 or s['visibility'] in (1,2,3)):
+            return (s['value']+rel['addend'])&MASK
+    return None
+
 def recover(image, instructions, executable, relocations=None):
     if relocations is None:relocations=RelocationIndex(image.relocations)
     # Value = (numeric part, coefficient of the module's load bias).
@@ -45,19 +64,14 @@ def recover(image, instructions, executable, relocations=None):
             # A duplicate or partial relocation makes the pointer ambiguous.
             if len(overlaps)!=1 or overlaps[0]['target']!=va:return None
             rel=overlaps[0]
-            # RELATIVE and local/nonpreemptible symbol relocation only.
             if n!=8:return None
-            if rel['type']==1027 and rel['symbol_index']==0:return (rel['addend']&MASK,1)
-            i=rel['symbol_index']
-            if rel['type'] in (257,1025,1026) and 0<i<len(image.symbols):
-                s=image.symbols[i]
-                if s['defined'] and s['section']<0xff00 and (s['binding']==0 or s['visibility'] in (1,2,3)):
-                    return ((s['value']+rel['addend'])&MASK,1)
-            return None
+            pointer=relocated_readonly_pointer(image,va,relocations)
+            return (pointer,1) if pointer is not None else None
         try:v=int.from_bytes(image.read(va,n),'little',signed=sign)
         except ImageError:return None
         return (v&((1<<width)-1),0)
     for i in instructions:
+        if relocations.overlap(i['pc'],4):return None
         op=i['op'];o=i['operands'];width=o.get('width',64)
         if op in ('BR','BLR'):
             v=get(o['rn'])
@@ -229,12 +243,13 @@ _ADDRESS_RD_OPS=frozenset((
 ))
 _ADDRESS_NO_GPR_WRITE=frozenset(('NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN'))
 
-def prove_address_before(pc, reg, seen, predecessors, roots, budget=256):
-    answers=prove_address_set_before(pc,reg,seen,predecessors,roots,budget,max_targets=1)
+def prove_address_before(pc, reg, seen, predecessors, roots, budget=256, *, relocations=None, image=None):
+    answers=prove_address_set_before(pc,reg,seen,predecessors,roots,budget,max_targets=1,
+                                     relocations=relocations,image=image)
     return answers[0] if answers is not None else None
 
 def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
-                             max_targets=16, relocations=None):
+                             max_targets=16, relocations=None, image=None):
     """Bounded conservative set over every known predecessor path.
 
     All paths must reach an image-relative definition. CSEL may choose either
@@ -243,7 +258,11 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
     This is not a proof about undiscovered incoming edges.
     """
     if not 1<=max_targets<=32:return None
+    if image is not None and relocations is None:relocations=RelocationIndex(image.relocations)
     pending=[(pc,reg,0)]; visited=set(); answers=set(); work=0
+    # The nested base proof is deliberately one level deep; charge its
+    # bounded allowance to the outer proof. Never recurse through loads.
+    load_budget=64
     while pending:
         at,r,delta=pending.pop()
         state=(at,r,delta)
@@ -274,6 +293,25 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                         o['rn']!=31 and o['rm']!=31):
                     pending.extend(((prev,o['rn'],delta),(prev,o['rm'],delta)));continue
                 return None
+            if (image is not None and op in ('LDR','LDR_LITERAL') and o['rt']==r and
+                    o['bytes']==8 and o.get('width')==64 and not o.get('signed',False)):
+                if op=='LDR_LITERAL':
+                    slots=[o['address']]
+                elif o.get('mode',2) in (0,2) and 'rm' not in o and o['rn']!=31:
+                    allowance=min(load_budget,budget-work)
+                    if allowance<=0:return None
+                    work+=allowance
+                    bases=prove_address_set_before(prev,o['rn'],seen,predecessors,roots,allowance,
+                                                    max_targets=16,relocations=relocations)
+                    if bases is None:return None
+                    slots=[(base+o['offset'])&MASK for base in bases]
+                else:return None
+                for slot in slots:
+                    target=relocated_readonly_pointer(image,slot,relocations)
+                    if target is None:return None
+                    answers.add((target+delta)&MASK)
+                    if len(answers)>max_targets:return None
+                continue
             if op in ('LDR','STR','LDP','STP','VLDR','VSTR','VLDP','VSTP'):
                 if o.get('mode',2) in (1,3) and o['rn']==r:return None
                 if op=='LDR' and o['rt']==r:return None
@@ -454,7 +492,7 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
     return 'trace-budget'
 
 
-def prove_zero_extended_before(pc, reg, seen, predecessors, roots, budget=256):
+def prove_zero_extended_before(pc, reg, seen, predecessors, roots, budget=256, *, relocations=None):
     """All known predecessor paths must establish a 32-bit GPR write.
 
     A CMP Wn alone says nothing about the upper half of Xn. Calls, roots,
@@ -471,6 +509,7 @@ def prove_zero_extended_before(pc, reg, seen, predecessors, roots, budget=256):
         for prev in parents:
             work+=1
             if work>budget:return False
+            if relocations is not None and relocations.overlap(prev,4):return False
             i=seen[prev];op=i['op'];o=i['operands']
             if op in _ADDRESS_RD_OPS:
                 if o['rd']==reg:
