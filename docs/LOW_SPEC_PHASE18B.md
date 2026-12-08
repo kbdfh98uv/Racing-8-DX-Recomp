@@ -1,4 +1,6 @@
-# Phase 18B — bounded effects and frame pacing (experimental)
+# Legacy N100 renderer experiment B — bounded effects and frame pacing
+
+> Historical label: Phase 18B. This is preliminary phases 15–17 evidence, not canonical phase 18. See [active roadmap](ULTIMATE_N100_ROADMAP.md). Remaining experiments are frozen until their phase is active.
 Minimum / Medium / Original is saved in the launcher. Minimum and Medium reduce the existing identified 480x272 five-mip bloom target's linear scale by 0.5 / 0.75 relative to the renderer scale, with a floor preserving all five levels. Original leaves the bloom scale unchanged. The guard excludes other shapes, depth/compressed images, multisampled or layered targets. This is a pixel-work reduction, not a reduction in the number of guest passes. Visual validation is required because shader rescaling and sampling may differ by pass. No tone-map, geometry, HUD or guest draw is dropped.
 
 KARTRECOMP_LOW_SPEC_PARTICLES is populated with 0.35 / 0.65 / 1.0 and can be overridden, but is not yet consumed by game emitters: no verified secondary particle classifier or radial blur program signature was established. Do not use these preferences as proof of pruning. To collect evidence, set KARTRECOMP_LOW_SPEC_EFFECT_TRACE_FRAME to a nonzero render frame number. The bounded 4096-row trace reports shader code hash, render target, mip, depth, blend and draw arguments; compare normal, purple boost, star and bullet frames. Trace is off by default.

@@ -1,5 +1,7 @@
 # Racing 8 DX Recomp — Independent Runtime Roadmap
 
+> Architecture reference only. The active phase and work order are defined exclusively by [the canonical roadmap](docs/ULTIMATE_N100_ROADMAP.md). The older immediate-work list is historical.
+
 > See the [canonical 20-phase ULTIMATE N100 roadmap](docs/ULTIMATE_N100_ROADMAP.md) for the active numbered milestones and acceptance status.
 
 ## Non-negotiable direction

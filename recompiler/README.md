@@ -1,5 +1,7 @@
 # Independent AArch64 recompilation toolchain
 
+> Component implementation history and usage. The [canonical roadmap](../docs/ULTIMATE_N100_ROADMAP.md) controls the active phase and exit gates. Older 'next' statements are historical.
+
 Phase 8: read-only NSO0/ELF64 input inspector. This component uses Python 3 standard library only. It does not link or invoke Suyu or SwitchRECOMP, and does not execute guest instructions. The production exporter is deliberately unchanged.
 
 ```

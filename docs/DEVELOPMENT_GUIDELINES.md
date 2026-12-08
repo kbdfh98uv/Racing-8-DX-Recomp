@@ -2,10 +2,12 @@
 
 *This document contains deep technical information regarding the build process, hardware targets, and testing procedures for kart-recomp. Use this as a reference guide; do not embed these details directly into daily operational instructions unless necessary.*
 
+> Legacy build/reference document. Read [CONTRIBUTING.md](../CONTRIBUTING.md) and the [canonical roadmap](ULTIMATE_N100_ROADMAP.md) first. Older workspace memory limits and work orders are not N100 defaults.
+
 ## ⚠️ Critical Hard Rules (Adherence is Mandatory)
 1.  **Data Isolation:** Never commit or publish game data, keys, firmware, or anything generated from the game (generated C, objects, libraries, the built game binary, saves). All such artifacts must live in `local/` and are gitignored.
 2.  **Legal & Licensing:** Always read `LEGAL.md` before adding any new files. Remember that the upstream mk8-recomp has no license; reference it, but do not copy its files directly.
-3.  **GitHub Protocol:** Do not create remotes, push, or open PRs unless explicitly directed by the user. The user must publish manually.
+3.  **GitHub Protocol:** Do not create remotes, push, or open PRs unless explicitly directed by the user. Explicitly authorized repository tasks may be committed and pushed to the active branch; otherwise do not publish.
 
 ## 🛠 Build System & Structure Overview
 *   **Working Static Build:** `local/game/` is the primary static build location. Running it requires executing: `local/game/play.sh`.

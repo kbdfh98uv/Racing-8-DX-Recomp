@@ -1,5 +1,7 @@
 # ULTIMATE N100 — v0.30 experimental source and CLI kit
 
+> Historical experimental kit and usage instructions. The [canonical roadmap](ULTIMATE_N100_ROADMAP.md) controls current progress.
+
 Target: Intel N100 (4 Gracemont cores), Intel UHD integrated GPU, 4 GB RAM, Arch Linux x86-64. This is the final planned optimization sprint, **not a certified full game or engine release**.
 
 > Historical ten-sprint kit description; see the [canonical 20-phase roadmap](ULTIMATE_N100_ROADMAP.md) for current progress and certification (including later loader recovery).

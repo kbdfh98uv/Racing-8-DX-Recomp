@@ -1,5 +1,7 @@
 # Low-spec engineering backlog
 
+> Historical legacy-engine experiment log, not an active backlog. See [the canonical roadmap](ULTIMATE_N100_ROADMAP.md). New feature work is frozen until its phase is active.
+
 Target: Intel N100, 4 E-cores / 4 threads, 3.5 GiB usable RAM, LPDDR5-4800 (effective bus width unknown), Intel ANV; Arch Linux. No JIT, interpreter fallback, missing-block bypass, speed reduction, or publication of game-derived files. Main remains untouched. M1 menu, M2 3-lap 1P race without OOM/crash or swap-induced >200 ms stalls, M3 mean >=30 native FPS, 1% low >=24 FPS, normal simulation speed. Then investigate 60 FPS.
 
 ## Status (2026-12-04)

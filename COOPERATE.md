@@ -1,5 +1,7 @@
 # Windows session result: v0.2.5 from main (Windows session, 2026-12-02)
 
+> Archived upstream/Windows collaboration notes, not current N100 instructions. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Windows: v0.2.5 final uploaded (2026-12-02)
 
 `KartRecomp-windows-x64.zip` (+ `.sha256` 2c9273490edd...) is on the v0.2.5 release, built from main d520903, engine stamp `577862b426-abi6` (main's patches plus Windows-only fixes folded into 0001/0002: `GetFreeSpace` macro clash, `__builtin_return_address` and shadowed locals on MSVC, FMA guard via cpuid on MSVC). Compile floor lowered to 2 GB free (#52). Fresh Setup from the zip, then a 1P race: about 60 fps, 0 dropped frames, 0 failed shaders, no Critical lines. Not re-tested on this build: Wireless Play with two players, a full Grand Prix to the ceremony, DLSS (earlier builds only). Please commit `wl2.py`/`gptas.py` under `tools/`.
