@@ -136,6 +136,16 @@ class AuditTests(unittest.TestCase):
                                     provenance='external-fde-ranges-not-code-classification'))
         self.assertEqual(fde_range_coverage(graph,[])['decoded_outside'],4)
 
+    def test_fde_gap_inventory_exact_union(self):
+        from audit_exefs import fde_gap_inventory
+        graph={'instructions':[dict(pc=4,flow='return'),dict(pc=12,flow='branch'),
+                               dict(pc=32,flow='next')]}
+        result=fde_gap_inventory(graph,[(0,12),(4,20),(28,40)])
+        self.assertEqual(result['unclassified_slots'],5)
+        self.assertEqual(result['slots_by_previous_flow'],{'range-start':2,'return':1,'branch':1,'next':1})
+        self.assertEqual([(g['start'],g['end']) for g in result['ranges']],
+                         [(0,4),(8,12),(16,20),(28,32),(36,40)])
+
     def test_candidate_entry_coverage(self):
         from audit_exefs import candidate_coverage
         graph={'instructions':[dict(pc=0,op='RET',operands={}),

@@ -189,6 +189,25 @@ class Phase9TargetTests(unittest.TestCase):
         words[6]=0xd63f0060;words[5]=0xa9bf7be0 # STP X0,LR,[SP,#-16]!
         self.assertEqual(discover(fixture(words))['inline_link_literals'],[])
 
+    def test_inline_literal_conflict_is_not_suppressed(self):
+        # Prefix consumes the inline word via LR; later BR may return to it.
+        im=fixture([0x94000002,0x100,0xb94003c0,0x93407c00,0x8b1e0000,0xd61f0060])
+        g=discover(im,diagnostics=True)
+        self.assertEqual(g['inline_link_literals'],[])
+        self.assertEqual(g['unknown_evidence'][0]['category'],'inline-literal-with-unproven-exclusion')
+        self.assertEqual(g['unknown_evidence'][0]['incoming'],[dict(pc=0,kind='fallthrough')])
+        self.assertEqual(g['unknown_evidence'][0]['pc'],4)
+        self.assertEqual(g['indirect_sites'][0]['register'],3)
+        self.assertIn(dict(pc=20,target=None,kind='indirect'),g['unresolved'])
+        self.assertEqual(discover(im)['unsupported'],1)
+
+    def test_unknown_root_and_inbound_evidence(self):
+        im=fixture([0x14000001,0,0xd65f03c0])
+        g=discover(im,extra_roots=(4,),diagnostics=True)
+        self.assertEqual(g['unknown_evidence'],[dict(pc=4,word=0,category='udf-or-data',
+            root=True,incoming=[dict(pc=0,kind='branch')],inline_literal=None)])
+        self.assertEqual(g['unsupported'],1)
+
     def test_metadata_implicit_root_is_not_an_explicit_exclusion(self):
         im=fixture([0,8,0x30444f4d,0xd65f03c0],kind='NSO0')
         self.assertTrue(is_nso_metadata_entry(im,'main'))

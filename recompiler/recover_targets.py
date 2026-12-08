@@ -367,20 +367,15 @@ def recover_hoisted_switch(image, trace, executable, relocations, address_before
     return targets if all(executable(t) for t in targets) else None
 
 
-def prove_inline_link_literal(image, pc, target, executable, relocations):
-    """Recognize BL +8 as a PC acquisition idiom, not a normal call.
-
-    Only suppress its synthetic return edge when a signed inline word is
-    consumed through LR and the original LR is overwritten by a direct BL or BLR
-    before any further control transfer or possible LR escape. The literal
-    is still decoded if another discovered edge/root reaches it. This is
-    not a proof against arbitrary computed entry from elsewhere.
-    """
+def inline_link_prefix(image, pc, target, executable, relocations):
+    """Evidence of a PC-relative inline word; not a proof of non-execution."""
     literal=pc+4
     if target!=pc+8 or not executable(literal) or relocations.overlap(pc,20):return None
     def at(addr):
         if not executable(addr):return None
         return decode(struct.unpack('<I',image.read(addr,4))[0],addr)
+    branch=at(pc)
+    if branch is None or branch.op!='BL' or branch.target!=target:return None
     ins=[at(target+4*i) for i in range(3)]
     if any(i is None for i in ins) or [i.op for i in ins]!=['LDR','SBFM','ADD_REG']:return None
     l,s,a=(i.operands for i in ins); reg=l['rt']
@@ -392,6 +387,24 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
     offset=struct.unpack('<i',image.read(literal,4))[0]
     address=(literal+offset)&MASK
     if not offset or not any(seg.va<=address<=seg.va+seg.memsz for seg in image.segments):return None
+    return dict(pc=pc,literal=literal,address=address)
+
+
+def prove_inline_link_literal(image, pc, target, executable, relocations):
+    """Recognize BL +8 as a PC acquisition idiom, not a normal call.
+
+    Only suppress its synthetic return edge when a signed inline word is
+    consumed through LR and the original LR is overwritten by a direct BL or BLR
+    before any further control transfer or possible LR escape. The literal
+    is still decoded if another discovered edge/root reaches it. This is
+    not a proof against arbitrary computed entry from elsewhere.
+    """
+    evidence=inline_link_prefix(image,pc,target,executable,relocations)
+    if evidence is None:return None
+    literal=evidence['literal'];address=evidence['address']
+    def at(addr):
+        if not executable(addr):return None
+        return decode(struct.unpack('<I',image.read(addr,4))[0],addr)
     # Do not scan through branches, unknown operations or LR escapes.
     # BL/BLR overwrites LR before a normal return; indirect targets remain
     # unresolved in the graph and may themselves enter the literal.

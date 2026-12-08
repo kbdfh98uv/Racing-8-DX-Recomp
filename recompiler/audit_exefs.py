@@ -100,6 +100,32 @@ def fde_range_coverage(graph, ranges):
                 unclassified_inside=slots-inside,decoded_outside=len(graph['instructions'])-inside,
                 provenance='external-fde-ranges-not-code-classification')
 
+def fde_gap_inventory(graph, ranges):
+    """Exact gaps inside the union of FDE hints; boundaries are not code proof."""
+    merged=[]
+    for lo,hi in sorted(ranges):
+        if merged and lo<=merged[-1][1]:
+            merged[-1]=(merged[-1][0],max(hi,merged[-1][1]))
+        else:merged.append((lo,hi))
+    ins=graph['instructions'];idx=0;gaps=[];counts=Counter()
+    for lo,hi in merged:
+        while idx<len(ins) and ins[idx]['pc']<lo:idx+=1
+        cursor=lo;previous=None
+        def gap(end):
+            if cursor>=end:return
+            slots=(end-cursor)//4
+            boundary='range-start' if previous is None else previous.get('flow','unknown')
+            counts[boundary]+=slots
+            gaps.append(dict(start=cursor,end=end,slots=slots,previous_flow=boundary))
+        while idx<len(ins) and ins[idx]['pc']<hi:
+            pc=ins[idx]['pc'];gap(pc)
+            cursor=pc+4;previous=ins[idx];idx+=1
+        gap(hi)
+    return dict(ranges=gaps,unclassified_slots=sum(counts.values()),
+                slots_by_previous_flow=dict(sorted(counts.items())),
+                provenance='fde-gap-boundaries-not-data-classification')
+
+
 def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
@@ -136,8 +162,19 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             relocation_candidates=seed_roots.get(name,set())
             roots=function_candidates|relocation_candidates
             seed_entry=not (skip_metadata_entry and is_nso_metadata_entry(im,name))
-            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry)
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True)
             coverage=coverage_summary(im,graph)
+            unknown=graph['unknown_evidence']
+            for item in unknown:
+                pc=item['pc']
+                item['external_candidate']=pc in function_candidates
+                item['relocation_candidate']=pc in relocation_candidates
+                if pc==im.entry and is_nso_metadata_entry(im,name):
+                    item['category']='mod0-header-root-conflict'
+            require(len(unknown)==coverage['unknown_encoding_slots'],'unknown evidence accounting mismatch')
+            gaps=fde_gap_inventory(graph,fde_ranges) if root_info is not None else None
+            fde=fde_range_coverage(graph,fde_ranges) if root_info is not None else None
+            if gaps is not None:require(gaps['unclassified_slots']==fde['unclassified_inside'],'FDE gap accounting mismatch')
             if check_relocations and relocation_error is None:
                 graphs[name]=(array('Q',(i['pc'] for i in graph['instructions'])),graph['relocation_backed_plt'])
             bad_fallthrough=[e for e in graph['unresolved']
@@ -155,6 +192,8 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 proven_nonreturn_calls=graph['proven_nonreturn_calls'],
                                 branch_to_entry_candidates=graph['branch_to_entry_candidates'],
                                 indirect_origin_counts=graph['indirect_origin_counts'],
+                                indirect_sites=graph['indirect_sites'],unknown_evidence=unknown,
+                                fde_gap_inventory=gaps,
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
                                 root_index=root_info,relocation_root_count=len(relocation_candidates),
                                 implicit_entry_seeded=seed_entry,
@@ -162,7 +201,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 unresolved_fallthrough=bad_fallthrough,
                                 recovered_switches=graph['recovered_switches'],
                                 recovered_target_sets=graph['recovered_target_sets'],
-                                fde_range_coverage=fde_range_coverage(graph,fde_ranges) if root_info is not None else None,
+                                fde_range_coverage=fde,
                                 candidate_coverage=dict(external=candidate_coverage(graph,function_candidates),
                                                         relocation=candidate_coverage(graph,relocation_candidates))))
             for key in ('executable_aligned_slots','decoded_slots','supported_decoded_slots',

@@ -11,7 +11,7 @@ from aarch64 import MASK
 from flow_decode import decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
-                             closed_branch_region, indirect_origin,
+                             closed_branch_region, indirect_origin, inline_link_prefix,
                              prove_zero_extended_before, recover_shared_switch, prove_address_set_before)
 
 class _PredecessorIndex:
@@ -55,7 +55,7 @@ def _predecessors(edges):
     return _PredecessorIndex(result)
 
 
-def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True, seed_entry=True):
+def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False):
     require(max_instructions>0,'invalid instruction budget')
     executable=[s for s in image.segments if 'x' in s.flags]
     relocations=RelocationIndex(image.relocations)
@@ -224,12 +224,26 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
         if candidate is not None:plt.append(candidate)
     from collections import Counter
     plt_pcs={p['pc'] for p in plt}
-    origins=Counter()
+    origins=Counter();indirect_sites=[]
     for u in unresolved:
         if u['kind'] not in ('indirect','indirect_call'):continue
         pc=u['pc']
         label='plt' if pc in plt_pcs else indirect_origin(image,pc,seen,predecessors,roots,relocations)
         origins[label]+=1
+        if diagnostics:indirect_sites.append(dict(pc=pc,kind=u['kind'],origin=label,register=seen[pc]['operands']['rn']))
+    unknown_evidence=[]
+    if diagnostics:
+        for pc,i in seen.items():
+            if i['op']!='UNSUPPORTED' or 'encoding_class' in i['operands']:continue
+            parents=predecessors.get(pc,())
+            inbound=[dict(pc=p,kind=kind) for p in parents for dst,kind in _outgoing(edges[p]) if dst==pc]
+            prefix=inline_link_prefix(image,pc-4,pc+4,executable_pc,relocations) if pc>=4 else None
+            # UDF is an architectural exception encoding, not proof that a
+            # word is executed as an instruction. Preserve every conflict.
+            category='udf-or-data' if i['word']&0xffff0000==0 else 'unknown-or-data'
+            if prefix is not None:category='inline-literal-with-unproven-exclusion'
+            unknown_evidence.append(dict(pc=pc,word=i['word'],category=category,
+                root=pc in roots,incoming=inbound,inline_literal=prefix))
     # A direct B to a distinct known entry is a tail-call candidate only.
     # Do not assume FDE bounds, function ownership or LR conventions here.
     entry_branches=sum(i['op']=='B' and i['target']!=pc and i['target'] in functions
@@ -251,7 +265,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
             successors=[dict(target=dst,kind=kind) for dst,kind in _outgoing(edges.pop(pcs[-1]))]
             blocks.append(dict(start=start,pcs=pcs,successors=successors))
         require(len(assigned)==len(seen),'unassigned reachable instruction')
-    return dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
+    graph=dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
                 instructions=[seen[pc] for pc in sorted(seen)],
                 blocks_omitted=not build_blocks,
                 entry_seeded=seed_entry,
@@ -266,6 +280,10 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 indirect_origin_counts=dict(sorted(origins.items())),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['op']=='UNSUPPORTED' for i in seen.values()))
+    if diagnostics:
+        graph['indirect_sites']=sorted(indirect_sites,key=lambda v:v['pc'])
+        graph['unknown_evidence']=sorted(unknown_evidence,key=lambda v:v['pc'])
+    return graph
 
 def coverage_summary(image, graph):
     """Account for decoded instruction slots without equating data with code."""
