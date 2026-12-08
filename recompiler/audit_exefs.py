@@ -102,6 +102,48 @@ def initial_relocation_entry_coverage(mappings, writes, graphs, *, target_index=
                 provenance='initial-relocated-pointers-not-dynamic-target-proof')
 
 
+def initial_unknown_relocation_evidence(modules, mappings, exceptional):
+    """Corroborate unknown-word evidence with the validated initial pointers.
+
+    Never remove roots or change a lowering result. No static inbound edge
+    does not rule out runtime address computation or a mutable pointer.
+    """
+    references={}
+    for r in exceptional:
+        if r['status']=='unknown':
+            references.setdefault((r['target_module'],r['target_pc']),[]).append(r)
+    images={m.name:m.image for m in mappings}
+    items=[];counts=Counter()
+    for module in modules:
+        name=module['name']
+        candidates=[(u,references[(name,u['pc'])]) for u in module['unknown_evidence']
+                    if (name,u['pc']) in references]
+        if not candidates:continue
+        pcs={u['pc'] for u,_ in candidates}
+        symbol_roots={s['value'] for s in images[name].symbols
+                      if s['defined'] and s['type']==2 and s['value'] in pcs}
+        for u,refs in candidates:
+            kinds=Counter(str(r['relocation_type']) for r in refs)
+            relative_only=set(kinds)=={'1027'}
+            function_hint=u['external_candidate'] or u['pc'] in symbol_roots
+            if u['incoming'] or function_hint:
+                category='control-flow-or-function-evidence'
+            elif relative_only and u['category']=='mod0-header-root-conflict':
+                category='relative-reference-to-mod0-header'
+            elif relative_only and u['category']=='udf-or-data':
+                category='relative-reference-to-udf-or-data'
+            else:
+                category='unresolved-relocation-reference'
+            counts[category]+=1
+            items.append(dict(module=name,pc=u['pc'],category=category,
+                              relocation_types=dict(sorted(kinds.items())),
+                              same_module_references=sum(r['module']==name for r in refs),
+                              incoming_edges=len(u['incoming']),function_hint=function_hint,
+                              relocation_seeded=u['relocation_candidate']))
+    return dict(counts=dict(sorted(counts.items())),entries=items,
+                provenance='initial-reference-evidence-not-runtime-reachability')
+
+
 def is_nso_metadata_entry(image, name):
     """Identify an implicit NSO library root that is actually a MOD0 header.
 
@@ -325,8 +367,10 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             report['initial_plt_target_counts']=dict(Counter(t['status'] for t in targets))
             report['initial_plt_target_lowering_counts']=dict(sorted(Counter(
                 t['target_lowering'] for t in targets if 'target_lowering' in t).items()))
-            report['initial_relocation_entry_coverage']=initial_relocation_entry_coverage(
-                mappings,writes,graphs,target_index=target_index)
+            initial=initial_relocation_entry_coverage(mappings,writes,graphs,target_index=target_index)
+            report['initial_relocation_entry_coverage']=initial
+            report['initial_unknown_relocation_evidence']=initial_unknown_relocation_evidence(
+                modules,mappings,initial['exceptional_candidates'])
         except ImageError as exc:
             report['relocation_preflight']=dict(status='blocked',error=str(exc))
     return report

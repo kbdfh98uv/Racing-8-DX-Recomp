@@ -299,6 +299,13 @@ the experimental initial module mappings and decoded destinations. These are
 initial pointers only; mutable GOT dispatch remains unresolved and must retain
 native-only runtime target validation. The report is private.
 
+When relocation validation succeeds, the private audit correlates unknown
+decoded words with initial relocation pointers. It distinguishes a relative
+reference to a recognized MOD0 header, a relative reference to a UDF-shaped
+word, and independently observed control-flow or function-entry evidence.
+None of these categories excludes a runtime entry, removes a root, or lowers
+a previously unsupported instruction. Publish only aggregate counts.
+
 Guarded table discovery additionally accepts unsigned HS/HI bounds for 32/64-bit
 indices (never uses an unproven high half), signed/unsigned extensions when the
 index is bounded, and a hoisted shared base with optional W-index copy. The

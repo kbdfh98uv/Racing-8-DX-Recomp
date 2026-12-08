@@ -301,6 +301,43 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([r['status'] for r in result['exceptional_candidates']],
                          ['unknown','unlowered','not-decoded'])
 
+    def test_relocation_unknown_words_preserve_conflicts_and_strict_gates(self):
+        base=nso()
+        fixtures=(
+            ((0,0x1000,0xd65f03c0,0xd65f03c0),0,
+             'relative-reference-to-mod0-header',0),
+            ((0,0x1000,0x17fffffe,0xd65f03c0),0,
+             'control-flow-or-function-evidence',1),
+            ((0x14000002,0x1000,0xd65f03c0,1),12,
+             'relative-reference-to-udf-or-data',0),
+            # Same UDF-shaped word but section-defined function symbol at +8.
+            ((0x14000002,0x1000,1,0xd65f03c0),8,
+             'control-flow-or-function-evidence',1))
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for words,target,category,incoming in fixtures:
+                with self.subTest(category=category,target=target):
+                    raw=bytearray(base)
+                    struct.pack_into('<4I',raw,256,*words)
+                    struct.pack_into('<QQq',raw,528+0x80,0x20c0,1027,target)
+                    raw[0xa0:0xc0]=hashlib.sha256(raw[256:272]).digest()
+                    raw[0xe0:0x100]=hashlib.sha256(raw[528:]).digest()
+                    (root/'main').write_bytes(raw)
+                    report=audit(root,check_relocations=True,relocation_roots='all',strict_cfg=True,
+                                 skip_metadata_entry=True)
+                    self.assertEqual(report['relocation_preflight']['status'],'validated')
+                    self.assertEqual(report['modules_blocked'],1)
+                    self.assertFalse(report['coverage_complete'])
+                    module=report['modules'][0]
+                    self.assertEqual(module['coverage']['unknown_encoding_slots'],1)
+                    self.assertTrue(module['unknown_evidence'][0]['root'])
+                    if target==0:self.assertFalse(module['implicit_entry_seeded'])
+                    evidence=report['initial_unknown_relocation_evidence']
+                    self.assertEqual(evidence['counts'],{category:1})
+                    self.assertEqual(evidence['entries'],[dict(module='main',pc=target,category=category,
+                        relocation_types={'1027':1},same_module_references=1,incoming_edges=incoming,
+                        function_hint=target==8,relocation_seeded=True)])
+
     def test_strict_plt_audit_reports_lowering_without_resolving_mutable_edge(self):
         # Extend the synthetic NSO text by an actual ADRP/LDR/ADD/BR PLT
         # stub; its JUMP_SLOT initially points to the existing symbol at +8.
