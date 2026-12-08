@@ -12,7 +12,8 @@ from flow_decode import decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
                              closed_branch_region, indirect_origin, inline_link_prefix,
-                             prove_zero_extended_before, recover_shared_switch, prove_address_set_before)
+                             prove_zero_extended_before, recover_shared_switch, prove_address_set_before,
+                             recover_interleaved_switch)
 
 class _PredecessorIndex:
     __slots__=('_parents',)
@@ -87,8 +88,10 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     recovered={}; recovered_tables={}; recovered_sets={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
-        for count in (5,6,7,8,9):
+        for count in (5,6,7,8,9,10,11):
             pcs=list(range(pc-4*(count-1),pc+1,4))
+            # All supported guarded switches start at the compare.
+            if pcs[0] not in seen or seen[pcs[0]]['op']!='SUBS':continue
             if not all(p in seen for p in pcs):continue
             if relocations.overlap(pcs[0],4*count):continue
             if any(cur in roots or predecessors.only(cur)!=prev
@@ -103,6 +106,10 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                     lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             else:
                 targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
+            if targets is not None:return targets
+            targets=recover_interleaved_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
+                lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations),
+                lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             if targets is not None:return targets
         return None
     def indirect_target(pc, predecessors):

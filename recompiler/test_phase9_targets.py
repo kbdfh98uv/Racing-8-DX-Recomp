@@ -251,6 +251,36 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertEqual(discover(fixture([0xd61f0060]))['indirect_origin_counts'],{'incoming-register':1})
         self.assertEqual(discover(im,extra_roots=(12,))['indirect_origin_counts'],{'incoming-register':1})
 
+    def test_interleaved_guarded_switch(self):
+        # CMP W0,#2; B.HI case1; ADRP X1,0; MOV W4,W0;
+        # ADD X1,X1,#256; LDRSW X3,[X1,X4,LSL #2]; ADD X3,X3,X1; BR X3.
+        words=[0x7100081f,0x54000128,0x90000001,0x2a0003e4,
+               0x91040021,0xb8a47823,0x8b010063,0xd61f0060,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,0xd2800060,0xd65f03c0]
+        def make(ws,flags='r'):
+            code=struct.pack('<'+'I'*len(ws),*ws)
+            data=struct.pack('<iii',32-256,40-256,48-256)
+            return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                                   Segment('table',256,data,len(data),flags)])
+        expected=[dict(pc=28,targets=[32,40,48])]
+        self.assertEqual(discover(make(words))['recovered_switches'],expected)
+        self.assertEqual(discover(make(words),extra_roots=(12,))['recovered_switches'],[])
+        self.assertEqual(discover(make(words,'rw'))['recovered_switches'],[])
+        bad=words.copy();bad[3]=0xaa0003e4 # MOV X4,X0 lacks upper-half proof
+        self.assertEqual(discover(make(bad))['recovered_switches'],[])
+        bad=words.copy();bad[3]=0x2a0203e4 # copy a different W register
+        self.assertEqual(discover(make(bad))['recovered_switches'],[])
+        bad=words.copy();bad[3]=0x2a0003e1 # overwrite base register
+        self.assertEqual(discover(make(bad))['recovered_switches'],[])
+        im=make(words);im.relocations=[dict(target=256,type=1027,symbol_index=0,addend=32)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+        im=make(words);im.relocations=[dict(target=12,type=1027,symbol_index=0,addend=32)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+        # Same base, separate known W index, unrelated MOVZ after ADD.
+        changed=words.copy();changed[3]=0x91040021;changed[4]=0x52800002
+        changed[5]=0xb8a05823 # UXTW using bounded W0
+        self.assertEqual(discover(make(changed))['recovered_switches'],expected)
+
     def test_shared_switch_requires_upper_half_proof(self):
         # MOV W0,W0; CMP W0,#2; B.HI case1; ADRP X1,0;
         # ADD X1,X1,#256; LDRSW X3,[X1,X0,LSL #2]; ADD X3,X3,X1; BR X3.

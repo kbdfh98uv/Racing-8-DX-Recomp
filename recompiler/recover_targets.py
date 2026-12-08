@@ -577,3 +577,76 @@ def recover_shared_switch(image, trace, executable, relocations, zero_extended):
     data=image.read(address,size)
     targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',data)})
     return targets if all(executable(t) for t in targets) else None
+
+
+def recover_interleaved_switch(image, trace, executable, relocations, address_before, zero_extended):
+    """Guarded signed-word offset table with interleaved register scheduling.
+
+    Model only image-relative bases and aliases of the compared index. No
+    arithmetic on a bounded index, unknown writes, mutable table reads, or
+    ambiguous entry paths are permitted. The caller validates every edge.
+    """
+    if not 5<=len(trace)<=11 or trace[0]['op']!='SUBS':return None
+    cmp=trace[0]['operands'];index=cmp['rn']
+    if cmp['rd']!=31 or index==31 or cmp['width'] not in (32,64):return None
+    # Stores without writeback and NOP preserve NZCV and the compared GPR.
+    guard_pos=1
+    while guard_pos<=3 and trace[guard_pos]['op'] in ('NOP','STR','STP'):
+        i=trace[guard_pos]
+        if i['op']!='NOP' and i['operands'].get('mode',2) not in (0,2):return None
+        guard_pos+=1
+    if guard_pos>=len(trace)-3 or trace[guard_pos]['op']!='B.cond':return None
+    guard=trace[guard_pos]['operands']
+    if guard['cond'] not in (2,8):return None
+    count=cmp['imm']+(guard['cond']==8)
+    if not 1<=count<=256:return None
+    if [i['op'] for i in trace[-3:]]!=['LDR','ADD_REG','BR']:return None
+    load,add,branch=(i['operands'] for i in trace[-3:])
+    base=load['rn'];dest=load['rt']
+    if (base==31 or dest in (31,base) or load['bytes']!=4 or
+            not load['signed'] or load['width']!=64 or load.get('amount')!=2 or
+            load.get('offset')!=0 or load.get('option') not in (2,3,6,7)):
+        return None
+    if ({add['rn'],add['rm']}!={base,dest} or add['width']!=64 or
+            add['shift']!=0 or add['amount']!=0 or add['rd']==31 or branch['rn']!=add['rd']):
+        return None
+    # None = inherited full-width state of the original W comparison;
+    # True = proven zero-extended/bounded in all 64 bits.
+    bounded={index:True if cmp['width']==64 else None}
+    bases={};clobbered=set()
+    for ins in trace[guard_pos+1:-3]:
+        op=ins['op'];o=ins['operands']
+        if op=='NOP':continue
+        if op not in ('ADR','ADRP','ADD','ORR_REG','ORR_IMM','MOVZ','MOVN'):return None
+        rd=o['rd']
+        if rd==31:return None
+        addr=None;is_bounded=False;wide=None
+        if op in ('ADR','ADRP'):
+            addr=o['address']
+        elif op=='ADD' and o['width']==64 and o['rn']!=31:
+            if o['rn'] in bases:addr=(bases[o['rn']]+o['imm'])&MASK
+            elif o['rn'] not in clobbered:
+                inherited=address_before(o['rn'])
+                if inherited is not None:addr=(inherited+o['imm'])&MASK
+        elif (op=='ORR_REG' and o['rn']==31 and not o['invert'] and
+              not o['amount'] and not o['shift']):
+            source=o['rm']
+            if source in bounded:
+                is_bounded=True;wide=True if o['width']==32 else bounded[source]
+            if o['width']==64 and source in bases:addr=bases[source]
+        bases.pop(rd,None);bounded.pop(rd,None);clobbered.add(rd)
+        if addr is not None:bases[rd]=addr
+        if is_bounded:bounded[rd]=wide
+    reg=load.get('rm')
+    if reg not in bounded:return None
+    if load['option'] in (3,7) and bounded[reg] is not True and not zero_extended(index):return None
+    address=bases.get(base)
+    if address is None and base not in clobbered:address=address_before(base)
+    if address is None:return None
+    size=count*4
+    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and
+               s.va<=address and address+size<=s.va+len(s.data) for s in image.segments):
+        return None
+    if relocations.overlap(address,size):return None
+    targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',image.read(address,size))})
+    return targets if all(executable(t) for t in targets) else None
