@@ -345,7 +345,7 @@ class AuditTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             for word,kind in ((0xd2800540,'supported'),(0xffffffff,'unknown'),
-                              (0x6ea1d800,'unlowered')):
+                              (0x4ee0e000,'unlowered')):
                 with self.subTest(kind=kind):
                     hdr=bytearray(data[:256]); rw=bytearray(data[528:])
                     text=struct.pack('<8I',0x14000004,0x1000,word,0xd65f03c0,

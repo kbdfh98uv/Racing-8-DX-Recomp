@@ -232,6 +232,10 @@ def decode(w, pc):
     if key in (0x4e20fc00,0x4ea0fc00):
         return Instruction('VFP_RECIP_STEP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
              'sqrt':key==0x4ea0fc00})
+    # Observed FP32 reciprocal estimates, each with one vector input.
+    key=w&0xfffffc00
+    if key in (0x4ea1d800,0x6ea1d800):
+        return Instruction('VFP_RECIP_EST',{'rd':rd,'rn':rn,'sqrt':key==0x6ea1d800})
     # Integer SCVTF (unscaled), signed 2S/4S/2D only.
     key=w&0xfffffc00
     if key in (0x0e21d800,0x4e21d800,0x4e61d800):

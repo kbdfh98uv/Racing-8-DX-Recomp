@@ -87,6 +87,8 @@ def lower(ins):
     elif op in ('VFP_BINARY','VFP_SQRT'):
         kind=4 if op=='VFP_SQRT' else ('FADD','FSUB','FMUL','FDIV').index(o['kind'])
         out.append(f'if(!aot_vec_fp(c,{o["rd"]},{o["rn"]},{o.get("rm",0)},{o["width"]},{o["bytes"]},{kind})){{return;}}')
+    elif op=='VFP_RECIP_EST':
+        out.append(f'if(!aot_vec_fp32_recip_est(c,{o["rd"]},{o["rn"]},{int(o["sqrt"])})){{return;}}')
     elif op=='VFP_RECIP_STEP':
         out.append(f'if(!aot_vec_fp32_recip_step(c,{o["rd"]},{o["rn"]},{o["rm"]},{int(o["sqrt"])})){{return;}}')
     elif op=='VINT_TO_FP':
