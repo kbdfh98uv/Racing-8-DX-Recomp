@@ -3,6 +3,7 @@
 """Conservative, deterministic reachable instruction graph and block discovery."""
 import argparse
 from collections import deque
+from operator import itemgetter
 import json
 import struct
 from pathlib import Path
@@ -329,18 +330,27 @@ def coverage_summary(image, graph):
     slots=sum(max(0,(s.va+len(s.data))//4-(s.va+3)//4)
               for s in image.segments if 'x' in s.flags)
     instructions=graph['instructions']
-    ops=Counter(i['op'] for i in instructions)
+    ops=Counter(map(itemgetter('op'),instructions))
     unresolved=Counter(e['kind'] for e in graph['unresolved'])
-    unsupported=[dict(pc=i['pc'],word=i['word']) for i in instructions
-                 if i['op']=='UNSUPPORTED']
-    unlowered=Counter(i['operands']['encoding_class'] for i in instructions
-                      if i['op']=='UNSUPPORTED' and 'encoding_class' in i['operands'])
+    unsupported=[];unlowered=Counter();unlowered_slots=0
+    # Skip the detail pass entirely for fully supported modules and collect
+    # both the locations and encoding-class breakdown in one pass otherwise.
+    remaining=ops['UNSUPPORTED']
+    if remaining:
+        for i in instructions:
+            if i['op']!='UNSUPPORTED':continue
+            unsupported.append(dict(pc=i['pc'],word=i['word']))
+            if 'encoding_class' in i['operands']:
+                unlowered[i['operands']['encoding_class']]+=1
+                unlowered_slots+=1
+            remaining-=1
+            if not remaining:break
     require(len(instructions)<=slots,'decoded instruction count exceeds executable slots')
     return dict(executable_aligned_slots=slots,decoded_slots=len(instructions),
                 supported_decoded_slots=len(instructions)-len(unsupported),
                 unsupported_decoded_slots=len(unsupported),
-                recognized_unlowered_slots=sum(unlowered.values()),
-                unknown_encoding_slots=len(unsupported)-sum(unlowered.values()),
+                recognized_unlowered_slots=unlowered_slots,
+                unknown_encoding_slots=len(unsupported)-unlowered_slots,
                 unlowered_encoding_counts=dict(sorted(unlowered.items())),
                 unclassified_slots=slots-len(instructions),
                 opcode_counts=dict(sorted(ops.items())),

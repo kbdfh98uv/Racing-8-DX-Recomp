@@ -64,6 +64,26 @@ class Phase9TargetTests(unittest.TestCase):
                      0xffffffff,0x00000000):
             self.assertIsNone(known_fallthrough(word),hex(word))
 
+    def test_coverage_summary_instruction_passes(self):
+        class Counted(list):
+            scans=0
+            def __iter__(self):
+                self.scans+=1
+                return super().__iter__()
+        for words,scans in (([0xd503201f,0xd65f03c0],1),
+                            ([0x4e284800,0xffffffff,0xd65f03c0],2)):
+            image=fixture(words)
+            graph=discover(image,extra_roots=tuple(range(0,len(words)*4,4)))
+            graph['instructions']=instructions=Counted(graph['instructions'])
+            report=coverage_summary(image,graph)
+            self.assertEqual(instructions.scans,scans)
+            self.assertEqual(report['recognized_unlowered_slots'],scans-1)
+            self.assertEqual(report['unknown_encoding_slots'],scans-1)
+            self.assertEqual(report['decoded_slots'],len(words))
+            if scans==2:
+                self.assertEqual(report['unsupported_locations'],
+                    [dict(pc=0,word=words[0]),dict(pc=4,word=words[1])])
+
     def test_joined_address_proof_and_revalidation(self):
         # CBZ W0,+12; ADR X3,target; B join; ADR X3,target;
         # BR X3; data; target RET; another RET.
