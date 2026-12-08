@@ -1,6 +1,6 @@
 # ULTIMATE N100 — 20-phase development roadmap
 
-Snapshot: 2026-12-07, reviewed source through `adb46d5`, active branch `low-spec-optimization`.
+Snapshot: 2026-12-07, reviewed source through `11a269a`, active branch `low-spec-optimization`.
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -57,7 +57,7 @@ Phase 07 certification remains open (private-title boot and Windows engine), exp
 
 ### Phase 09 exit checklist
 
-- [ ] Complete a fresh strict four-module ExeFS audit on the exact candidate source.
+- [x] Run a fresh strict four-module ExeFS audit on exact candidate source (`11a269a`); exit 1, all four modules remain blocked.
 - [ ] Classify every remaining unknown word as code, data or exception with independently checkable evidence; never hide unknowns by dropping roots.
 - [ ] Account for required entry points and unresolved BR/BLR, including double-pointer and memory-loaded dispatch: prove finite targets or explicit strict native-only dispatch coverage, without interpreter/JIT.
 - [ ] Account for FDE interval gaps, tail calls, non-returning paths and switch recovery; preserve conservative roots and revalidate withdrawn edges.
@@ -67,7 +67,7 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 
 ### Verified evidence
 
-Last documented full private audit (a5e9662): 4,677,700 decoded slots out of 4,832,742 aligned slots; 155,042 unclassified, 12,692 recognized but unlowered, 11 unknown, 66,389 unresolved register branches/calls. Targeted SDK rerun at 79b209b changed counts; full latest audit not rerun. [Independent CI at adb46d5](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47948650061) passed. Offline CFG allocation savings are not game performance.
+Fresh private four-module audit at `11a269a` (exact source artifact checked with SHA-256): 4,718,356 / 4,832,742 aligned executable slots decoded (97.63%); 4,705,545 supported-lowering slots, 12,801 recognized but unlowered, 10 unknown, 114,386 unclassified. All 207,399 relocation writes validated; 1,217 switch sites recovered, up from 906. 66,483 unresolved indirect/static targets remain; the larger graph exposed additional sites. Four modules analyzed, four blocked, zero analysis errors, strict exit 1. 53 focused local tests passed. [Independent CI at 202f179](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47964800823) passed 168 recompiler tests and two repository-policy tests; [latest code CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47965167309) passed. No game performance inferred. Remaining target coverage is dominated by 42,861 double-memory-loaded and 16,801 PLT sites, not proof of a finite target set. FDE gap inventory: 2,196 runs, 113,814 slots. The phase remains partial.
 
 Legacy renderer work formerly called Phase 18/18B belongs to phases 15–17 as experimental evidence. It does not close canonical phase 18 or prove 60 FPS. See [legacy notes](LOW_SPEC_PHASE18B.md). [Linux engine CI](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47917334743) passed at a57aa68; corrected fixture/launcher checks passed at 2307dee. Independent engine and real-device acceptance remain separate.
 

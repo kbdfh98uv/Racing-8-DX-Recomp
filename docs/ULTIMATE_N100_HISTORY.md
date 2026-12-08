@@ -697,3 +697,32 @@ RSS median dropped from 163,440 to 144,688 KiB (18.3 MiB, 11.5%). The
 branch-heavy fixture with block output stayed essentially unchanged
 (304,136 vs 304,140 KiB). Another 500 seeded graph comparisons matched.
 These are offline measurements, not title RAM or race performance.
+
+
+## Phase 09 — joined immutable pointers, expanded switch recovery and private audit (2026-12-07)
+
+Code revisions: 602e44c (relocated instruction guards and immutable pointer joins), e45ad24 (unknown-word/inbound evidence, indirect-site and FDE gap inventory), ba8af30 (interleaved guarded switch tables), 202f179 (all initial relocation pointer coverage), 11a269a (direct branch guard paths and CMGE flow). Only phase 09 source and tests changed. The exact source artifacts were obtained from CI and verified against their bundled SHA-256 and commit ID. Private ExeFS and input indexes were restored locally, never uploaded to CI or Git.
+
+| Metric | 31beb72 baseline | 11a269a candidate |
+|---|---:|---:|
+| Aligned executable slots | 4,832,742 | 4,832,742 |
+| Decoded slots | 4,677,712 | 4,718,356 |
+| Supported-lowering slots | 4,665,008 | 4,705,545 |
+| Recognized unlowered slots | 12,694 | 12,801 |
+| Unknown encodings | 10 | 10 |
+| Unclassified slots | 155,030 | 114,386 |
+| Recovered switch sites | 906 | 1,217 |
+| Missing static targets | 66,389 | 66,483 |
+
+The interleaved switch recognizer accounts for +311 sites and +40,616 decoded slots at ba8af30. The later CMGE classification and direct-branch guard path candidate adds 28 decoded slots but no additional recovered switch sites in this title. LLVM independently disassembled all 1,024 register combinations of the narrow CMGE zero 16B mask. It remains unsupported for native lowering. New proofs preserve alternative-root, writable-table, overlapping relocation, index upper-half, and branch-path rejection. The joined immutable pointer path passes synthetic cases but does not improve real-title counts. The full private strict audit at 11a269a analyzed four modules, blocked four, zero errors; exit 1, peak RSS 2,791,072 KiB, no swap. 53 focused local tests passed. All 207,399 relocation writes validated. No commercial bytes, addresses or raw reports published.
+
+| Module | Decoded | Unknown | Missing static targets | Recovered switch sites |
+|---|---:|---:|---:|---:|
+| rtld | 1,494 | 1 | 8 | 1 |
+| main | 2,948,532 | 1 | 36,607 | 758 |
+| subsdk0 | 772,447 | 3 | 10,873 | 246 |
+| sdk | 995,883 | 5 | 18,995 | 212 |
+
+All 104,609 selected external candidates decoded (104,593 supported, 15 unlowered, one unknown). All 55,806 unique executable relocation candidates decoded (55,795 supported, six unlowered, five unknown). There are 175,517 initial relocation writes to supported decoded entries, seven to recognized unlowered entries, 12 to unknown entries, 38 null writes and 31,825 non-executable pointers. These multiplicity and unique counts are distinct and do not prove dynamic targets. All 16,800 non-null initial PLT targets decoded; one null initial pointer. Remaining unknowns: five unknown-or-data, three MOD0 header root conflicts, one inline literal with unproven exclusion, one UDF-or-data. No root or edge suppressed solely on these labels. FDE gaps: 2,196 runs, 113,814 slots. Dynamic-origin counts include 42,861 double-memory-loaded, 16,801 PLT, 2,576 general memory-loaded and 1,546 ambiguous-predecessor sites. Remaining indirect origins are accounted for in private report; all remain unresolved, not bypassed.
+
+CI: [602e44c](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47963877629), [e45ad24](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47964261403), [ba8af30](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47964598551), [202f179](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47964800823) succeeded; the latter ran 168 independent tests plus two policy tests. [11a269a](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47965167309) succeeded. Phase 09 remains partial. No new phase initiated. Next: evidence-based classification of residual code/data/exception conflicts and complete dynamic native-target inventory/proof, especially double-memory-loaded sites and PLT mutation. Do not infer game FPS or production AOT readiness from offline percentages.
