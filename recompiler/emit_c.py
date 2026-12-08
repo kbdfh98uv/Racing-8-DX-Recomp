@@ -80,6 +80,9 @@ def lower(ins):
     elif op in ('VFP_BINARY','VFP_SQRT'):
         kind=4 if op=='VFP_SQRT' else ('FADD','FSUB','FMUL','FDIV').index(o['kind'])
         out.append(f'if(!aot_vec_fp(c,{o["rd"]},{o["rn"]},{o.get("rm",0)},{o["width"]},{o["bytes"]},{kind})){{return;}}')
+    elif op=='VFMUL_ELEMENT':
+        out.append(f'if(!aot_vec_fp_lanes(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},'
+                   f'{o["bytes"]},2,{o["index"]})){{return;}}')
     elif op=='VFP_FUSED':
         out.append(f'if(!aot_vec_fused(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},{o["bytes"]},{o["index"]},{int(o["subtract"])})){{return;}}')
     elif op=='FP_FUSED':

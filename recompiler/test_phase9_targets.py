@@ -16,8 +16,7 @@ def fixture(words, kind='ELF64'):
 
 class Phase9TargetTests(unittest.TestCase):
     def test_new_fallthrough_classes_keep_lowering_blocked(self):
-        for word,name in ((0x5f809020,'FMUL_SCALAR_ELEMENT_S'),
-                          (0x4f03f600,'FMOV_4S_IMM'),
+        for word,name in ((0x4f03f600,'FMOV_4S_IMM'),
                           (0x2e20d400,'FADDP_2S'),
                           (0x4ea0d800,'FCMEQ_ZERO_4S'),
                           (0x6ee0f800,'FNEG_2D'),

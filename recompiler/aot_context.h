@@ -995,6 +995,21 @@ static inline int aot_vec_fp_packed(GuestContext*c,unsigned rd,unsigned rn,unsig
     memcpy(c->vreg[rd],result,16);c->fpsr|=(exceptions&1)|((exceptions&60)>>1);return 1;
 }
 #endif
+/* Keep the complete instruction atomic on a restricted FP rejection.
+ * Selecting one element reads the full source register even for Q=0. */
+static inline int aot_vec_fp_lanes(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
+                                   unsigned width,unsigned total,unsigned op,int index) {
+    uint64_t result[2]={0,0},flags=c->fpsr;
+    const unsigned bytes=width/8;
+    const uint64_t selected=index<0?0:aot_lane(c->vreg[rm],bytes,(unsigned)index);
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t value=0,a=aot_lane(c->vreg[rn],bytes,i);
+        const uint64_t b=index>=0?selected:op==4?0:aot_lane(c->vreg[rm],bytes,i);
+        if(!aot_fp_bits(a,b,width,op,c->fpcr,&flags,&value)){c->halted=2;return 0;}
+        aot_set_lane(result,bytes,i,value);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
+}
 static inline int aot_vec_fp(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op) {
 #ifndef KART_AOT_SCALAR_FP
     /* FP32 packed remains opt-in until its revised implementation wins a
@@ -1005,14 +1020,7 @@ static inline int aot_vec_fp(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
     if(width==64&&aot_vec_fp_packed(c,rd,rn,rm,width,total,op))return 1;
 #endif
 #endif
-    uint64_t result[2]={0,0},flags=c->fpsr;
-    const unsigned bytes=width/8;
-    for(unsigned i=0;i<total/bytes;++i){
-        uint64_t value=0,a=aot_lane(c->vreg[rn],bytes,i),b=op==4?0:aot_lane(c->vreg[rm],bytes,i);
-        if(!aot_fp_bits(a,b,width,op,c->fpcr,&flags,&value)){c->halted=2;return 0;}
-        aot_set_lane(result,bytes,i,value);
-    }
-    memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
+    return aot_vec_fp_lanes(c,rd,rn,rm,width,total,op,-1);
 }
 static inline int aot_fp_compare(GuestContext*c,unsigned rn,unsigned rm,unsigned width,int zero,int signal) {
     const uint64_t sign=UINT64_C(1)<<(width-1),mask=width==32?UINT32_MAX:UINT64_MAX;

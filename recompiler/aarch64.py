@@ -194,6 +194,14 @@ def decode(w, pc):
         width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
         if width==32 or total==16:
             return Instruction('VFP_SQRT',{'rd':rd,'rn':rn,'width':width,'bytes':total})
+    # Scalar/vector FMUL by element (S/D only, not FMULX or FP16).
+    if w&0xbf80f400==0x0f809000 or w&0xff80f400==0x5f809000:
+        width=64 if w&(1<<22) else 32;scalar=bool(w&(1<<28))
+        total=width//8 if scalar else 16 if w&(1<<30) else 8
+        if (width==32 or scalar or total==16) and (width==32 or not w&(1<<21)):
+            h=(w>>11)&1;l=(w>>21)&1
+            return Instruction('VFMUL_ELEMENT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':width,
+                'bytes':total,'index':2*h+l if width==32 else h})
     # Vector fused multiply-accumulate, including indexed elements.
     key=w&0xbfa0fc00
     if key in (0x0e20cc00,0x0ea0cc00):

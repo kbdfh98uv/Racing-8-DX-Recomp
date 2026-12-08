@@ -11,6 +11,79 @@ from test_emit_c import Context,image
 from test_native_performance import compile_source
 
 class TitleVectorTests(unittest.TestCase):
+    def test_multiply_by_element(self):
+        from cfg import coverage_summary,discover
+
+        forms=[];words=[]
+        for fw,total in ((32,4),(32,8),(32,16),(64,8),(64,16)):
+            scalar=total==fw//8
+            base=(0x5f809000 if scalar else 0x0f809000)|(int(total==16)<<30)|(int(fw==64)<<22)
+            for index in range(128//fw):
+                h,l=divmod(index,2) if fw==32 else (index,0)
+                for rd,rn,rm in ((0,1,2),(1,1,2),(2,1,2),(31,31,31),(0,1,31)):
+                    word=base|(h<<11)|(l<<21)|(rm<<16)|(rn<<5)|rd
+                    ins=decode(word,0)
+                    self.assertEqual(ins.op,'VFMUL_ELEMENT',hex(word))
+                    self.assertEqual(ins.operands,dict(rd=rd,rn=rn,rm=rm,width=fw,bytes=total,index=index))
+                    forms.append((len(words)*4,fw,total,index,rd,rn,rm))
+                    words.extend((word,0xd65f03c0))
+        for word in (0x0fc09000,0x4fe09000,0x5fe09000,0x4f009000,
+                     0x5f009000,0x6f809000,0x7f809000):
+            self.assertNotEqual(decode(word,0).op,'VFMUL_ELEMENT',hex(word))
+        im=image(words);roots=[x[0] for x in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        code+='\nAPI int ref_mul(GuestContext*c,unsigned width){return aot_fp_binary(c,0,1,2,width,2);}\n'
+        for cc in ('gcc','clang'):
+            if not shutil.which(cc):continue
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                lib=compile_source(Path(tmp),cc,code,'fmul_element.so')
+                lib.recomp_image_set_base(0x10000)
+                lib.ref_mul.argtypes=[C.POINTER(Context),C.c_uint];lib.ref_mul.restype=C.c_int
+                for off,fw,total,index,rd,rn,rm in forms:
+                    lanes=128//fw;sz=fw//8;fraction=23 if fw==32 else 52
+                    pack=lambda x:int.from_bytes(struct.pack('<f' if fw==32 else '<d',x),'little')
+                    inf=pack(float('inf'));qnan=inf|(1<<(fraction-1))|7;snan=inf|9
+                    cases=(
+                        ([pack(i+2) for i in range(lanes)],[pack(-i-1) for i in range(lanes)],0),
+                        ([pack(i+2) for i in range(lanes)],[1]*index+[pack(-2)]+[1]*(lanes-index-1),0),
+                        ([qnan]*lanes,[snan]*lanes,0),
+                        ([0]*lanes,[inf]*lanes,0),
+                        ([pack(2)]*(lanes-1)+[1],[pack(3)]*lanes,0),
+                        ([pack(2)]*lanes,[pack(3)]*index+[1]+[pack(3)]*(lanes-index-1),0),
+                        ([inf-1]*lanes,[pack(2)]*lanes,0),
+                        ([pack(1.5)]*lanes,[pack(2)]*lanes,1<<22),
+                    )
+                    def words_for(values):
+                        raw=b''.join(v.to_bytes(sz,'little') for v in values).ljust(16,b'\0')
+                        return struct.unpack('<QQ',raw)
+                    for step,(lhs,rhs,fpcr) in enumerate(cases):
+                        c=Context();c.pc=0x10000+off;c.x[30]=0x30000;c.chain_budget=2
+                        c.pending_svc=(1<<64)-1;c.fpcr=fpcr;c.fpsr=0x08000002
+                        c.n=1;c.z=0;c.c=1;c.v=1
+                        c.vreg[rd][:]=(0x1020304050607080,0x8877665544332211)
+                        c.vreg[rn][:]=words_for(lhs);c.vreg[rm][:]=words_for(rhs)
+                        lhs=rhs if rn==rm else lhs
+                        before=[tuple(v) for v in c.vreg]
+                        ref=Context();ref.fpcr=fpcr;ref.fpsr=c.fpsr
+                        values=[];ok=True
+                        for lane in range(total//sz):
+                            ref.vreg[1][0],ref.vreg[2][0]=lhs[lane],rhs[index]
+                            ok=bool(lib.ref_mul(C.byref(ref),fw))
+                            if not ok:break
+                            values.append(ref.vreg[0][0])
+                        orig_fpsr=c.fpsr
+                        if ok:before[rd]=words_for(values)
+                        if step==0:
+                            expected=[pack((-lane-1 if rn==rm else lane+2)*(-index-1))
+                                      for lane in range(total//sz)]
+                            self.assertEqual(values,expected)
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual([tuple(v) for v in c.vreg],before,(off,step))
+                        self.assertEqual((c.halted,c.pc,c.fpsr,c.fpcr,c.n,c.z,c.c,c.v),
+                            (0 if ok else 2,0x30000 if ok else 0x10000+off,
+                             ref.fpsr if ok else orig_fpsr,fpcr,1,0,1,1),(off,step))
+
     def test_fused_vector(self):
         fixtures=((0x0e22cc20,32,8,-1,False),(0x4ea2cc20,32,16,-1,True),
             (0x4e62cc20,64,16,-1,False),(0x4fb21820,32,16,3,False),

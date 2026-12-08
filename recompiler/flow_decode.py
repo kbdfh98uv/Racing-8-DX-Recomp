@@ -48,7 +48,6 @@ def known_fallthrough(w):
     key=w&0xffa0fc00
     if key in _FP_BIN:return _FP_BIN[key]
     if w&0xffa00c00==0x1e200400:return 'FCCMPE' if w&16 else 'FCCMP'
-    if w&0xbfc0f400==0x0f809000:return 'FMUL_ELEMENT_S'
     key=w&0x7fbf0000
     if key in (0x1e180000,0x1e190000) and (w&(1<<31) or (w>>10)&63>=32):
         return 'FCVTZU_FIXED' if key==0x1e190000 else 'FCVTZS_FIXED'
@@ -62,7 +61,6 @@ def known_fallthrough(w):
     if key in _MORE_THREE_REG:return _MORE_THREE_REG[key]
     key=w&0xfff8fc00
     if key in _MORE_IMM:return _MORE_IMM[key]
-    if w&0xffc0f400==0x5f809000:return 'FMUL_SCALAR_ELEMENT_S'
     if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
     if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
     if w&0xff80fc00==0x0f009c00 and 1<=((w>>19)&15)<=7:
