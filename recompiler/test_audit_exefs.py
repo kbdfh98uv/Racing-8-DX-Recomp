@@ -216,17 +216,21 @@ class AuditTests(unittest.TestCase):
         from inspect_image import Image, Segment
         from relocate import Mapping
         source=Image('NSO0',0,[Segment('text',0,bytes(32),32,'rx')])
-        target=Image('NSO0',0,[Segment('text',0,bytes(16),16,'rx')])
+        target=Image('NSO0',0,[Segment('text',0,bytes(20),20,'rx')])
         mappings=[Mapping('main',source,0x10000),Mapping('sdk',target,0x20000)]
-        sites=[dict(pc=i*4,got=0x100+i*8) for i in range(6)]
-        graphs={'main':(array('Q',[0,4]),sites),'sdk':(array('Q',[0,8]),[])}
-        writes={0x100:0x20008,0x108:0x20004,0x110:0x20010,0x118:0,
-                0x120:0x20009}
+        sites=[dict(pc=i*4,got=0x100+i*8) for i in range(8)]
+        graphs={'main':(array('Q',[0,4]),sites,{}),
+                'sdk':(array('Q',[0,8,12]),[],{8:'unknown',12:'unlowered'})}
+        writes={0x100:0x20000,0x108:0x20004,0x110:0x20014,0x118:0,
+                0x120:0x20009,0x128:0x20008,0x130:0x2000c}
         result=initial_plt_targets(mappings,writes,graphs)
         self.assertEqual([x['status'] for x in result],
                          ['initial-decoded','initial-not-decoded','not-executable',
-                          'null-initial-pointer','not-executable','missing-relocation'])
-        self.assertEqual((result[0]['target_module'],result[0]['target_pc']),('sdk',8))
+                          'null-initial-pointer','not-executable','initial-decoded',
+                          'initial-decoded','missing-relocation'])
+        self.assertEqual([x.get('target_lowering') for x in result],
+                         ['supported','not-decoded',None,None,None,'unknown','unlowered',None])
+        self.assertEqual((result[5]['target_module'],result[5]['target_pc']),('sdk',8))
         self.assertNotIn('target_module',result[2])
 
     def test_initial_relocation_entry_coverage(self):
@@ -250,6 +254,34 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result['by_type']['1026'],{'supported':2})
         self.assertEqual([r['status'] for r in result['exceptional_candidates']],
                          ['unknown','unlowered','not-decoded'])
+
+    def test_strict_plt_audit_reports_lowering_without_resolving_mutable_edge(self):
+        # Extend the synthetic NSO text by an actual ADRP/LDR/ADD/BR PLT
+        # stub; its JUMP_SLOT initially points to the existing symbol at +8.
+        data=nso(); ro=data[272:528]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for word,kind in ((0xd2800540,'supported'),(0xffffffff,'unknown'),
+                              (0x4e284800,'unlowered')):
+                with self.subTest(kind=kind):
+                    hdr=bytearray(data[:256]); rw=bytearray(data[528:])
+                    text=struct.pack('<8I',0x14000004,0x1000,word,0xd65f03c0,
+                                     0xd0000010,0xf9406211,0x91030210,0xd61f0220)
+                    for offset in (0x18,0x60):
+                        struct.pack_into('<I',hdr,offset,len(text))
+                    struct.pack_into('<I',hdr,0x20,256+len(text))
+                    struct.pack_into('<I',hdr,0x30,256+len(text)+len(ro))
+                    struct.pack_into('<Q',rw,0x88,(1<<32)|1026)
+                    hdr[0xa0:0xc0]=hashlib.sha256(text).digest()
+                    hdr[0xe0:0x100]=hashlib.sha256(rw).digest()
+                    (root/'main').write_bytes(hdr+text+ro+rw)
+                    report=audit(root,check_relocations=True,strict_cfg=True)
+                    self.assertEqual(report['initial_plt_target_lowering_counts'],{kind:1})
+                    self.assertEqual(report['initial_plt_target_counts'],{'initial-decoded':1})
+                    self.assertEqual(report['missing_static_targets'],1)
+                    self.assertEqual(report['modules'][0]['missing_target_counts'],{'indirect':1})
+                    self.assertEqual(report['modules_blocked'],1)
+                    self.assertFalse(report['production_ready'])
 
     def test_relocation_preflight_across_modules(self):
         from test_run_bundle import fixture

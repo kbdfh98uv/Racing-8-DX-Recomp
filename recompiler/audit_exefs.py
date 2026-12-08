@@ -17,41 +17,54 @@ from relocate import plan
 from root_index import read_root_index
 from relocation_roots import collect as collect_relocation_roots
 
-def initial_plt_targets(mappings, writes, graphs):
+class _InitialTargetIndex:
+    """Look up only aligned, file-backed executable words."""
+    def __init__(self, mappings, graphs):
+        self.graphs=graphs
+        self.ranges=sorted((m.bias+s.va,m.bias+s.va+len(s.data),m.name,m.bias)
+                           for m in mappings for s in m.image.segments
+                           if 'x' in s.flags and s.data)
+        self.starts=[r[0] for r in self.ranges]
+
+    def locate(self, pointer):
+        if pointer%4:return None
+        i=bisect_right(self.starts,pointer)-1
+        if i<0:return None
+        lo,hi,module,bias=self.ranges[i]
+        if not lo<=pointer<=hi-4:return None
+        pc=pointer-bias
+        decoded,_,unsupported=self.graphs[module]
+        at=bisect_left(decoded,pc)
+        lowering=(unsupported.get(pc,'supported') if at<len(decoded) and decoded[at]==pc
+                  else 'not-decoded')
+        return module,pc,lowering
+
+def initial_plt_targets(mappings, writes, graphs, *, target_index=None):
     """Relocated initial pointers only; GOT mutation and real loader parity
     remain unproven. Never remove these sites from the strict missing list."""
     if not mappings:return []
     base=mappings[0].bias
-    ranges=sorted((m.bias+s.va,m.bias+s.va+len(s.data),m.name,m.bias)
-                  for m in mappings for s in m.image.segments
-                  if 'x' in s.flags and s.data)
-    starts=[v[0] for v in ranges]
+    index=target_index if target_index is not None else _InitialTargetIndex(mappings,graphs)
     result=[]
     for m in mappings:
         if m.name not in graphs:continue
-        _,sites=graphs[m.name][:2]
+        _,sites,_=graphs[m.name]
         for site in sites:
             pointer=writes.get(m.bias+site['got']-base)
             item=dict(module=m.name,pc=site['pc'],status='not-executable')
-            if pointer is None:
-                item['status']='missing-relocation'
-            elif pointer==0:
-                item['status']='null-initial-pointer'
-            elif pointer%4==0:
-                index=bisect_right(starts,pointer)-1
-                if index>=0:
-                    lo,hi,dest,bias=ranges[index]
-                    if lo<=pointer and pointer+4<=hi:
-                        pc=pointer-bias
-                        decoded=graphs[dest][0]
-                        i=bisect_left(decoded,pc)
-                        item.update(target_module=dest,target_pc=pc,
-                                    status='initial-decoded' if i<len(decoded) and decoded[i]==pc
-                                    else 'initial-not-decoded')
+            if pointer is None:item['status']='missing-relocation'
+            elif pointer==0:item['status']='null-initial-pointer'
+            else:
+                entry=index.locate(pointer)
+                if entry is not None:
+                    dest,pc,lowering=entry
+                    item.update(target_module=dest,target_pc=pc,target_lowering=lowering,
+                                status='initial-decoded' if lowering!='not-decoded'
+                                else 'initial-not-decoded')
             result.append(item)
     return result
 
-def initial_relocation_entry_coverage(mappings, writes, graphs):
+def initial_relocation_entry_coverage(mappings, writes, graphs, *, target_index=None):
     """Account for every initial executable pointer and its lowering status.
 
     Pointer multiplicity and unique entries are separate. Even supported
@@ -61,9 +74,7 @@ def initial_relocation_entry_coverage(mappings, writes, graphs):
     counts=Counter();by_type={};unique={};exceptional=[]
     if not mappings:return dict(counts={},by_type={},unique_entries={},exceptional_candidates=[])
     base=mappings[0].bias
-    ranges=sorted((m.bias+s.va,m.bias+s.va+len(s.data),m.name,m.bias)
-                  for m in mappings for s in m.image.segments if 'x' in s.flags and s.data)
-    starts=[r[0] for r in ranges]
+    index=target_index if target_index is not None else _InitialTargetIndex(mappings,graphs)
     for m in mappings:
         for rel in m.image.relocations:
             kind=rel['type']
@@ -72,20 +83,14 @@ def initial_relocation_entry_coverage(mappings, writes, graphs):
             require(pointer is not None,'validated relocation write missing')
             status='non-executable'
             if pointer==0:status='null'
-            elif pointer%4==0:
-                idx=bisect_right(starts,pointer)-1
-                if idx>=0:
-                    lo,hi,dest,bias=ranges[idx]
-                    if lo<=pointer and pointer+4<=hi:
-                        pc=pointer-bias
-                        decoded,_,unsupported=graphs[dest]
-                        at=bisect_left(decoded,pc)
-                        status=(unsupported.get(pc,'supported') if at<len(decoded) and decoded[at]==pc
-                                else 'not-decoded')
-                        unique[(dest,pc)]=status
-                        if status!='supported':
-                            exceptional.append(dict(module=m.name,slot=rel['target'],relocation_type=kind,
-                                target_module=dest,target_pc=pc,status=status))
+            else:
+                entry=index.locate(pointer)
+                if entry is not None:
+                    dest,pc,status=entry
+                    unique[(dest,pc)]=status
+                    if status!='supported':
+                        exceptional.append(dict(module=m.name,slot=rel['target'],relocation_type=kind,
+                            target_module=dest,target_pc=pc,status=status))
             counts[status]+=1
             by_type.setdefault(str(kind),Counter())[status]+=1
     return dict(counts=dict(sorted(counts.items())),
@@ -294,10 +299,14 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
             require(relocation_error is None,relocation_error)
             mappings,size,_,writes=plan(images)
             report['relocation_preflight']=dict(status='validated',mapped_bytes=size,writes=len(writes))
-            targets=initial_plt_targets(mappings,writes,graphs)
+            target_index=_InitialTargetIndex(mappings,graphs)
+            targets=initial_plt_targets(mappings,writes,graphs,target_index=target_index)
             report['initial_plt_targets']=targets
             report['initial_plt_target_counts']=dict(Counter(t['status'] for t in targets))
-            report['initial_relocation_entry_coverage']=initial_relocation_entry_coverage(mappings,writes,graphs)
+            report['initial_plt_target_lowering_counts']=dict(sorted(Counter(
+                t['target_lowering'] for t in targets if 'target_lowering' in t).items()))
+            report['initial_relocation_entry_coverage']=initial_relocation_entry_coverage(
+                mappings,writes,graphs,target_index=target_index)
         except ImageError as exc:
             report['relocation_preflight']=dict(status='blocked',error=str(exc))
     return report

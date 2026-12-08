@@ -310,17 +310,22 @@ Writeback, writable data and unproven incoming paths remain unresolved.
 A sole fallthrough from a small contiguous index mask or adjacent unsigned
 CMP/B.HI or CMP/B.HS guard can bound an eight-byte indexed pointer load.
 A 32-bit compare cannot justify a 64-bit index. All candidate table words
-must be backed,
-immutable and exactly relocated; partial tables never resolve the branch.
+must be backed, immutable and exactly relocated; partial tables never
+resolve the branch.
 
 The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and
 `branch_to_entry_candidates`. Origin labels are diagnostics, not resolved
-edges: a relocation-backed slot can change at runtime. Nonreturn proof
-accepts bounded closed regions of direct branches and a narrow scalar
-allowlist, with no relocations, memory, traps, or returns. A wrapper may
+edges: a relocation-backed slot can change at runtime. The private
+`initial_plt_target_lowering_counts` splits executable initial PLT targets
+into supported, known unlowered, unknown and not decoded. A supported slot
+does not establish native module readiness or resolve the mutable branch.
+
+Nonreturn proof accepts bounded closed regions of direct branches and a narrow
+scalar allowlist, with no relocations, memory, traps, or returns. A wrapper may
 make one forward direct call per path if its callee is also closed within
-the same instruction budget. A direct B to another known entry is only a tail-call candidate. The
-FDE gap inventory keeps its original flow counts and breaks out gaps
+the same instruction budget. A direct B to another known entry is only a
+tail-call candidate. The FDE gap inventory keeps its flow counts and breaks
+out gaps
 after proven nonreturning calls, inline link literals, self-branches and
 branch-to-entry candidates. This does not classify the gap as data or
 remove a root. No private Ghidra label alone is authoritative.
