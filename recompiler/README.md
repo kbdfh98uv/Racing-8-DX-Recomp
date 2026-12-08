@@ -271,6 +271,12 @@ nearest-even, gradual underflow with tininess before rounding, signed zero,
 and NaN sign/payload propagation with signaling NaNs quieted. Non-default FPCR
 still stops before writing the destination or FPSR. FP16 is not enabled.
 
+Scalar FMIN/FMAX and FMINNM/FMAXNM S/D use integer ordering of IEEE bits
+instead of host MIN/MAX instructions. With default FPCR this preserves exact
+subnormals and signed zero; signaling NaNs are quieted and set FPSR.IOC, and
+only the number variants prefer a numeric operand over one quiet NaN. Other
+FPCR modes still stop without changing the destination or FPSR.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

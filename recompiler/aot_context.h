@@ -687,6 +687,33 @@ static inline int aot_fp_denormal(uint64_t x,uint64_t exp,uint64_t frac) {
 static inline void aot_fp_write(GuestContext*c,unsigned rd,unsigned width,uint64_t x) {
     c->vreg[rd][0]=width==32?(uint32_t)x:x;c->vreg[rd][1]=0;
 }
+/* Default-FPCR scalar FMIN/FMAX and their number variants. Select the
+ * original operand without host FP state changes or flushing subnormals. */
+static inline int aot_fp_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
+                                unsigned width,int minimum,int number) {
+    if(c->fpcr){c->halted=2;return 0;}
+    const uint64_t mask=width==32?UINT32_MAX:UINT64_MAX;
+    const uint64_t sign=UINT64_C(1)<<(width-1);
+    const uint64_t frac=(UINT64_C(1)<<(width==32?23:52))-1;
+    const uint64_t exp=mask&~(sign|frac),quiet=(frac+1)>>1;
+    const uint64_t a=c->vreg[rn][0]&mask,b=c->vreg[rm][0]&mask;
+    const int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
+    uint64_t value;
+    if(an||bn){
+        const int as=an&&!(a&quiet),bs=bn&&!(b&quiet);
+        if(as||bs){
+            c->fpsr|=1; /* IOC; signaling NaNs take precedence. */
+            value=(as?a:b)|quiet;
+        }else if(number&&an!=bn)value=an?b:a;
+        else value=an?a:b;
+    }else{
+        // Keys increase with value, with negative zero before positive zero.
+        const uint64_t ka=a^((a&sign)?mask:sign),kb=b^((b&sign)?mask:sign);
+        value=(minimum?ka<kb:ka>kb)?a:b;
+    }
+    aot_fp_write(c,rd,width,value);
+    return 1;
+}
 /* Integer to IEEE binary32/binary64, default FPCR round-to-nearest-even.
  * Compute the exact rounded bits from integer magnitude: no double rounding,
  * signed overflow, host FP mode change, or host FP exception leakage. */

@@ -7,9 +7,6 @@ native emitter still fails closed. No runtime decoding or execution.
 """
 from aarch64 import Instruction, decode
 
-_FP_BIN={0x1e204800:'FMAX',0x1e205800:'FMIN',0x1e206800:'FMAXNM',
-         0x1e207800:'FMINNM',0x1e208800:'FNMUL'}
-
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
@@ -41,8 +38,7 @@ _MORE_THREE_REG={0x2e20d400:'FADDP_2S',0x0ee0e000:'PMULL_1D',
 _MORE_IMM={0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
 
 def known_fallthrough(w):
-    key=w&0xffa0fc00
-    if key in _FP_BIN:return _FP_BIN[key]
+    if w&0xffa0fc00==0x1e208800:return 'FNMUL'
     if w&0xffa00c00==0x1e200400:return 'FCCMPE' if w&16 else 'FCCMP'
     key=w&0x7fbf0000
     if key in (0x1e180000,0x1e190000) and (w&(1<<31) or (w>>10)&63>=32):

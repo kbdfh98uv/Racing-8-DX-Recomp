@@ -102,6 +102,8 @@ def lower(ins):
         out.append(f'if(!aot_fp_compare(c,{o["rn"]},{o["rm"]},{o["width"]},{int(o["zero"])},{int(o["signal"])})){{return;}}')
     elif op=='FP_SELECT':
         out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},aot_cond(c,{o["cond"]})?c->vreg[{o["rn"]}][0]:c->vreg[{o["rm"]}][0]);')
+    elif op=='FP_MINMAX':
+        out.append(f'if(!aot_fp_minmax(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},{int(o["minimum"])},{int(o["number"])})){{return;}}')
     elif op=='INT_TO_FP':
         out.append(f'if(!aot_int_to_fp(c,{o["rd"]},{reg(o["rn"],o["width"])},{o["width"]},{o["fp_width"]},{int(o["signed"])})){{return;}}')
     elif op=='SIMD_INT_TO_FP':

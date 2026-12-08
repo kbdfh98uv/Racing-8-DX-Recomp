@@ -239,6 +239,10 @@ def decode(w, pc):
     fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV'}
     if key in fpbin:
         return Instruction('FP_BINARY',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'kind':fpbin[key]})
+    if key in (0x1e204800,0x1e205800,0x1e206800,0x1e207800):
+        return Instruction('FP_MINMAX',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+            'width':64 if w&(1<<22) else 32,'minimum':bool(w&(1<<12)),
+            'number':bool(w&(1<<13))})
     key=w&0xffbffc00
     fpun={0x1e21c000:'FSQRT',0x1e20c000:'FABS',0x1e214000:'FNEG'}
     if key in fpun:
