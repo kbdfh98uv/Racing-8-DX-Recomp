@@ -944,7 +944,12 @@ static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,u
 }
 static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned op) {
     uint64_t value=0,flags=c->fpsr;
-    if(!aot_fp_bits(c->vreg[rn][0],c->vreg[rm][0],width,op,c->fpcr,&flags,&value)){c->halted=2;return 0;}
+    const int negate=op==5;
+    if(!aot_fp_bits(c->vreg[rn][0],c->vreg[rm][0],width,negate?2:op,c->fpcr,&flags,&value)){
+        c->halted=2;return 0;
+    }
+    // FNMUL negates the rounded product, including its signed zero or NaN.
+    if(negate)value^=UINT64_C(1)<<(width-1);
     c->fpsr=flags;aot_fp_write(c,rd,width,value);return 1;
 }
 /* FMA3 is available on Gracemont, but not on every x86-64 host.

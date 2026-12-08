@@ -277,6 +277,12 @@ subnormals and signed zero; signaling NaNs are quieted and set FPSR.IOC, and
 only the number variants prefer a numeric operand over one quiet NaN. Other
 FPCR modes still stop without changing the destination or FPSR.
 
+Scalar FNMUL S/D negates the rounded product, not an operand, using the
+existing default-FPCR multiply path. FCCMP and FCCMPE S/D use the incoming
+NZCV to decide whether to compare or install their literal NZCV; the skipped
+comparison does not touch FPSR or evaluate its inputs. Evaluated operations
+retain the existing fail-closed limits for non-default FPCR and subnormals.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

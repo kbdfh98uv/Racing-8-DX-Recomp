@@ -89,7 +89,7 @@ def lower(ins):
     elif op=='FP_FUSED':
         out.append(f'if(!aot_fp_fused(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["ra"]},{o["width"]},{o["kind"]})){{return;}}')
     elif op=='FP_BINARY':
-        kind=('FADD','FSUB','FMUL','FDIV').index(o['kind'])
+        kind={'FADD':0,'FSUB':1,'FMUL':2,'FDIV':3,'FNMUL':5}[o['kind']]
         out.append(f'if(!aot_fp_binary(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["width"]},{kind})){{return;}}')
     elif op=='FP_UNARY':
         w=o['width'];rd=o['rd'];rn=o['rn'];kind=o['kind']
@@ -100,6 +100,11 @@ def lower(ins):
             out.append(f'aot_fp_write(c,{rd},{w},{value});')
     elif op=='FP_COMPARE':
         out.append(f'if(!aot_fp_compare(c,{o["rn"]},{o["rm"]},{o["width"]},{int(o["zero"])},{int(o["signal"])})){{return;}}')
+    elif op=='FP_CCMP':
+        flags=o['nzcv']
+        out.append(f'if(aot_cond(c,{o["cond"]})){{'
+                   f'if(!aot_fp_compare(c,{o["rn"]},{o["rm"]},{o["width"]},0,{int(o["signal"])})){{return;}}}}'
+                   f'else{{c->n={(flags>>3)&1};c->z={(flags>>2)&1};c->c={(flags>>1)&1};c->v={flags&1};}}')
     elif op=='FP_SELECT':
         out.append(f'aot_fp_write(c,{o["rd"]},{o["width"]},aot_cond(c,{o["cond"]})?c->vreg[{o["rn"]}][0]:c->vreg[{o["rm"]}][0]);')
     elif op=='FP_MINMAX':

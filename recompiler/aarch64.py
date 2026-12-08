@@ -236,7 +236,7 @@ def decode(w, pc):
         return Instruction('FMOV_IMM',{'rd':rd,'width':fp_width,'bits':bits})
     # Scalar FP single/double. Half precision remains unsupported.
     key=w&0xffa0fc00
-    fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV'}
+    fpbin={0x1e202800:'FADD',0x1e203800:'FSUB',0x1e200800:'FMUL',0x1e201800:'FDIV',0x1e208800:'FNMUL'}
     if key in fpbin:
         return Instruction('FP_BINARY',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'kind':fpbin[key]})
     if key in (0x1e204800,0x1e205800,0x1e206800,0x1e207800):
@@ -251,6 +251,11 @@ def decode(w, pc):
         zero=bool(w&8)
         if not zero or (w>>16)&31==0:
             return Instruction('FP_COMPARE',{'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'zero':zero,'signal':bool(w&16)})
+    # Conditional FP compare uses the pre-instruction condition flags.
+    if w&0xffa00c00==0x1e200400:
+        return Instruction('FP_CCMP',{'rn':rn,'rm':(w>>16)&31,
+            'width':64 if w&(1<<22) else 32,'cond':(w>>12)&15,'nzcv':w&15,
+            'signal':bool(w&16)})
     if w&0xffa00c00==0x1e200c00:
         return Instruction('FP_SELECT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'width':64 if w&(1<<22) else 32,'cond':(w>>12)&15})
     # Scalar conversion between binary32 and binary64, excluding FP16.

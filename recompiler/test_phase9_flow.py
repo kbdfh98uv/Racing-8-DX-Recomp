@@ -9,9 +9,7 @@ from inspect_image import Image,Segment,ImageError
 
 class FlowTests(unittest.TestCase):
     def test_known_flow_keeps_emitter_blocked(self):
-        for word,name in ((0x1e228800,'FNMUL'),
-                          (0x1e214404,'FCCMP'),
-                          (0x1e18c909,'FCVTZS_FIXED'),
+        for word,name in ((0x1e18c909,'FCVTZS_FIXED'),
                           (0xd53be020,'MRS_COUNTER_OR_CTR'),(0xd5033f9f,'DSB_SY'),
                           (0xf9802110,'PRFM_UNSIGNED')):
             with self.subTest(word=hex(word)):
@@ -31,14 +29,14 @@ class FlowTests(unittest.TestCase):
                     generate(image)
 
     def test_unsupported_error_is_bounded_but_reports_all_failures(self):
-        code=struct.pack('<13I',*(0x1e228800,)*12,0xd65f03c0)
+        code=struct.pack('<13I',*(0x1e18c909,)*12,0xd65f03c0)
         image=Image('ELF64',0,[Segment('text',0,code,len(code),'rx')])
         with self.assertRaisesRegex(ImageError,r'unsupported reachable instructions \(12\)') as err:
             generate(image,max_instructions=13)
         message=str(err.exception)
         self.assertEqual(message.count(':0x'),8)
-        self.assertIn('0x1c:0x1e228800',message)
-        self.assertNotIn('0x20:0x1e228800',message)
+        self.assertIn('0x1c:0x1e18c909',message)
+        self.assertNotIn('0x20:0x1e18c909',message)
 
     def test_unknown_and_reserved_encodings_still_stop(self):
         for word in (0xffffffff,0x00000000,0x6e000400,0x6e100400,
