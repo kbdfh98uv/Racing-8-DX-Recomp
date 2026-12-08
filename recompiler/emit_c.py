@@ -80,6 +80,8 @@ def lower(ins):
         out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
     elif op=='VAES':
         out.append(f'aot_vec_aes(c,{o["rd"]},{o["rn"]},{o["kind"]});')
+    elif op=='VSHA1':
+        out.append(f'aot_vec_sha1(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["kind"]});')
     elif op=='VSHA256':
         out.append(f'aot_vec_sha256(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["kind"]});')
     elif op in ('VFP_BINARY','VFP_SQRT'):

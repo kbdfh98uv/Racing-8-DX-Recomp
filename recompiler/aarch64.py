@@ -190,6 +190,11 @@ def decode(w, pc):
     # Armv8 SHA-256: fixed 4S, with an implicit first input in Vd.
     if key==0x5e282800:
         return Instruction('VSHA256',{'rd':rd,'rn':rn,'rm':0,'kind':2})
+    # SHA1H/SU1 are the two fixed-register-width forms.
+    if key in (0x5e280800,0x5e281800):
+        return Instruction('VSHA1',{'rd':rd,'rn':rn,'rm':0,'kind':4+((key>>12)&1)})
+    if w&0xffe0fc00 in (0x5e000000,0x5e001000,0x5e002000,0x5e003000):
+        return Instruction('VSHA1',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'kind':(w>>12)&3})
     key=w&0xffe0fc00
     if key in (0x5e004000,0x5e005000,0x5e006000):
         kind=3 if key==0x5e006000 else (key>>12)&1

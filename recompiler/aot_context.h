@@ -759,16 +759,49 @@ static inline void aot_vec_aes(GuestContext*c,unsigned rd,unsigned rn,unsigned o
     }else aot_aes_mix(out,src,op==3);
     memcpy(c->vreg[rd],out,16);
 }
-/* Arm SHA-256 instructions operate on four numeric 32-bit lanes, not on
- * serialized message bytes. Only write Vd after sampling every input. */
-static inline uint32_t aot_sha256_rotr(uint32_t x,unsigned n) {
+/* SHA-1 round inputs use A,B,C,D in Vd and the low lane E in Vn.
+ * Every source is sampled before committing Vd, including aliases. */
+static inline uint32_t aot_sha_rotr32(uint32_t x,unsigned n) {
     return (x>>n)|(x<<(32-n));
 }
+static inline void aot_vec_sha1(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned op) {
+    if(op==4){
+        c->vreg[rd][0]=aot_sha_rotr32((uint32_t)c->vreg[rn][0],2);
+        c->vreg[rd][1]=0;
+        return;
+    }
+    if(op==3){
+        const uint64_t lo=c->vreg[rd][0],hi=c->vreg[rd][1];
+        const uint64_t x=lo^hi^c->vreg[rm][0],y=hi^c->vreg[rn][0]^c->vreg[rm][1];
+        c->vreg[rd][0]=x;c->vreg[rd][1]=y;
+        return;
+    }
+    uint32_t a=(uint32_t)c->vreg[rd][0],b=(uint32_t)(c->vreg[rd][0]>>32);
+    uint32_t cc=(uint32_t)c->vreg[rd][1],d=(uint32_t)(c->vreg[rd][1]>>32);
+    if(op==5){
+        a=aot_sha_rotr32(a^(uint32_t)aot_lane(c->vreg[rn],4,1),31);
+        b=aot_sha_rotr32(b^(uint32_t)aot_lane(c->vreg[rn],4,2),31);
+        cc=aot_sha_rotr32(cc^(uint32_t)aot_lane(c->vreg[rn],4,3),31);
+        // Only the last word depends on a word produced in this instruction.
+        d=aot_sha_rotr32(d^a,31);
+    }else{
+        uint32_t e=(uint32_t)c->vreg[rn][0];
+        for(unsigned i=0;i<4;++i){
+            const uint32_t fn=op==0?((b&cc)|(~b&d)):op==1?(b^cc^d):((b&cc)|(d&(b|cc)));
+            const uint32_t next=aot_sha_rotr32(a,27)+e+fn+(uint32_t)aot_lane(c->vreg[rm],4,i);
+            e=d;d=cc;cc=aot_sha_rotr32(b,2);b=a;a=next;
+        }
+    }
+    c->vreg[rd][0]=a|((uint64_t)b<<32);
+    c->vreg[rd][1]=cc|((uint64_t)d<<32);
+}
+/* Arm SHA-256 instructions operate on four numeric 32-bit lanes, not on
+ * serialized message bytes. Only write Vd after sampling every input. */
 static inline uint32_t aot_sha256_small0(uint32_t x) {
-    return aot_sha256_rotr(x,7)^aot_sha256_rotr(x,18)^(x>>3);
+    return aot_sha_rotr32(x,7)^aot_sha_rotr32(x,18)^(x>>3);
 }
 static inline uint32_t aot_sha256_small1(uint32_t x) {
-    return aot_sha256_rotr(x,17)^aot_sha256_rotr(x,19)^(x>>10);
+    return aot_sha_rotr32(x,17)^aot_sha_rotr32(x,19)^(x>>10);
 }
 static inline void aot_vec_sha256(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned op) {
     uint32_t out[4];
@@ -779,12 +812,12 @@ static inline void aot_vec_sha256(GuestContext*c,unsigned rd,unsigned rn,unsigne
         uint32_t e=(uint32_t)aot_lane(c->vreg[efgh],4,0),f=(uint32_t)aot_lane(c->vreg[efgh],4,1);
         uint32_t g=(uint32_t)aot_lane(c->vreg[efgh],4,2),h=(uint32_t)aot_lane(c->vreg[efgh],4,3);
         for(unsigned i=0;i<4;++i){
-            const uint32_t sigma1=aot_sha256_rotr(e,6)^aot_sha256_rotr(e,11)^aot_sha256_rotr(e,25);
+            const uint32_t sigma1=aot_sha_rotr32(e,6)^aot_sha_rotr32(e,11)^aot_sha_rotr32(e,25);
             const uint32_t t=h+sigma1+((e&f)^(~e&g))+(uint32_t)aot_lane(c->vreg[rm],4,i);
             h=g;g=f;f=e;e=d+t;
             /* The second half needs d,c,b,a from the original first half;
              * newly computed a cannot reach d within these four rounds. */
-            const uint32_t next=op==0?t+(aot_sha256_rotr(a,2)^aot_sha256_rotr(a,13)^aot_sha256_rotr(a,22))
+            const uint32_t next=op==0?t+(aot_sha_rotr32(a,2)^aot_sha_rotr32(a,13)^aot_sha_rotr32(a,22))
                 +((a&b)^(a&cc)^(b&cc)):0;
             d=cc;cc=b;b=a;a=next;
         }
