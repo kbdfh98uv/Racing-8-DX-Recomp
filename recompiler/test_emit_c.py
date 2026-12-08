@@ -276,6 +276,66 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_scalar_dup_and_vector_insert_element_native(self):
+        import random
+        from aarch64 import decode
+        from cfg import coverage_summary,discover
+        forms=[];words=[]
+        for shift in range(4):
+            lane=1<<shift;count=16//lane
+            for rd,rn in ((0,1),(1,1),(31,31)):
+                for j in range(count):
+                    imm5=(j<<(shift+1))|lane
+                    word=0x5e000400|(imm5<<16)|(rn<<5)|rd
+                    self.assertEqual(decode(word,0).op,'VDUP_SCALAR')
+                    forms.append((len(words)*4,lane,rd,rn,j,None))
+                    words.extend((word,0xd65f03c0))
+                    for k in sorted({0,count-1,j}):
+                        # The low source-index bits are architecturally ignored.
+                        imm4=(k<<shift)|(lane-1)
+                        word=0x6e000400|(imm5<<16)|(imm4<<11)|(rn<<5)|rd
+                        op=decode(word,0)
+                        self.assertEqual(op.op,'VINS_LANE')
+                        self.assertEqual((op.operands['index'],op.operands['source_index']),(j,k))
+                        forms.append((len(words)*4,lane,rd,rn,k,j))
+                        words.extend((word,0xd65f03c0))
+        for word in (0x5e000400,0x5e100400,0x6e000400,0x6e100400):
+            self.assertEqual(decode(word,0).op,'UNSUPPORTED')
+        im=image(words);roots=[entry[0] for entry in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        rng=random.Random(0x445550)
+        allbytes=bytes([255])*16; ascending=bytes(range(16))
+        samples=[(allbytes,bytes(16)),(ascending,ascending[::-1])]
+        samples += [(rng.getrandbits(128).to_bytes(16,'little'),
+                     rng.getrandbits(128).to_bytes(16,'little')) for _ in range(20)]
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-Wall','-Wextra','-Werror',
+                    '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,lane,rd,rn,src,dst in forms:
+                    for prior,sample in samples:
+                        c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=(1<<64)-1
+                        c.n=1;c.z=1;c.c=0;c.v=1;c.fpsr=0x08000010
+                        c.vreg[rd][0],c.vreg[rd][1]=struct.unpack('<QQ',prior)
+                        c.vreg[rn][0],c.vreg[rn][1]=struct.unpack('<QQ',sample)
+                        element=sample[src*lane:(src+1)*lane]
+                        if dst is None:output=element.ljust(16,b'\0')
+                        else:
+                            previous=sample if rd==rn else prior
+                            output=previous[:dst*lane]+element+previous[(dst+1)*lane:]
+                        before=[tuple(v) for v in c.vreg]
+                        before[rd]=struct.unpack('<QQ',output)
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual([tuple(v) for v in c.vreg],before,(lane,rd,rn,src,dst))
+                        self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                         (0x30000,0,0,1,1,0,1,0x08000010))
+
     def test_vector_compare_native(self):
         import random
         forms=[];words=[]

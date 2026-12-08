@@ -408,6 +408,19 @@ def decode(w, pc):
         if size!=8 or total==16:
             return Instruction('VPERM',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                 'bytes':total,'lane':size,'kind':permute[key]})
+    # Scalar DUP and vector-to-vector lane insertion both address the
+    # full source register. An imm5 with no size bit is unallocated.
+    insert_element=w&0xffe08400==0x6e000400
+    if insert_element or w&0xffe0fc00==0x5e000400:
+        imm5=(w>>16)&31
+        if imm5&15:
+            size=imm5&-imm5;index=imm5//(2*size)
+            args={'rd':rd,'rn':rn,'lane':size,'index':index}
+            if insert_element:
+                # The source index's low size bits are ignored.
+                args['source_index']=((w>>11)&15)//size
+                return Instruction('VINS_LANE',args)
+            return Instruction('VDUP_SCALAR',args)
     # AdvSIMD copy: general-register and vector-element forms.
     key=w&0xbfe0fc00
     if key in (0x0e000400,0x0e000c00,0x0e002c00,0x0e003c00,0x0e001c00):

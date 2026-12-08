@@ -51,11 +51,6 @@ def known_fallthrough(w):
     if key in _FP_BIN:return _FP_BIN[key]
     if w&0xffa00c00==0x1e200400:return 'FCCMPE' if w&16 else 'FCCMP'
     if w&0xfff8fc00 in (0x2f00e400,0x6f00e400):return 'MOVI_BYTE_MASK'
-    if w&0xffe08400==0x6e000400:
-        imm5=(w>>16)&31; imm4=(w>>11)&15
-        if imm5:
-            size=(imm5&-imm5).bit_length()-1
-            if size<=3 and not imm4&((1<<size)-1):return 'INS_ELEMENT'
     if w&0xbfc0f400==0x0f809000:return 'FMUL_ELEMENT_S'
     if w&0x9f80fc00==0x0f00a400 and 1<=((w>>19)&15)<=7:
         return 'USHLL' if w&(1<<29) else 'SSHLL'
@@ -72,9 +67,6 @@ def known_fallthrough(w):
     if key in _MORE_THREE_REG:return _MORE_THREE_REG[key]
     key=w&0xfff8fc00
     if key in _MORE_IMM:return _MORE_IMM[key]
-    if w&0xffe0fc00==0x5e000400:
-        imm5=(w>>16)&31
-        if imm5 and (imm5&-imm5)<=8:return 'DUP_SCALAR_ELEMENT'
     if w&0xffc0f400==0x5f809000:return 'FMUL_SCALAR_ELEMENT_S'
     if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
     if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
