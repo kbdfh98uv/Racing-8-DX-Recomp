@@ -136,6 +136,18 @@ class AuditTests(unittest.TestCase):
                                     provenance='external-fde-ranges-not-code-classification'))
         self.assertEqual(fde_range_coverage(graph,[])['decoded_outside'],4)
 
+    def test_single_fde_sweep_accounts_for_sparse_ranges(self):
+        from audit_exefs import fde_range_analysis
+        graph={'instructions':[dict(pc=0,op='NOP',flow='next'),
+                               dict(pc=8,op='UNSUPPORTED',flow='unsupported'),
+                               dict(pc=16,op='NOP',flow='next'),
+                               dict(pc=36,op='RET',flow='return')]}
+        coverage,gaps=fde_range_analysis(graph,[(32,44),(4,12),(8,16),(24,28)])
+        self.assertEqual((coverage['hinted_slots'],coverage['decoded_inside'],
+                          coverage['unsupported_inside'],coverage['decoded_outside']),(7,2,1,2))
+        self.assertEqual(gaps['unclassified_slots'],coverage['unclassified_inside'])
+        self.assertEqual(gaps['slots_by_previous_flow'],{'range-start':3,'return':1,'unsupported':1})
+
     def test_fde_gap_inventory_exact_union(self):
         from audit_exefs import fde_gap_inventory
         graph={'instructions':[dict(pc=4,flow='return'),dict(pc=12,flow='branch'),

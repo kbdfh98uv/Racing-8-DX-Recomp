@@ -123,51 +123,51 @@ def candidate_coverage(graph, candidates):
     for key in ('supported','unlowered','unknown'):counts.setdefault(key,0)
     return dict(counts)
 
-def fde_range_coverage(graph, ranges):
-    """Union external function intervals; never assume every slot is code."""
-    merged=[]
-    for lo,hi in sorted(ranges):
-        if merged and lo<=merged[-1][1]:
-            merged[-1]=(merged[-1][0],max(hi,merged[-1][1]))
-        else:merged.append((lo,hi))
-    slots=sum((hi-lo)//4 for lo,hi in merged)
-    inside=0;unsupported=0;idx=0
-    for ins in graph['instructions']:
-        pc=ins['pc']
-        while idx<len(merged) and pc>=merged[idx][1]:idx+=1
-        if idx==len(merged):break
-        if merged[idx][0]<=pc:
-            inside+=1
-            unsupported+=ins['op']=='UNSUPPORTED'
-    require(inside<=slots,'invalid FDE coverage accounting')
-    return dict(hinted_slots=slots,decoded_inside=inside,unsupported_inside=unsupported,
-                unclassified_inside=slots-inside,decoded_outside=len(graph['instructions'])-inside,
-                provenance='external-fde-ranges-not-code-classification')
+def fde_range_analysis(graph, ranges):
+    """Measure FDE coverage and gaps in one sweep of sorted instructions.
 
-def fde_gap_inventory(graph, ranges):
-    """Exact gaps inside the union of FDE hints; boundaries are not code proof."""
+    FDE intervals provide bounds, not a claim that the uncovered bytes are code.
+    """
     merged=[]
     for lo,hi in sorted(ranges):
         if merged and lo<=merged[-1][1]:
             merged[-1]=(merged[-1][0],max(hi,merged[-1][1]))
         else:merged.append((lo,hi))
     ins=graph['instructions'];idx=0;gaps=[];counts=Counter()
+    slots=inside=unsupported=0
+    def record(start,end,previous):
+        count=(end-start)//4
+        boundary='range-start' if previous is None else previous.get('flow','unknown')
+        counts[boundary]+=count
+        gaps.append(dict(start=start,end=end,slots=count,previous_flow=boundary))
     for lo,hi in merged:
+        slots+=(hi-lo)//4
         while idx<len(ins) and ins[idx]['pc']<lo:idx+=1
         cursor=lo;previous=None
-        def gap(end):
-            if cursor>=end:return
-            slots=(end-cursor)//4
-            boundary='range-start' if previous is None else previous.get('flow','unknown')
-            counts[boundary]+=slots
-            gaps.append(dict(start=cursor,end=end,slots=slots,previous_flow=boundary))
-        while idx<len(ins) and ins[idx]['pc']<hi:
-            pc=ins[idx]['pc'];gap(pc)
-            cursor=pc+4;previous=ins[idx];idx+=1
-        gap(hi)
-    return dict(ranges=gaps,unclassified_slots=sum(counts.values()),
-                slots_by_previous_flow=dict(sorted(counts.items())),
-                provenance='fde-gap-boundaries-not-data-classification')
+        while idx<len(ins):
+            insn=ins[idx];pc=insn['pc']
+            if pc>=hi:break
+            if cursor<pc:record(cursor,pc,previous)
+            cursor=pc+4;previous=insn;idx+=1
+            inside+=1
+            unsupported+=insn.get('op')=='UNSUPPORTED'
+        if cursor<hi:record(cursor,hi,previous)
+    require(inside<=slots,'invalid FDE coverage accounting')
+    coverage=dict(hinted_slots=slots,decoded_inside=inside,unsupported_inside=unsupported,
+                  unclassified_inside=slots-inside,decoded_outside=len(ins)-inside,
+                  provenance='external-fde-ranges-not-code-classification')
+    inventory=dict(ranges=gaps,unclassified_slots=sum(counts.values()),
+                   slots_by_previous_flow=dict(sorted(counts.items())),
+                   provenance='fde-gap-boundaries-not-data-classification')
+    return coverage,inventory
+
+
+def fde_range_coverage(graph, ranges):
+    return fde_range_analysis(graph,ranges)[0]
+
+
+def fde_gap_inventory(graph, ranges):
+    return fde_range_analysis(graph,ranges)[1]
 
 
 def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
@@ -216,8 +216,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                 if pc==im.entry and is_nso_metadata_entry(im,name):
                     item['category']='mod0-header-root-conflict'
             require(len(unknown)==coverage['unknown_encoding_slots'],'unknown evidence accounting mismatch')
-            gaps=fde_gap_inventory(graph,fde_ranges) if root_info is not None else None
-            fde=fde_range_coverage(graph,fde_ranges) if root_info is not None else None
+            fde,gaps=fde_range_analysis(graph,fde_ranges) if root_info is not None else (None,None)
             if gaps is not None:require(gaps['unclassified_slots']==fde['unclassified_inside'],'FDE gap accounting mismatch')
             if check_relocations and relocation_error is None:
                 unsupported={i['pc']:('unlowered' if 'encoding_class' in i['operands'] else 'unknown')
