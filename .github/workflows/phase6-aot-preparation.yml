@@ -1,7 +1,12 @@
 name: Phase 6 AOT dispatch preparation
 on:
   push:
-    branches: [low-spec-optimization-phase6-candidate]
+    branches: [low-spec-optimization]
+    paths:
+      - '.github/workflows/phase6-aot-preparation.yml'
+      - 'runtime/kart_runtime/**'
+      - 'patches/suyu/**'
+      - 'packaging/windows/fetch-fork.sh'
   workflow_dispatch:
 permissions:
   contents: read

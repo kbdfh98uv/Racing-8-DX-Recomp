@@ -1,7 +1,12 @@
 name: Phase 3 guest mapping reference
 on:
   push:
-    branches: [low-spec-optimization-phase3-candidate]
+    branches: [low-spec-optimization]
+    paths:
+      - '.github/workflows/phase3-guest-mapping.yml'
+      - 'runtime/kart_runtime/**'
+      - 'patches/suyu/**'
+      - 'packaging/windows/fetch-fork.sh'
   workflow_dispatch:
 permissions:
   contents: read

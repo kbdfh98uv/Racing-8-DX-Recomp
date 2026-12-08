@@ -2,7 +2,7 @@ name: Windows native loader smoke
 on:
   workflow_dispatch:
   push:
-    branches: [low-spec-optimization, low-spec-optimization-phase2-preflight]
+    branches: [low-spec-optimization]
     paths:
       - '.github/workflows/windows-native-loader.yml'
       - 'tests/windows/test_native_loader.cpp'

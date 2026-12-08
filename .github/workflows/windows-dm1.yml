@@ -1,7 +1,7 @@
 name: Windows DM1 native faults
 on:
   push:
-    branches: [low-spec-optimization-phase5-windows, low-spec-optimization]
+    branches: [low-spec-optimization]
     paths:
       - '.github/workflows/windows-dm1.yml'
       - 'tests/windows/test_dm1_veh.cpp'

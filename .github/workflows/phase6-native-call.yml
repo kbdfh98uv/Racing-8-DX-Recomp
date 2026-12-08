@@ -1,7 +1,7 @@
 name: Phase 6 native shared-library dispatch
 on:
   push:
-    branches: [low-spec-optimization-phase6-native-call, low-spec-optimization]
+    branches: [low-spec-optimization]
     paths:
       - '.github/workflows/phase6-native-call.yml'
       - 'tests/aot_native_fixture.c'

@@ -1,7 +1,7 @@
 name: Phase 3 exact relocation methods
 on:
   push:
-    branches: [low-spec-optimization-phase3-relocations, low-spec-optimization]
+    branches: [low-spec-optimization]
     paths:
       - '.github/workflows/phase3-relocation-methods.yml'
       - 'tests/test_phase3_relocations.py'

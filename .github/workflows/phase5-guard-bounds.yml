@@ -1,7 +1,13 @@
 name: Phase 5 code guard bounds
 on:
   push:
-    branches: [low-spec-optimization-phase5-candidate]
+    branches: [low-spec-optimization]
+    paths:
+      - '.github/workflows/phase5-guard-bounds.yml'
+      - 'runtime/kart_runtime/guest_code_guard.h'
+      - 'runtime/kart_runtime/tests/test_guest_code_guard.cpp'
+      - 'patches/suyu/**'
+      - 'packaging/windows/fetch-fork.sh'
   workflow_dispatch:
 permissions:
   contents: read
