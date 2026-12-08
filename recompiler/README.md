@@ -303,6 +303,12 @@ and FCVTZU fixed-point S/D to W/X convert using the encoded fractional-bit
 scale and round toward zero, with integer-only scaling and ARM saturation
 and exception flags. Non-default FPCR and FP16 stay outside this path.
 
+[FADDP](https://documentation-service.arm.com/static/6245c734b059dc5ff9a8bdab#page=1288)
+lowers adjacent FP32/FP64 pairs, with sticky exception flags committed only
+after every pair succeeds. The scalar form writes just the low result.
+Vector FABS/FNEG use sign masks under default FPCR, preserving all other
+operand bits and leaving FPSR unchanged.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with

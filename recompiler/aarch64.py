@@ -198,6 +198,19 @@ def decode(w, pc):
         width=64 if w&(1<<22) else 32; total=16 if w&(1<<30) else 8
         if width==32 or total==16:
             return Instruction('VFP_SQRT',{'rd':rd,'rn':rn,'width':width,'bytes':total})
+    # FADDP vector 2S/4S/2D, or scalar from the two low S/D lanes.
+    if w&0xbfa0fc00==0x2e20d400 or w&0xffbffc00==0x7e30d800:
+        fw=64 if w&(1<<22) else 32;scalar=bool(w&(1<<28))
+        total=fw//8 if scalar else 16 if w&(1<<30) else 8
+        if scalar or fw==32 or total==16:
+            return Instruction('VFP_PAIR_ADD',{'rd':rd,'rn':rn,'rm':0 if scalar else (w>>16)&31,
+                'width':fw,'bytes':total,'scalar':scalar})
+    key=w&0xbfbffc00
+    if key in (0x0ea0f800,0x2ea0f800):
+        fw=64 if w&(1<<22) else 32;total=16 if w&(1<<30) else 8
+        if fw==32 or total==16:
+            return Instruction('VFP_SIGN',{'rd':rd,'rn':rn,'width':fw,'bytes':total,
+                'negate':key==0x2ea0f800})
     # Scalar/vector FMUL by element (S/D only, not FMULX or FP16).
     if w&0xbf80f400==0x0f809000 or w&0xff80f400==0x5f809000:
         width=64 if w&(1<<22) else 32;scalar=bool(w&(1<<28))

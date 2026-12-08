@@ -1200,6 +1200,34 @@ static inline int aot_vec_fp_lanes(GuestContext*c,unsigned rd,unsigned rn,unsign
     }
     memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
 }
+/* Pairwise add reads adjacent lanes before making any destination or FPSR
+ * changes. An unsupported later lane leaves the original state intact. */
+static inline int aot_vec_fp_pair_add(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
+                                      unsigned width,unsigned total,int scalar) {
+    uint64_t result[2]={0,0},flags=c->fpsr;
+    const unsigned bytes=width/8,lanes=total/bytes,half=lanes/2;
+    for(unsigned i=0;i<lanes;++i){
+        const unsigned r=scalar||i<half?rn:rm;
+        const unsigned lane=scalar||i<half?i*2:(i-half)*2;
+        const uint64_t a=aot_lane(c->vreg[r],bytes,lane),b=aot_lane(c->vreg[r],bytes,lane+1);
+        uint64_t value;
+        if(!aot_fp_bits(a,b,width,0,c->fpcr,&flags,&value)){c->halted=2;return 0;}
+        aot_set_lane(result,bytes,i,value);
+    }
+    memcpy(c->vreg[rd],result,16);c->fpsr=flags;
+    return 1;
+}
+/* Default-FPCR FABS/FNEG use masks over both halves, without FP dispatch or
+ * host rounding. In particular they do not quiet signaling NaNs. */
+static inline int aot_vec_fp_sign(GuestContext*c,unsigned rd,unsigned rn,unsigned width,
+                                  unsigned total,int negate) {
+    if(c->fpcr){c->halted=2;return 0;}
+    const uint64_t sign=width==32?UINT64_C(0x8000000080000000):UINT64_C(0x8000000000000000);
+    const uint64_t lo=c->vreg[rn][0],hi=c->vreg[rn][1];
+    c->vreg[rd][0]=negate?lo^sign:lo&~sign;
+    c->vreg[rd][1]=total==8?0:negate?hi^sign:hi&~sign;
+    return 1;
+}
 static inline int aot_vec_fp(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op) {
 #ifndef KART_AOT_SCALAR_FP
     /* FP32 packed remains opt-in until its revised implementation wins a
