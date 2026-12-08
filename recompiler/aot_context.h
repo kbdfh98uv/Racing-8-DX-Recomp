@@ -715,6 +715,74 @@ static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned i
         (significand&((UINT64_C(1)<<frac)-1));
     aot_fp_write(c,rd,fw,bits);return 1;
 }
+/* FCVT S,D / D,S under default FPCR. Convert the bit representation rather
+ * than changing host FP state. ARM detects tininess before rounding in this
+ * mode, including a rounded subnormal that carries into the normal range. */
+static inline int aot_fp_cvt_sd(GuestContext*c,unsigned rd,unsigned rn,int widen) {
+    if(c->fpcr){c->halted=2;return 0;}
+    const uint64_t src=c->vreg[rn][0];
+    const uint64_t frac64=(UINT64_C(1)<<52)-1;
+    const uint64_t frac32=(UINT64_C(1)<<23)-1;
+    uint64_t out,flags=0;
+    if(widen){
+        const uint64_t sign=((src>>31)&1)<<63;
+        const unsigned exp=(src>>23)&255;
+        const uint64_t fraction=src&frac32;
+        if(exp==255){
+            out=sign|(UINT64_C(2047)<<52)|(fraction<<29);
+            if(fraction){
+                if(!(fraction&(UINT64_C(1)<<22)))flags=1; /* IOC */
+                out|=UINT64_C(1)<<51;
+            }
+        }else if(exp){
+            out=sign|((uint64_t)(exp+896)<<52)|(fraction<<29);
+        }else if(fraction){
+            const unsigned top=63u-(unsigned)__builtin_clzll(fraction);
+            out=sign|((uint64_t)(top+874)<<52)|((fraction<<(52-top))&frac64);
+        }else out=sign;
+    }else{
+        const uint64_t sign=(src>>63)<<31;
+        const unsigned exp=(src>>52)&2047;
+        const uint64_t fraction=src&frac64;
+        out=sign;
+        if(exp==2047){
+            out|=UINT64_C(255)<<23;
+            if(fraction){
+                if(!(fraction&(UINT64_C(1)<<51)))flags=1; /* IOC */
+                out|=(fraction>>29)|(UINT64_C(1)<<22);
+            }
+        }else if(!exp){
+            if(fraction)flags=24; /* Binary64 subnormals round to signed zero; UFC | IXC. */
+        }else{
+            int exponent=(int)exp-1023;
+            if(exponent>127){
+                out|=UINT64_C(255)<<23;
+                flags=20; /* OFC | IXC */
+            }else{
+                const int tiny=exponent< -126;
+                const unsigned shift=29+(tiny?(unsigned)(-126-exponent):0);
+                const uint64_t sig=(UINT64_C(1)<<52)|fraction;
+                uint64_t rounded=0;
+                if(shift<=53){
+                    const uint64_t remainder=sig&((UINT64_C(1)<<shift)-1);
+                    const uint64_t halfway=UINT64_C(1)<<(shift-1);
+                    rounded=sig>>shift;
+                    if(remainder){flags=16;if(tiny)flags|=8;}
+                    if(remainder>halfway||(remainder==halfway&&(rounded&1)))++rounded;
+                }else flags=24; /* Nonzero, below half a subnormal ULP. */
+                if(tiny)out|=rounded; /* Carry into bit 23 gives the smallest normal. */
+                else{
+                    if(rounded==(UINT64_C(1)<<24)){rounded>>=1;++exponent;}
+                    if(exponent>127){out|=UINT64_C(255)<<23;flags=20;}
+                    else out|=((uint64_t)(exponent+127)<<23)|(rounded&frac32);
+                }
+            }
+        }
+    }
+    c->fpsr|=flags;
+    aot_fp_write(c,rd,widen?64:32,out);
+    return 1;
+}
 /* FRINTN/A/P/M/Z/I/X. Round directly in IEEE representation:
  * preserves signed zero and large integers, never uses host FP state.
  * Only FPCR.RMode is supported here; trap enables, DN, FZ, etc. are

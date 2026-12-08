@@ -151,4 +151,85 @@ class FpConversionRoundingTests(unittest.TestCase):
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
                                          (2,0x10000+off,prior,flags))
+
+    def test_scalar_precision_conversion_native(self):
+        forms=[];words=[]
+        for widen in (False,True):
+            for rn,rd in ((1,0),(31,31)):
+                word=(0x1e22c000 if widen else 0x1e624000)|(rn<<5)|rd
+                d=decode(word,0)
+                self.assertEqual((d.op,d.operands),('FP_CVT_SD',dict(rd=rd,rn=rn,widen=widen)))
+                forms.append((4*len(words),widen,rn,rd))
+                words.extend((word,0xd65f03c0))
+        for word in (0x1e23c020,0x1ee24020,0x1e63c020,0x1ee2c020):
+            self.assertNotEqual(decode(word,0).op,'FP_CVT_SD')
+        code,g=generate(image(words),roots=[f[0] for f in forms])
+        self.assertEqual(g['unsupported'],0)
+        rng=random.Random(0x46435654)
+        cases32={0,1,0x7fffff,0x800000,0x800001,0x7f7fffff,0x7f800000,
+                 0x7f800001,0x7fbfffff,0x7fc00000,0x7fffffff}
+        cases64={0,1,0x000fffffffffffff,0x0010000000000000,0x7fefffffffffffff,
+                 0x7ff0000000000000,0x7ff0000000000001,0x7ff4000000000001,
+                 0x7ff8000000000000,0x7fffffffffffffff}
+        for pivot in (2.0**-150,2.0**-149,3*2.0**-150,2.0**-126,
+                      2.0**-126-2.0**-150,1+2.0**-24,1+3*2.0**-24,
+                      2.0**128-2.0**104,2.0**128-2.0**103,2.0**128):
+            raw=int.from_bytes(struct.pack('<d',pivot),'little')
+            cases64.update(raw+delta for delta in (-2,-1,0,1,2))
+        for exp in (0,1,871,872,873,896,897,898,1023,1149,1150,1151,2046,2047):
+            cases64.update((exp<<52)|rng.getrandbits(52) for _ in range(64))
+        cases32.update(rng.getrandbits(31) for _ in range(1024))
+        cases64.update(rng.getrandbits(63) for _ in range(1024))
+        def reference(raw,widen):
+            src_width,src_frac,src_eb=(32,23,8) if widen else (64,52,11)
+            dst_width,dst_frac,dst_eb=(64,52,11) if widen else (32,23,8)
+            sign=raw>>(src_width-1)
+            frac=raw&((1<<src_frac)-1);exp=(raw>>src_frac)&((1<<src_eb)-1)
+            if exp==(1<<src_eb)-1:
+                value=(sign<<(dst_width-1))|(((1<<dst_eb)-1)<<dst_frac)
+                if not frac:return value,0
+                payload=frac<<(dst_frac-src_frac) if widen else frac>>(src_frac-dst_frac)
+                return value|payload|(1<<(dst_frac-1)),0 if frac&(1<<(src_frac-1)) else 1
+            src_fmt,dst_fmt=('<f','<d') if widen else ('<d','<f')
+            value=struct.unpack(src_fmt,raw.to_bytes(src_width//8,'little'))[0]
+            try:encoded=struct.pack(dst_fmt,value)
+            except OverflowError:return (sign<<31)|0x7f800000,20
+            decoded=struct.unpack(dst_fmt,encoded)[0]
+            if value!=decoded:
+                flags=20 if abs(decoded)==float('inf') else 24 if abs(value)<2.0**-126 else 16
+            else:flags=0
+            return int.from_bytes(encoded,'little'),flags
+
+        for cc in ('gcc','clang'):
+            if not shutil.which(cc):continue
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror','-shared','-fPIC',
+                                str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'));lib.recomp_image_set_base.argtypes=[U64]
+                lib.recomp_image_set_base(0x10000);lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for off,widen,rn,rd in forms:
+                    flags=0x08000002
+                    for low in sorted(cases32 if widen else cases64):
+                        for neg in (False,True):
+                            raw=low|(int(neg)<<(31 if widen else 63))
+                            c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
+                            c.vreg[rn][:]=(raw|((0x8877aa55<<32) if widen else 0),0xdeadcafe)
+                            src=tuple(c.vreg[rn]);c.n=1;c.c=1;c.fpsr=flags
+                            expected,extra=reference(raw,widen)
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
+                                             (0,0x10004+off,(expected,0),flags|extra),
+                                             (widen,hex(raw)))
+                            if rn!=rd:self.assertEqual(tuple(c.vreg[rn]),src)
+                            self.assertEqual((c.n,c.z,c.c,c.v),(1,0,1,0))
+                    for mode in (2,1<<12,1<<22,1<<24,1<<25):
+                        c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
+                        c.fpcr=mode;c.fpsr=flags;c.vreg[rn][:]=(1,0x1234)
+                        if rd!=rn:c.vreg[rd][:]=(0xaabb,0x3344)
+                        before=tuple(c.vreg[rd])
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
+                                         (2,0x10000+off,before,flags))
 if __name__=='__main__':unittest.main()

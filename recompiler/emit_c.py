@@ -107,6 +107,8 @@ def lower(ins):
     elif op=='SIMD_INT_TO_FP':
         w=o['width']
         out.append(f'if(!aot_int_to_fp(c,{o["rd"]},c->vreg[{o["rn"]}][0],{w},{w},{int(o["signed"])})){{return;}}')
+    elif op=='FP_CVT_SD':
+        out.append(f'if(!aot_fp_cvt_sd(c,{o["rd"]},{o["rn"]},{int(o["widen"])})){{return;}}')
     elif op=='FP_ROUND':
         out.append(f'if(!aot_fp_round(c,{o["rd"]},{o["rn"]},{o["width"]},{o["rounding"]})){{return;}}')
     elif op=='FP_TO_INT_ROUND':

@@ -265,6 +265,12 @@ They read the low lane, clear the upper destination bits, and accumulate
 FPSR.IXC on inexact rounding. Only default FPCR is supported; other modes stop
 at the original instruction without changing the destination or FPSR.
 
+Scalar [FCVT](https://support.arm.com/documentation/111108/2026-09/SIMD-FP-Instructions/FCVT--Floating-point-convert-precision--scalar--?lang=en)
+between S and D lowers using integer bit operations under default FPCR:
+nearest-even, gradual underflow with tininess before rounding, signed zero,
+and NaN sign/payload propagation with signaling NaNs quieted. Non-default FPCR
+still stops before writing the destination or FPSR. FP16 is not enabled.
+
 `--strict-cfg` returns a nonzero exit when any unresolved static branch/call or
 unsupported instruction remains. Dynamic returns are not counted as missing
 static destinations. With `--relocations`, proven PLT veneers are correlated with
