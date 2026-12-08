@@ -14,7 +14,7 @@ class FlowTests(unittest.TestCase):
                           (0x1e215800,'FMIN'),(0x1e228800,'FNMUL'),
                           (0x1e214404,'FCCMP'),
                           (0x4f809090,'FMUL_ELEMENT_S'),
-                          (0x0f10a400,'SSHLL'),(0x1e18c909,'FCVTZS_FIXED'),
+                          (0x1e18c909,'FCVTZS_FIXED'),
                           (0xd53be020,'MRS_COUNTER_OR_CTR'),(0xd5033f9f,'DSB_SY'),
                           (0xf9802110,'PRFM_UNSIGNED')):
             with self.subTest(word=hex(word)):

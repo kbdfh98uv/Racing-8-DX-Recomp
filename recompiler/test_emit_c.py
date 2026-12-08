@@ -276,6 +276,64 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_vector_widen_shift_immediate_native(self):
+        import random
+        from aarch64 import decode
+        from cfg import coverage_summary,discover
+
+        forms=[];words=[]
+        for signed in (False,True):
+            for upper in (False,True):
+                base=0x0f00a400|(int(upper)<<30)|(int(not signed)<<29)
+                # immh=0 is MOVI/MVNI, while immh[3] is reserved for SHLL.
+                for immb in range(8):
+                    self.assertEqual(decode(base|(immb<<16),0).op,'VMOV_IMM')
+                for reserved in range(64,128):
+                    self.assertEqual(decode(base|(reserved<<16),0).op,'UNSUPPORTED')
+                for lane in (1,2,4):
+                    for shift in range(8*lane):
+                        for rd,rn in ((0,1),(1,1),(31,31)):
+                            word=base|((8*lane+shift)<<16)|(rn<<5)|rd
+                            ins=decode(word,0)
+                            self.assertEqual(ins.op,'VSHLL',hex(word))
+                            self.assertEqual(ins.operands,dict(rd=rd,rn=rn,lane=lane,shift=shift,
+                                upper=upper,signed=signed),hex(word))
+                            forms.append((len(words)*4,rd,rn,lane,shift,upper,signed))
+                            words.extend((word,0xd65f03c0))
+        im=image(words);roots=[entry[0] for entry in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        rng=random.Random(0x53484c4c)
+        samples=[bytes(8)+bytes([255])*8, bytes([255])*8+bytes(8),bytes(range(120,136)),
+                 bytes.fromhex('000000807fffffff ffffff7f80000000')]
+        samples += [rng.getrandbits(128).to_bytes(16,'little') for _ in range(12)]
+        for cc in (cc for cc in ('gcc','clang') if shutil.which(cc)):
+            for scalar in (False,True):
+                with self.subTest(cc=cc,scalar=scalar),tempfile.TemporaryDirectory() as tmp:
+                    p=Path(tmp);(p/'image.c').write_text(code)
+                    shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                    flags=['-DKART_AOT_SCALAR_VECTOR'] if scalar else []
+                    subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-Wall','-Wextra','-Werror',
+                        *flags,'-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                    lib=C.CDLL(str(p/'image.so'))
+                    lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                    lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                    for pc,rd,rn,lane,shift,upper,signed in forms:
+                        for sample in samples:
+                            c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2
+                            c.pending_svc=(1<<64)-1;c.n=0;c.z=1;c.c=1;c.v=1;c.fpsr=0x08000010
+                            c.fpcr=0x00800000
+                            c.vreg[rd][0]=c.vreg[rd][1]=0x3a803a803a803a80
+                            c.vreg[rn][0],c.vreg[rn][1]=struct.unpack('<QQ',sample)
+                            half=sample[8:] if upper else sample[:8]
+                            output=b''.join((int.from_bytes(half[i:i+lane],'little',signed=signed)<<shift)
+                                .to_bytes(2*lane,'little',signed=signed) for i in range(0,8,lane))
+                            before=[tuple(v) for v in c.vreg];before[rd]=struct.unpack('<QQ',output)
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual([tuple(v) for v in c.vreg],before,(pc,sample))
+                            self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr,c.fpcr),
+                                             (0x30000,0,0,0,1,1,1,0x08000010,0x00800000))
+
     def test_vector_integer_modified_immediates_native(self):
         from aarch64 import decode
         from cfg import coverage_summary,discover

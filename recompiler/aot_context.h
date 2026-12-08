@@ -333,6 +333,33 @@ static inline void aot_vec_widen(GuestContext*c,unsigned rd,unsigned rn,unsigned
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* Widen lanes before shifting; an upper-half source still writes all 128 bits. */
+static inline void aot_vec_widen_shift(GuestContext*c,unsigned rd,unsigned rn,
+                                       unsigned bytes,unsigned shift,int upper,int sign_extend) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    const __m128i a=aot_vload(c->vreg[rn]),zero=_mm_setzero_si128();
+    __m128i sign,v;
+    if(bytes==1){
+        sign=sign_extend?_mm_cmpgt_epi8(zero,a):zero;
+        v=_mm_slli_epi16(upper?_mm_unpackhi_epi8(a,sign):_mm_unpacklo_epi8(a,sign),shift);
+    }else if(bytes==2){
+        sign=sign_extend?_mm_srai_epi16(a,15):zero;
+        v=_mm_slli_epi32(upper?_mm_unpackhi_epi16(a,sign):_mm_unpacklo_epi16(a,sign),shift);
+    }else{
+        sign=sign_extend?_mm_srai_epi32(a,31):zero;
+        v=_mm_slli_epi64(upper?_mm_unpackhi_epi32(a,sign):_mm_unpacklo_epi32(a,sign),shift);
+    }
+    aot_vwrite(c->vreg[rd],v,16);
+#else
+    uint64_t result[2]={0,0};
+    const unsigned count=8/bytes;
+    for(unsigned i=0;i<count;++i){
+        const uint64_t a=aot_lane(c->vreg[rn],bytes,i+(upper?count:0));
+        aot_set_lane(result,2*bytes,i,aot_extend(a,bytes*8,sign_extend)<<shift);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+#endif
+}
 static inline void aot_vec_narrow(GuestContext*c,unsigned rd,unsigned rn,unsigned bytes,int upper,unsigned op) {
     uint64_t result[2]={upper?c->vreg[rd][0]:0,0};
     const unsigned count=8/bytes,bits=bytes*8;

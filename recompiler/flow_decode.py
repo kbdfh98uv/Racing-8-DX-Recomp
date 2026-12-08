@@ -49,8 +49,6 @@ def known_fallthrough(w):
     if key in _FP_BIN:return _FP_BIN[key]
     if w&0xffa00c00==0x1e200400:return 'FCCMPE' if w&16 else 'FCCMP'
     if w&0xbfc0f400==0x0f809000:return 'FMUL_ELEMENT_S'
-    if w&0x9f80fc00==0x0f00a400 and 1<=((w>>19)&15)<=7:
-        return 'USHLL' if w&(1<<29) else 'SSHLL'
     key=w&0x7fbf0000
     if key in (0x1e180000,0x1e190000) and (w&(1<<31) or (w>>10)&63>=32):
         return 'FCVTZU_FIXED' if key==0x1e190000 else 'FCVTZS_FIXED'
