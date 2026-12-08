@@ -759,6 +759,51 @@ static inline void aot_vec_aes(GuestContext*c,unsigned rd,unsigned rn,unsigned o
     }else aot_aes_mix(out,src,op==3);
     memcpy(c->vreg[rd],out,16);
 }
+/* Arm SHA-256 instructions operate on four numeric 32-bit lanes, not on
+ * serialized message bytes. Only write Vd after sampling every input. */
+static inline uint32_t aot_sha256_rotr(uint32_t x,unsigned n) {
+    return (x>>n)|(x<<(32-n));
+}
+static inline uint32_t aot_sha256_small0(uint32_t x) {
+    return aot_sha256_rotr(x,7)^aot_sha256_rotr(x,18)^(x>>3);
+}
+static inline uint32_t aot_sha256_small1(uint32_t x) {
+    return aot_sha256_rotr(x,17)^aot_sha256_rotr(x,19)^(x>>10);
+}
+static inline void aot_vec_sha256(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned op) {
+    uint32_t out[4];
+    if(op<2){
+        const unsigned abcd=op==0?rd:rn,efgh=op==0?rn:rd;
+        uint32_t a=(uint32_t)aot_lane(c->vreg[abcd],4,0),b=(uint32_t)aot_lane(c->vreg[abcd],4,1);
+        uint32_t cc=(uint32_t)aot_lane(c->vreg[abcd],4,2),d=(uint32_t)aot_lane(c->vreg[abcd],4,3);
+        uint32_t e=(uint32_t)aot_lane(c->vreg[efgh],4,0),f=(uint32_t)aot_lane(c->vreg[efgh],4,1);
+        uint32_t g=(uint32_t)aot_lane(c->vreg[efgh],4,2),h=(uint32_t)aot_lane(c->vreg[efgh],4,3);
+        for(unsigned i=0;i<4;++i){
+            const uint32_t sigma1=aot_sha256_rotr(e,6)^aot_sha256_rotr(e,11)^aot_sha256_rotr(e,25);
+            const uint32_t t=h+sigma1+((e&f)^(~e&g))+(uint32_t)aot_lane(c->vreg[rm],4,i);
+            h=g;g=f;f=e;e=d+t;
+            /* The second half needs d,c,b,a from the original first half;
+             * newly computed a cannot reach d within these four rounds. */
+            const uint32_t next=op==0?t+(aot_sha256_rotr(a,2)^aot_sha256_rotr(a,13)^aot_sha256_rotr(a,22))
+                +((a&b)^(a&cc)^(b&cc)):0;
+            d=cc;cc=b;b=a;a=next;
+        }
+        out[0]=op==0?a:e;out[1]=op==0?b:f;out[2]=op==0?cc:g;out[3]=op==0?d:h;
+    }else if(op==2){
+        for(unsigned i=0;i<4;++i){
+            const uint32_t x=(uint32_t)(i==3?aot_lane(c->vreg[rn],4,0):aot_lane(c->vreg[rd],4,i+1));
+            out[i]=(uint32_t)aot_lane(c->vreg[rd],4,i)+aot_sha256_small0(x);
+        }
+    }else{
+        for(unsigned i=0;i<4;++i){
+            const uint32_t x=(uint32_t)(i==3?aot_lane(c->vreg[rm],4,0):aot_lane(c->vreg[rn],4,i+1));
+            const uint32_t y=i<2?(uint32_t)aot_lane(c->vreg[rm],4,i+2):out[i-2];
+            out[i]=(uint32_t)aot_lane(c->vreg[rd],4,i)+x+aot_sha256_small1(y);
+        }
+    }
+    c->vreg[rd][0]=out[0]|((uint64_t)out[1]<<32);
+    c->vreg[rd][1]=out[2]|((uint64_t)out[3]<<32);
+}
 /* Scalar default-FPCR arithmetic. SSE2 is part of x86-64 baseline.
  * Explicit asm prevents optimization from changing exception/rounding behavior.
  * Subnormal and underflow cases stop rather than assuming ARM tininess rules.

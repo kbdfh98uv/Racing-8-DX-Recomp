@@ -16,7 +16,7 @@ _MORE_FIXED={
     0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
     0x6ea0c800:'FCMGE_ZERO_4S',
     0x6ea1d800:'FRSQRTE_4S',0x4ea1d800:'FRECPE_4S',
-    0x5e280800:'SHA1H',0x5e282800:'SHA256SU0',
+    0x5e280800:'SHA1H',
     0x0c000800:'ST4_2S',0x4c008000:'ST2_16B',
     0x0e21d800:'SCVTF_2S',0x5e281800:'SHA1SU1',0x0c408800:'LD2_2S',
     0x4e21d800:'SCVTF_4S',0x4ea0e800:'FCMLT_ZERO_4S',
@@ -31,9 +31,9 @@ _MORE_THREE_REG={0x0ee0e000:'PMULL_1D',
                  0x6ea0e400:'FCMGT_4S',0x6e20e400:'FCMGE_4S',
                  0x5e003000:'SHA1SU0',0x4ee0e000:'PMULL2_2D',
                  0x4e20fc00:'FRECPS_4S',0x4ea0fc00:'FRSQRTS_4S',
-                 0x5e000000:'SHA1C',0x5e004000:'SHA256H',
-                 0x5e001000:'SHA1P',0x5e005000:'SHA256H2',0x2ea0e400:'FCMGT_2S',
-                 0x5e002000:'SHA1M',0x5e006000:'SHA256SU1'}
+                 0x5e000000:'SHA1C',
+                 0x5e001000:'SHA1P',0x2ea0e400:'FCMGT_2S',
+                 0x5e002000:'SHA1M'}
 _MORE_IMM={0x4f00f400:'FMOV_4S_IMM',0x0f00f400:'FMOV_2S_IMM'}
 
 def known_fallthrough(w):

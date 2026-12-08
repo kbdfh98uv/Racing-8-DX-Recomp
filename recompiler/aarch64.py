@@ -187,6 +187,13 @@ def decode(w, pc):
     key=w&0xfffffc00
     if key in (0x4e284800,0x4e285800,0x4e286800,0x4e287800):
         return Instruction('VAES',{'rd':rd,'rn':rn,'kind':((w>>12)&7)-4})
+    # Armv8 SHA-256: fixed 4S, with an implicit first input in Vd.
+    if key==0x5e282800:
+        return Instruction('VSHA256',{'rd':rd,'rn':rn,'rm':0,'kind':2})
+    key=w&0xffe0fc00
+    if key in (0x5e004000,0x5e005000,0x5e006000):
+        kind=3 if key==0x5e006000 else (key>>12)&1
+        return Instruction('VSHA256',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'kind':kind})
     # NEON FP32/FP64 arithmetic (vector encodings independently assembled).
     key=w&0xbfa0fc00
     vector_fp={0x0e20d400:'FADD',0x0ea0d400:'FSUB',0x2e20dc00:'FMUL',0x2e20fc00:'FDIV'}
