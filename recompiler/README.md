@@ -305,8 +305,10 @@ Bounded indirect-target proof accepts either register from a 64-bit
 offset-mode `LDP` when the full pair is aligned and backed by one
 immutable data segment, and the selected word has an exact relocation.
 Writeback, writable data and unproven incoming paths remain unresolved.
-A sole fallthrough from a small contiguous index mask can also bound an
-eight-byte indexed pointer load. All candidate table words must be backed,
+A sole fallthrough from a small contiguous index mask or adjacent unsigned
+CMP/B.HI or CMP/B.HS guard can bound an eight-byte indexed pointer load.
+A 32-bit compare cannot justify a 64-bit index. All candidate table words
+must be backed,
 immutable and exactly relocated; partial tables never resolve the branch.
 
 The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and

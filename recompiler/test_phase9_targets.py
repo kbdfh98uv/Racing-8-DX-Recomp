@@ -131,6 +131,35 @@ class Phase9TargetTests(unittest.TestCase):
             unresolved(make(ws=words[:1]+[new_and]+words[2:]))
         unresolved(make(ws=words[:2]+[0xf8624823]+words[3:]))
 
+    def test_guarded_readonly_pointer_table(self):
+        # ADR X1,table; CMP W2,#3; B.HI default;
+        # LDR X3,[X1,W2,UXTW #3]; BR X3; four targets plus default.
+        words=[0x10000801,0x71000c5f,0x540000e8,0xf8625823,0xd61f0060]+[0xd65f03c0]*5
+        rels=[dict(target=0x100+8*i,type=1027,symbol_index=0,addend=20+4*i) for i in range(4)]
+        def make(ws=words, records=rels, flags='r'):
+            im=fixture(ws);im.segments[1]=Segment('table',0x100,bytes(32),32,flags)
+            im.relocations=records
+            return im
+        expected=[dict(pc=16,targets=[20,24,28,32])]
+        self.assertEqual(discover(make())['recovered_target_sets'],expected)
+        hs=words.copy();hs[1:3]=[0x7100105f,0x540000e2] # B.HS with exclusive end
+        self.assertEqual(discover(make(hs))['recovered_target_sets'],expected)
+        wide=words.copy();wide[1]=0xf1000c5f;wide[3]=0xf8627823 # CMP X2, X index
+        self.assertEqual(discover(make(wide))['recovered_target_sets'],expected)
+        def unresolved(img, **kw):
+            g=discover(img,**kw)
+            self.assertFalse(g['recovered_target_sets'])
+            self.assertFalse(g['recovered_indirect'])
+            self.assertIn(dict(pc=16,target=None,kind='indirect'),g['unresolved'])
+        unresolved(make(),extra_roots=(8,))
+        unresolved(make(),extra_roots=(12,))
+        unresolved(make(flags='rw'))
+        unresolved(make(records=rels[:-1]))
+        for at,w in ((1,0x71000c3f),(1,0x71000c40),(2,0x54000028),
+                     (2,0x540000ec),(3,0xf8627823)):
+            bad=words.copy();bad[at]=w
+            unresolved(make(bad))
+
     def test_joined_readonly_pair_load_targets(self):
         # CBZ W0,12; ADR X1,0x100; B 16; ADR X1,0x110;
         # LDP X3,X4,[X1]; BR X4; MOV X0,#1; RET; MOV X0,#2; RET.

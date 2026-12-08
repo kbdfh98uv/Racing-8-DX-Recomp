@@ -246,19 +246,33 @@ _ADDRESS_RD_OPS=frozenset((
 ))
 _ADDRESS_NO_GPR_WRITE=frozenset(('NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN'))
 
-def _masked_pointer_count(pc, load, seen, predecessors, roots, relocations):
-    # Accept only a mask on the sole fallthrough arm directly into an
-    # eight-byte indexed load. Small nonnegative results are unchanged
-    # by the architectural zero/sign-extension choices.
-    if (load.get('amount')!=3 or load['rm']==31 or
-            load.get('option') not in (2,3,6,7) or pc in roots):return None
-    parents=predecessors.get(pc,())
-    if len(parents)!=1 or parents[0]!=pc-4 or relocations.overlap(pc-4,4):return None
-    mask=seen[pc-4]
-    if mask['op']!='AND_IMM' or mask['flow']!='next':return None
-    out=mask['operands'];bits=out['imm']
-    if out['rd']!=load['rm'] or bits not in (1,3,7,15):return None
-    return bits+1
+def _bounded_pointer_count(pc, load, seen, predecessors, roots, relocations):
+    # A pointer load must have the original eight-byte scale. The only
+    # range facts accepted here are adjacent masks or unsigned guards.
+    option=load.get('option')
+    if load.get('amount')!=3 or load['rm']==31 or option not in (2,3,6,7):return None
+    def preceding(at):
+        if at in roots:return None
+        parents=predecessors.get(at,())
+        if len(parents)!=1 or parents[0]!=at-4 or relocations.overlap(at-4,4):return None
+        return seen[at-4]
+    bound=preceding(pc)
+    if bound is None:return None
+    o=bound['operands']
+    if bound['op']=='AND_IMM' and bound['flow']=='next':
+        bits=o['imm']
+        return bits+1 if o['rd']==load['rm'] and bits in (1,3,7,15) else None
+    if bound['op']!='B.cond' or bound['target']==pc or o['cond'] not in (2,8):return None
+    compare=preceding(pc-4)
+    if compare is None or compare['op']!='SUBS' or compare['flow']!='next':return None
+    c=compare['operands']
+    if c['rd']!=31 or c['rn']!=load['rm']:return None
+    # CMP Wn leaves the upper half of Xn unproven. Do not use the bound
+    # with an X index in that case. All accepted indices fit in signed Wn.
+    if c['width']==32 and option not in (2,6):return None
+    count=c['imm']+(o['cond']==8)
+    return count if 1<=count<=16 else None
+
 
 def prove_address_before(pc, reg, seen, predecessors, roots, budget=256, *, relocations=None, image=None):
     answers=prove_address_set_before(pc,reg,seen,predecessors,roots,budget,max_targets=1,
@@ -319,7 +333,7 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                 elif o.get('mode',2) in (0,2) and o['rn']!=31:
                     count=1; indexed='rm' in o
                     if indexed:
-                        count=_masked_pointer_count(prev,o,seen,predecessors,roots,relocations)
+                        count=_bounded_pointer_count(prev,o,seen,predecessors,roots,relocations)
                         if count is None:return None
                     allowance=min(load_budget,budget-work)
                     if allowance<=0:return None
