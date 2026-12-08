@@ -274,6 +274,69 @@ class RecoverTests(unittest.TestCase):
         return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
                                Segment('table',0x100,data,len(data),'r')])
 
+    def test_hoisted_compact_switch_and_native_execution(self):
+        import struct
+        import ctypes as C
+        from pathlib import Path
+        import shutil,subprocess,tempfile
+        from emit_c import generate
+        from test_emit_c import Context,U64
+
+        for halfword in (False,True):
+            for copy in (False,True):
+                # ADR X1,table; ADR X2,case0; CMP W0,#2; B.HI case1;
+                # optional MOV W4,W0, indexed load, ADD X3,X2,W3,UXTW #2; BR X3.
+                load=0x78605823 if halfword else 0x38604823
+                tail=([0x2a0003e4,load|0x43000] if copy else [load])
+                words=[0x10004001,0x100000e2,0x7100081f,0x540000e8]+tail+[0x8b234843,0xd61f0060]
+                br=4*(len(words)-1)
+                far=0x438 if halfword else 48
+                words.extend([0xffffffff]*(far//4+2-len(words)))
+                for pc,value in ((32,1),(40,2),(far,3)):
+                    words[pc//4:pc//4+2]=[0xd2800000|(value<<5),0xd65f03c0]
+                data=struct.pack('<HHH',0,2,(far-32)//4) if halfword else bytes((0,2,4))
+                def make(ws=words,table=data,flags='r'):
+                    code=struct.pack('<'+'I'*len(ws),*ws)
+                    return Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                        Segment('table',0x800,table,len(table),flags)])
+                with self.subTest(halfword=halfword,copy=copy):
+                    im=make();source,g=generate(im)
+                    self.assertEqual(g['recovered_switches'],[dict(pc=br,targets=[32,40,far])])
+                    self.assertEqual(g['unsupported'],0)
+                    for root in (4,8,12,16,br):
+                        self.assertFalse(discover(im,extra_roots=(root,))['recovered_switches'])
+                    for field,value in ((1,0xd2800002),(3,0x54000028), # unknown code base / alternate edge
+                                        (br//4-1,0x8b234443)): # wrong ADD scale
+                        changed=words.copy();changed[field]=value
+                        self.assertFalse(discover(make(changed))['recovered_switches'])
+                    if copy:
+                        changed=words.copy() # Copy into the code base itself.
+                        changed[4]=0x2a0003e2;changed[5]=load|0x23000
+                        self.assertFalse(discover(make(changed))['recovered_switches'])
+                    else:
+                        changed=words.copy();changed[4]=load|0x3000 # X0 high bits unproven.
+                        self.assertFalse(discover(make(changed))['recovered_switches'])
+                    self.assertFalse(discover(make(flags='rw'))['recovered_switches'])
+                    self.assertFalse(discover(make(table=data[:-1]))['recovered_switches'])
+                    relocated=make()
+                    relocated.relocations=[dict(target=0x800,type=1027,symbol_index=0,addend=32)]
+                    self.assertFalse(discover(relocated)['recovered_switches'])
+                    with tempfile.TemporaryDirectory() as tmp:
+                        p=Path(tmp);(p/'image.c').write_text(source)
+                        shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                        subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror',
+                            '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                        lib=C.CDLL(str(p/'image.so'))
+                        lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                        lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                        memory=C.create_string_buffer(data)
+                        for index,expected in ((0,1),(1,2),(2,3),(3,2),(0xffffffff,2),(1<<32,1)):
+                            c=Context();c.pc=0x10000;c.x[0]=index;c.x[30]=0x30000;c.chain_budget=16
+                            c.mem=C.addressof(memory);c.mem_size=len(data);c.mem_base_vaddr=0x10800
+                            c.pending_svc=(1<<64)-1
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual((c.x[0],c.pc,c.halted),(expected,0x30000,0))
+
     def test_compact_switch_recovery_and_native_execution(self):
         import ctypes as C
         from pathlib import Path

@@ -383,11 +383,11 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
     return sorted(answers) if answers else None
 
 def recover_hoisted_switch(image, trace, executable, relocations, address_before):
-    """Bounded signed offset table whose shared base is materialized earlier.
+    """Bounded table with bases established before the unsigned range guard.
 
-    Supports CMP/B.HI or B.HS, optional W-register copy (zero extension),
-    LDRSW, unshifted ADD with either operand order, and BR. The caller
-    proves the incoming base and validates the straight-line guard.
+    Support signed word tables with a shared base and unsigned byte/halfword
+    tables with a separate code base. Optional index copy zero-extends W.
+    The caller proves guard dominance and the incoming values of both bases.
     """
     if len(trace) not in (5,6) or [i['op'] for i in trace[:2]]!=['SUBS','B.cond']:
         return None
@@ -405,25 +405,38 @@ def recover_hoisted_switch(image, trace, executable, relocations, address_before
                 o['rm']!=index or o['rd']==31 or o['invert'] or o['amount'] or o['shift']):
             return None
         copied=o['rd'];load_index=copied;options=(2,3,6,7)
-    if [i['op'] for i in trace[-3:]]!=['LDR','ADD_REG','BR']:return None
+    load_i,add_i,branch_i=trace[-3:]
+    if load_i['op']!='LDR' or branch_i['op']!='BR':return None
     load,add,branch=(i['operands'] for i in trace[-3:])
-    base=load['rn'];dest=load['rt']
+    base=load['rn'];dest=load['rt'];n=load['bytes']
     if (base==31 or dest in (31,base) or copied==base or
             load.get('rm')!=load_index or load.get('option') not in options or
-            load.get('amount')!=2 or load['bytes']!=4 or not load['signed'] or load['width']!=64):
+            n not in (1,2,4) or load.get('amount')!=n.bit_length()-1):
         return None
-    if ({add['rn'],add['rm']}!={base,dest} or add['width']!=64 or
-            add['shift']!=0 or add['amount']!=0 or add['rd']==31 or branch['rn']!=add['rd']):
+    op=add_i['op']
+    if op not in ('ADD_REG','ADD_EXT') or add['width']!=64 or add['rd']==31 or branch['rn']!=add['rd']:
         return None
+    if n==4:
+        if (not load['signed'] or load['width']!=64 or op!='ADD_REG' or
+                {add['rn'],add['rm']}!={base,dest} or add['shift'] or add['amount']):
+            return None
+        code_reg=base
+    else:
+        code_reg=add['rn']
+        if (load['signed'] or load['width']!=32 or op!='ADD_EXT' or add['rm']!=dest or
+                code_reg in (31,dest,copied) or add['option'] not in (2,6) or add['amount']!=2):
+            return None
     address=address_before(base)
     if address is None:return None
-    size=4*count
-    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and
-               s.va<=address and address+size<=s.va+len(s.data) for s in image.segments):
-        return None
-    if relocations.overlap(address,size):return None
+    size=n*count
+    if not _readonly_backed(image,address,size) or relocations.overlap(address,size):return None
+    code_base=address if code_reg==base else address_before(code_reg)
+    if code_base is None:return None
     data=image.read(address,size)
-    targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',data)})
+    if n==4:
+        targets=sorted({(code_base+off)&MASK for off, in struct.iter_unpack('<i',data)})
+    else:
+        targets=sorted({(code_base+(off<<2))&MASK for off, in struct.iter_unpack('<B' if n==1 else '<H',data)})
     return targets if all(executable(t) for t in targets) else None
 
 
