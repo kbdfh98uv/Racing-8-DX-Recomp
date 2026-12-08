@@ -276,6 +276,32 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_native_constant_slot_after_local_vector_work(self):
+        im=image([0x10000801,0x52800042,0x4f000422,0xf8627823,
+                  0xd61f0060,0xffffffff,0xd2800120,0xd65f03c0])
+        im.segments.append(Segment('pointer',0x100,bytes(24),24,'r'))
+        im.relocations=[dict(target=0x110,type=1027,symbol_index=0,addend=24)]
+        code,graph=generate(im)
+        self.assertEqual(graph['recovered_indirect'],[dict(pc=16,target=24)])
+        for cc in (cc for cc in ('gcc','clang') if shutil.which(cc)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+                    '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64]
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for base in (0x10000,0x20000):
+                    lib.recomp_image_set_base(base)
+                    c=Context();c.pc=base;c.x[30]=0x30000;c.chain_budget=12
+                    slot=U64(base+24)
+                    c.mem=C.addressof(slot);c.mem_base_vaddr=base+0x110;c.mem_size=8
+                    c.pending_svc=(1<<64)-1
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual((c.x[0],c.x[2],c.x[3],c.pc,c.halted),(9,2,base+24,0x30000,0))
+                    self.assertEqual(tuple(c.vreg[2]),(0x100000001,0x100000001))
+
     def test_native_indirect_join_after_vector_work(self):
         # X3 points at a different return block on either path. SHRN writes
         # V3, not X3, so both entries can be recovered and emitted.

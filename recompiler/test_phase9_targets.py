@@ -126,6 +126,42 @@ class Phase9TargetTests(unittest.TestCase):
                 self.assertFalse(g['recovered_indirect'])
                 self.assertIn(dict(pc=20,target=None,kind='indirect'),g['unresolved'])
 
+    def test_constant_slot_proof_survives_local_vector_work(self):
+        # ADR X1,table; MOVZ W2,#2; MOVI V2.4S,#1;
+        # LDR X3,[X1,X2,LSL #3]; BR X3; unreachable; target.
+        words=[0x10000801,0x52800042,0x4f000422,0xf8627823,
+               0xd61f0060,0xffffffff,0xd65f03c0]
+        rel=dict(target=0x110,type=1027,symbol_index=0,addend=24)
+        def make(ws=words,flags='r',records=(rel,)):
+            im=fixture(ws);im.segments[1]=Segment('pointer',0x100,bytes(24),24,flags)
+            im.relocations=list(records)
+            return im
+        im=make()
+        self.assertEqual(discover(im)['recovered_indirect'],[dict(pc=16,target=24)])
+        for pc in (4,8,12):
+            self.assertFalse(discover(im,extra_roots=(pc,))['recovered_indirect'])
+        for changed in (make(flags='rw'),make(records=()),make(records=(rel,rel)),
+                        make(records=(rel,dict(rel,target=8))),
+                        make(words[:2]+[0x4e083c02]+words[3:])): # UMOV X2,V0.D[0]
+            self.assertFalse(discover(changed)['recovered_indirect'])
+
+    def test_vector_scheduling_inside_switch_guard(self):
+        # ADR X1,table; CMP W0,#2; MOVI V0.4S,#1; B.HI default;
+        # SHRN V1; LDRSW X3,[X1,W0,UXTW #2]; ADD X3,X3,X1; BR X3.
+        words=[0x10000801,0x7100081f,0x4f000420,0x54000128,0x0f208401,
+               0xb8a05823,0x8b010063,0xd61f0060]+[0xd65f03c0]*5
+        def make(ws=words,flags='r'):
+            im=fixture(ws);im.segments[1]=Segment('offsets',0x100,
+                struct.pack('<iii',32-256,40-256,48-256),12,flags)
+            return im
+        self.assertEqual(discover(make())['recovered_switches'],[dict(pc=28,targets=[32,40,48])])
+        for pc in (8,12,16,20):
+            self.assertFalse(discover(make(),extra_roots=(pc,))['recovered_switches'])
+        self.assertFalse(discover(make(flags='rw'))['recovered_switches'])
+        for idx,word in ((2,0x3100001f),(2,0x4e083c00),(4,0x4e083c00),(3,0x54000028)):
+            modified=words.copy();modified[idx]=word
+            self.assertFalse(discover(make(modified))['recovered_switches'])
+
     def test_vector_work_preserves_pre_guard_index_width(self):
         # MOV W0,W0; MOVI V0.4S,#1; CMP W0,#2; B.HI default;
         # ADRP/ADD X1,base; LDRSW X3,[X1,X0,LSL #2]; ADD X3,X3,X1; BR X3.

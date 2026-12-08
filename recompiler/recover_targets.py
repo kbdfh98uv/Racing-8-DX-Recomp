@@ -11,6 +11,15 @@ import struct
 
 from bisect import bisect_left, bisect_right
 
+# These integer SIMD forms leave GPRs and NZCV untouched and access no
+# guest memory. Keep GPR extracts, mixed FP moves and writeback separate.
+_REGISTER_ONLY_INTEGER_SIMD=frozenset((
+    'VLOGIC','VINT','VSHIFT_IMM','VMAC','VPAIR','VACROSS','VWIDEN','VNARROW',
+    'VSAT','VSHIFT','VMINMAX','VREV','VUNARY','VCMP_ZERO','VCMP','VMOV_IMM',
+    'VSHLL','VSHRN','VTABLE','VEXT','VPERM','VDUP_SCALAR','VINS_LANE',
+    'VDUP_LANE','VDUP','VINS',
+))
+
 class RelocationIndex:
     """Index conservative eight-byte relocation footprints once per CFG."""
     def __init__(self, relocations):
@@ -128,7 +137,7 @@ def recover(image, instructions, executable, relocations=None):
             put(o['rt'],load(address,o['bytes'],o.get('signed',False),width));continue
         # Unknown writes or memory side effects destroy all facts. This is
         # intentionally conservative; the graph remains incomplete.
-        if op!='NOP':values.clear()
+        if op!='NOP' and op not in _REGISTER_ONLY_INTEGER_SIMD:values.clear()
     return None
 
 def recover_bounded_switch(image, trace, executable, relocations):
@@ -244,14 +253,8 @@ _ADDRESS_RD_OPS=frozenset((
     'SBFM','BFM','UBFM','ADC','SBC','EXTR','CSEL','CSINC','CSINV','CSNEG',
     'MADD','MSUB','SMULH','UMULH','SMADDL','UMADDL','SMSUBL','UMSUBL',
 ))
-_ADDRESS_NO_GPR_WRITE=frozenset((
+_ADDRESS_NO_GPR_WRITE=_REGISTER_ONLY_INTEGER_SIMD|frozenset((
     'NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN',
-    # Only register-only integer SIMD forms. Keep GPR extracts, mixed
-    # FP/GPR moves, and vector memory/writeback out of the allowlist.
-    'VLOGIC','VINT','VSHIFT_IMM','VMAC','VPAIR','VACROSS','VWIDEN','VNARROW',
-    'VSAT','VSHIFT','VMINMAX','VREV','VUNARY','VCMP_ZERO','VCMP','VMOV_IMM',
-    'VSHLL','VSHRN','VTABLE','VEXT','VPERM','VDUP_SCALAR','VINS_LANE',
-    'VDUP_LANE','VDUP','VINS',
 ))
 
 def _bounded_pointer_count(pc, load, seen, predecessors, roots, relocations):
@@ -662,12 +665,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     if not 5<=len(trace)<=16 or trace[0]['op']!='SUBS':return None
     cmp=trace[0]['operands'];index=cmp['rn']
     if cmp['rd']!=31 or index==31 or cmp['width'] not in (32,64):return None
-    # Stores without writeback, NOP and proven direct B preserve NZCV
-    # and the compared GPR. The CFG caller checks the exact branch edge.
+    # Only traverse intervening instructions that preserve NZCV and the
+    # compared GPR. The CFG caller checks the exact incoming branch edge.
     guard_pos=1
-    while guard_pos<=3 and trace[guard_pos]['op'] in ('NOP','B','STR','STP'):
-        i=trace[guard_pos]
-        if i['op'] in ('STR','STP') and i['operands'].get('mode',2) not in (0,2):return None
+    while guard_pos<=3:
+        i=trace[guard_pos];op=i['op']
+        if op in ('STR','STP'):
+            if i['operands'].get('mode',2) not in (0,2):return None
+        elif op not in ('NOP','B') and op not in _REGISTER_ONLY_INTEGER_SIMD:
+            break
         guard_pos+=1
     if guard_pos>=len(trace)-3 or trace[guard_pos]['op']!='B.cond':return None
     guard=trace[guard_pos]['operands']
@@ -690,7 +696,7 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     bases={};clobbered=set()
     for ins in trace[guard_pos+1:-3]:
         op=ins['op'];o=ins['operands']
-        if op in ('NOP','B'):continue
+        if op in ('NOP','B') or op in _REGISTER_ONLY_INTEGER_SIMD:continue
         if op not in ('ADR','ADRP','ADD','ORR_REG','ORR_IMM','MOVZ','MOVN'):return None
         rd=o['rd']
         if rd==31:return None
