@@ -1292,6 +1292,73 @@ static inline int aot_vec_fp_lanes(GuestContext*c,unsigned rd,unsigned rn,unsign
     }
     memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;
 }
+/* Round n * 2^scale to nearest-even. A nonzero reciprocal-step result
+ * cannot be subnormal: cancellation requires a product near 2 or 3,
+ * where a binary32 product's 48-bit significand has spacing >= 2^-47. */
+static inline uint32_t aot_fp32_step_round(__uint128_t n,int scale,uint32_t sign,uint64_t*fpsr) {
+    if(!n)return 0;
+    const uint64_t hi=(uint64_t)(n>>64);
+    const int top=hi?127-__builtin_clzll(hi):63-__builtin_clzll((uint64_t)n);
+    int exp=top+scale;
+    uint32_t sig;
+    if(top<=23)sig=(uint32_t)n<<(23-top);
+    else{
+        const unsigned shift=(unsigned)(top-23);
+        const __uint128_t half=(__uint128_t)1<<(shift-1);
+        const __uint128_t discarded=n&((half<<1)-1);
+        sig=(uint32_t)(n>>shift);
+        if(discarded)*fpsr|=0x10; /* IXC */
+        if(discarded>half||(discarded==half&&(sig&1)))++sig;
+        if(sig==0x01000000){sig>>=1;++exp;}
+    }
+    if(exp>127){*fpsr|=0x14;return sign|UINT32_C(0x7f800000);}
+    return sign|((uint32_t)(exp+127)<<23)|(sig&UINT32_C(0x007fffff));
+}
+/* FRECPS and FRSQRTS are fused, not approximate reciprocal estimates.
+ * Work in an integer lattice to round once, without relying on host FMA. */
+static inline uint32_t aot_fp32_recip_step(uint32_t a,uint32_t b,int sqrt,uint64_t*fpsr) {
+    const uint32_t signbit=UINT32_C(0x80000000),inf=UINT32_C(0x7f800000),q=UINT32_C(0x00400000);
+    const uint32_t bias_bits=sqrt?UINT32_C(0x3fc00000):UINT32_C(0x40000000);
+    a^=signbit; /* Arm negates the first operand before NaN processing. */
+    const uint32_t ax=a&~signbit,bx=b&~signbit,term_sign=(a^b)&signbit;
+    if(ax>inf||bx>inf){
+        if(ax>inf&&!(a&q)){*fpsr|=1;return a|q;}
+        if(bx>inf&&!(b&q)){*fpsr|=1;return b|q;}
+        return ax>inf?a:b;
+    }
+    if(!ax||!bx)return bias_bits; /* includes 0 times infinity */
+    if(ax==inf||bx==inf)return term_sign|inf;
+    const int ae=(int)(ax>>23),be=(int)(bx>>23);
+    const uint32_t ma=(ax&0x007fffff)|(ae?0x00800000:0),mb=(bx&0x007fffff)|(be?0x00800000:0);
+    const uint64_t p=(uint64_t)ma*mb;
+    const int e=(ae?ae:1)+(be?be:1)-300;
+    if(e< -75){
+        // Below either midpoint adjacent to the bias, but nonzero.
+        *fpsr|=0x10;
+        return bias_bits;
+    }
+    if(e>79){
+        /* Both inputs are normal here. The constant is less than a
+         * quarter of a product unit; only its direction at a tie matters. */
+        const uint64_t sticky=(p<<2)+(term_sign?UINT64_MAX:UINT64_C(1));
+        return aot_fp32_step_round(sticky,e-2-sqrt,term_sign,fpsr);
+    }
+    const int scale=e<0?e:0;
+    const __uint128_t prod=(__uint128_t)p<<(e-scale),bias=(__uint128_t)(sqrt?3:2)<<-scale;
+    if(!term_sign)return aot_fp32_step_round(bias+prod,scale-sqrt,0,fpsr);
+    if(prod>bias)return aot_fp32_step_round(prod-bias,scale-sqrt,signbit,fpsr);
+    return aot_fp32_step_round(bias-prod,scale-sqrt,0,fpsr);
+}
+static inline int aot_vec_fp32_recip_step(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,int sqrt) {
+    if(c->fpcr){c->halted=2;return 0;}
+    uint64_t result[2]={0,0},flags=c->fpsr;
+    for(unsigned i=0;i<4;++i){
+        const uint32_t a=(uint32_t)aot_lane(c->vreg[rn],4,i),b=(uint32_t)aot_lane(c->vreg[rm],4,i);
+        aot_set_lane(result,4,i,aot_fp32_recip_step(a,b,sqrt,&flags));
+    }
+    memcpy(c->vreg[rd],result,16);c->fpsr=flags;
+    return 1;
+}
 /* Baseline SSE2 integer comparisons preserve exact FP32 ordering, even
  * for subnormals, without touching the host FP controls. */
 static inline __m128i aot_fp32_order(__m128i bits,__m128i magnitude) {

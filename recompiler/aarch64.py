@@ -227,6 +227,11 @@ def decode(w, pc):
     if key in (0x2ea0e400,0x6ea0e400,0x6e20e400):
         return Instruction('VFP_COMPARE',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
             'bytes':16 if w&(1<<30) else 8,'cmp':2 if key==0x6e20e400 else 1,'zero':False})
+    # Observed reciprocal refinement instructions: fused FP32, four lanes.
+    key=w&0xffe0fc00
+    if key in (0x4e20fc00,0x4ea0fc00):
+        return Instruction('VFP_RECIP_STEP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+             'sqrt':key==0x4ea0fc00})
     # Integer SCVTF (unscaled), signed 2S/4S/2D only.
     key=w&0xfffffc00
     if key in (0x0e21d800,0x4e21d800,0x4e61d800):

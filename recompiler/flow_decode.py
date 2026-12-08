@@ -23,8 +23,7 @@ _MORE_THREE_REG={0x0ee0e000:'PMULL_1D',
                  0x1ac04000:'CRC32B',0x1ac04400:'CRC32H',0x1ac04800:'CRC32W',
                  0x9ac04c00:'CRC32X',0x1ac05000:'CRC32CB',0x1ac05400:'CRC32CH',
                  0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX',
-                 0x4ee0e000:'PMULL2_2D',
-                 0x4e20fc00:'FRECPS_4S',0x4ea0fc00:'FRSQRTS_4S'}
+                 0x4ee0e000:'PMULL2_2D'}
 
 def known_fallthrough(w):
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'

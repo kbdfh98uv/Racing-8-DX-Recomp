@@ -30,8 +30,7 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x0c000800,'ST4_2S'),(0x4c008000,'ST2_16B'),
                           (0x0f802000,'SMLAL_ELEMENT_S'),(0x4f808000,'MUL_ELEMENT_S'),
                           (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB'),
-                          (0x0c408800,'LD2_2S'),(0x4e20fc00,'FRECPS_4S'),
-                          (0x4ea0fc00,'FRSQRTS_4S'),
+                          (0x0c408800,'LD2_2S'),
                           (0x0ea1b800,'FCVTZS_2S'),(0x2ea1b800,'FCVTZU_2S'),
                           (0x4ea1b800,'FCVTZS_4S'),(0x6ea1b800,'FCVTZU_4S'),
                           (0x4ee1b800,'FCVTZS_2D'),(0x6ee1b800,'FCVTZU_2D')):
