@@ -276,6 +276,66 @@ class NativeTests(unittest.TestCase):
                         self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
                                          (0x30000,0,0,1,1,0,1,0x08000010))
 
+    def test_vector_integer_modified_immediates_native(self):
+        from aarch64 import decode
+        from cfg import coverage_summary,discover
+
+        # Byte templates independent of the decoder's integer expansion.
+        variants={
+            0:b'X000',2:b'0X00',4:b'00X0',6:b'000X',
+            8:b'X0',10:b'0X',12:b'FX00',13:b'FFX0',14:b'X',
+        }
+        forms=[];words=[]
+        for q in (0,1):
+            for op in (0,1):
+                for cmode in range(16):
+                    for imm8 in range(256):
+                        rd=(imm8+cmode+q+op)%32
+                        word=0x0f000400|(q<<30)|(op<<29)|(cmode<<12)
+                        word|=((imm8>>5)<<16)|((imm8&31)<<5)|rd
+                        ins=decode(word,0)
+                        if cmode not in variants:
+                            self.assertEqual(ins.op,'UNSUPPORTED',hex(word))
+                            continue
+                        if cmode==14 and op:
+                            chunk=bytes(255 if imm8&(1<<i) else 0 for i in range(8))
+                        else:
+                            chunk=bytes({88:imm8,48:0,70:255}[b] for b in variants[cmode])
+                            if op:chunk=bytes(255-b for b in chunk)
+                        low=int.from_bytes(chunk*(8//len(chunk)),'little')
+                        self.assertEqual(ins.op,'VMOV_IMM',hex(word))
+                        self.assertEqual(ins.operands,dict(rd=rd,low=low,high=low if q else 0),hex(word))
+                        if imm8 in (0,1,2,4,8,16,32,64,128,129,165,254,255):
+                            forms.append((len(words)*4,rd,low,low if q else 0))
+                            words.extend((word,0xd65f03c0))
+        # The FP16 override and the bit-10=0 neighbor cannot use integer MOVI.
+        for word in (0x0f000000,0x2f008c00,0x4f00fc00,0x6f00fc00):
+            self.assertNotEqual(decode(word,0).op,'VMOV_IMM',hex(word))
+
+        im=image(words);roots=[entry[0] for entry in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        for cc in (cc for cc in ('gcc','clang') if shutil.which(cc)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-Wall','-Wextra','-Werror',
+                    '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,rd,low,high in forms:
+                    c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=(1<<64)-1
+                    c.n=1;c.z=0;c.c=1;c.v=1;c.fpsr=0x08000010
+                    for i in range(32):
+                        c.vreg[i][0]=0x5030100101010101+i;c.vreg[i][1]=0xffeccf39011101ff-i
+                    before=[tuple(v) for v in c.vreg]
+                    before[rd]=(low,high)
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual([tuple(v) for v in c.vreg],before,(pc,rd,low,high))
+                    self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                     (0x30000,0,0,1,0,1,1,0x08000010))
+
     def test_scalar_dup_and_vector_insert_element_native(self):
         import random
         from aarch64 import decode

@@ -17,8 +17,7 @@ def fixture(words, kind='ELF64'):
 class Phase9TargetTests(unittest.TestCase):
     def test_new_fallthrough_classes_keep_lowering_blocked(self):
         for word,name in ((0x5f809020,'FMUL_SCALAR_ELEMENT_S'),
-                          (0x4f000420,'MOVI_4S'),(0x4f016400,'MOVI_4S_LSL24'),
-                          (0x4f008400,'MOVI_8H'),(0x4f03f600,'FMOV_4S_IMM'),
+                          (0x4f03f600,'FMOV_4S_IMM'),
                           (0x2e20d400,'FADDP_2S'),
                           (0x4ea0d800,'FCMEQ_ZERO_4S'),
                           (0x6ee0f800,'FNEG_2D'),
@@ -40,7 +39,6 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x4ee0e000,'PMULL2_2D'),
                           (0x0c000800,'ST4_2S'),(0x4c008000,'ST2_16B'),
                           (0x0f802000,'SMLAL_ELEMENT_S'),(0x4f808000,'MUL_ELEMENT_S'),
-                          (0x0f006400,'MOVI_2S_LSL24'),(0x4f002400,'MOVI_4S_LSL8'),
                           (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB'),
                           (0x0e21d800,'SCVTF_2S'),(0x5e281800,'SHA1SU1'),
                           (0x0c408800,'LD2_2S'),(0x4e20fc00,'FRECPS_4S'),

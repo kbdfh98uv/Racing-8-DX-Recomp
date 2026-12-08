@@ -389,6 +389,26 @@ def decode(w, pc):
         if size!=8 or total==16:
             return Instruction('VCMP',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                 'bytes':total,'lane':size,'kind':compare[key]})
+    # AdvSIMD integer MOVI/MVNI. Expand the immediate once, not at runtime.
+    # Other modified-immediate encodings (ORR/BIC and FMOV) are separate.
+    if w&0x9ff80c00==0x0f000400:
+        q=(w>>30)&1;op=(w>>29)&1;cmode=(w>>12)&15
+        imm8=((w>>11)&0xe0)|((w>>5)&0x1f)
+        value=None
+        if cmode<12 and not (cmode&1):
+            size=4 if cmode<8 else 2
+            lane=imm8<<((cmode&6)*4)
+            value=lane*(MASK//((1<<(size*8))-1))
+        elif cmode in (12,13):
+            shift=8*(cmode-11)
+            lane=(imm8<<shift)|((1<<shift)-1)
+            value=lane*0x100000001
+        elif cmode==14:
+            value=(sum(0xff<<(i*8) for i in range(8) if imm8&(1<<i))
+                   if op else imm8*0x0101010101010101)
+        if value is not None:
+            if op and cmode<14:value^=MASK
+            return Instruction('VMOV_IMM',{'rd':rd,'low':value,'high':value if q else 0})
     # AdvSIMD byte table lookup/extension (1–4 consecutive V registers).
     if w&0xbfe08c00==0x0e000000:
         return Instruction('VTABLE',{'rd':rd,'rn':rn,'rm':(w>>16)&31,

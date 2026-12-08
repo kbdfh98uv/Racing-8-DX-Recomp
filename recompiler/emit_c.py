@@ -170,6 +170,9 @@ def lower(ins):
     elif op=='VPERM':
         kind=('ZIP1','ZIP2','UZP1','UZP2','TRN1','TRN2').index(o['kind'])
         out.append(f'aot_vec_permute(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VMOV_IMM':
+        rd=o['rd'];lo=u(o['low']);hi=u(o['high'])
+        out.append(f'c->vreg[{rd}][0]={lo}; c->vreg[{rd}][1]={hi};')
     elif op=='VDUP':
         rd=o['rd'];size=o['lane']
         out.append(f'uint64_t lane={reg(o["rn"],64 if size==8 else 32)}; c->vreg[{rd}][0]=0;c->vreg[{rd}][1]=0;')

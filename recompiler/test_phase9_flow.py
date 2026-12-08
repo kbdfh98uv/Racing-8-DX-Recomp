@@ -12,7 +12,7 @@ class FlowTests(unittest.TestCase):
         for word,name in ((0x5e21d800,'SIMD_SCVTF'),(0x7e61d821,'SIMD_UCVTF'),
                           (0x1e22c000,'FCVT_SD'),(0x1e214800,'FMAX'),
                           (0x1e215800,'FMIN'),(0x1e228800,'FNMUL'),
-                          (0x1e214404,'FCCMP'),(0x6f00e400,'MOVI_BYTE_MASK'),
+                          (0x1e214404,'FCCMP'),
                           (0x4f809090,'FMUL_ELEMENT_S'),
                           (0x0f10a400,'SSHLL'),(0x1e18c909,'FCVTZS_FIXED'),
                           (0xd53be020,'MRS_COUNTER_OR_CTR'),(0xd5033f9f,'DSB_SY'),
@@ -35,10 +35,12 @@ class FlowTests(unittest.TestCase):
 
     def test_unknown_and_reserved_encodings_still_stop(self):
         for word in (0xffffffff,0x00000000,0x6e000400,0x6e100400,
-                     0x0f00a400,0x0f40a400,0x1e180000,0x1ee2c000):
+                     0x0f40a400,0x1e180000,0x1ee2c000):
             with self.subTest(word=hex(word)):
                 self.assertIsNone(known_fallthrough(word))
                 self.assertEqual(decode_for_cfg(word,0).flow,'unsupported')
+        # A zero immh selects the modified-immediate class, not SSHLL.
+        self.assertEqual(decode_for_cfg(0x0f00a400,0).op,'VMOV_IMM')
         self.assertEqual(decode_for_cfg(0x14000001,0).flow,'branch')
         self.assertEqual(decode_for_cfg(0xd65f03c0,0).flow,'return')
 
