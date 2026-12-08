@@ -585,7 +585,11 @@ static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsign
     uint64_t result[2]={0,0};
     for(unsigned i=0;i<total/8;++i){
         uint64_t a=c->vreg[rn][i],b=c->vreg[rm][i];
-        result[i]=op==0?a&b:op==1?a|b:op==2?a^b:a&~b;
+        const uint64_t d=c->vreg[rd][i];
+        // AOT supplies a constant operation. The select/insert forms read
+        // the old destination before any commit, even when inputs alias it.
+        result[i]=op==0?a&b:op==1?a|b:op==2?a^b:op==3?a&~b:
+                  op==4?b^((a^b)&d):d^((a^d)&(op==5?b:~b));
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }

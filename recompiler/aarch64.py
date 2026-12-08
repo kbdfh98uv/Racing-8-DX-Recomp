@@ -265,7 +265,8 @@ def decode(w, pc):
         return Instruction('FMOV_BITS',{'rd':rd,'rn':rn,'width':64 if key in (0x9e660000,0x9e670000,0x1e604000) else 32,'direction':direction})
     # SIMD logical and lane-wise integer operations. Q=0 clears high half.
     key=w&0xbfe0fc00
-    logical={0x0e201c00:'AND',0x0ea01c00:'ORR',0x2e201c00:'EOR',0x0e601c00:'BIC'}
+    logical={0x0e201c00:'AND',0x0ea01c00:'ORR',0x2e201c00:'EOR',0x0e601c00:'BIC',
+             0x2e601c00:'BSL',0x2ea01c00:'BIT',0x2ee01c00:'BIF'}
     if key in logical:
         return Instruction('VLOGIC',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':16 if w&(1<<30) else 8,'kind':logical[key]})
     key=w&0xbf20fc00

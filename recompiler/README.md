@@ -330,6 +330,12 @@ after proven nonreturning calls, inline link literals, self-branches and
 branch-to-entry candidates. This does not classify the gap as data or
 remove a root. No private Ghidra label alone is authoritative.
 
+The independent emitter now lowers NEON `BSL`, `BIT` and `BIF` directly
+for 64-bit and 128-bit vectors, including source/destination aliases.
+The 64-bit forms clear the upper half of the vector register. These
+forms are no longer counted as known-but-unlowered by the strict audit
+([encoding fixtures](https://github.com/llvm/llvm-project/blob/main/llvm/test/MC/AArch64/neon-bitwise-instructions.s)).
+
 The latest measured private audit at 4a15fdd discovered 906 switch sites,
 4,675,829 decoded slots and 34 unknown encoding occurrences; 66,390
 register-transfer sites remain unresolved. See the canonical roadmap for

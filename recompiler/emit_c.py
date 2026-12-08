@@ -120,7 +120,7 @@ def lower(ins):
             out.append(f'c->vreg[{rd}][0]=({value})&{u((1<<w)-1)};c->vreg[{rd}][1]=0;')
     elif op in ('VLOGIC','VINT'):
         if op=='VLOGIC':
-            kind=('AND','ORR','EOR','BIC').index(o['kind'])
+            kind=('AND','ORR','EOR','BIC','BSL','BIT','BIF').index(o['kind'])
             out.append(f'aot_vec_logical(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{kind});')
         else:
             kind=('ADD','SUB','MUL').index(o['kind'])

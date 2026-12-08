@@ -180,6 +180,51 @@ class NativeTests(unittest.TestCase):
                             self.assertEqual(list(c.x),before,(op,rd,zero,a,b,acc))
                             self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v),(0x30000,0,0,1,0,1,1))
 
+    def test_vector_bit_select_native(self):
+        import random
+        from aarch64 import decode
+        from cfg import coverage_summary,discover
+        forms=[];words=[]
+        for kind,base in (('BSL',0x2e601c00),('BIT',0x2ea01c00),('BIF',0x2ee01c00)):
+            for q in (0,1):
+                for rd,rn,rm in ((0,1,2),(1,1,2),(2,1,2),(1,1,1),(31,0,31)):
+                    word=base|(q<<30)|(rm<<16)|(rn<<5)|rd
+                    self.assertEqual(decode(word,0).operands,
+                        dict(rd=rd,rn=rn,rm=rm,bytes=8<<q,kind=kind))
+                    forms.append((len(words)*4,kind,64<<q,rd,rn,rm))
+                    words.extend((word,0xd65f03c0))
+        im=image(words);roots=[f[0] for f in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        rng=random.Random(0x42534c)
+        allbits=(1<<128)-1
+        vectors=[(a,b,m) for a in (0,allbits) for b in (0,allbits) for m in (0,allbits)]
+        vectors += [tuple(rng.getrandbits(128) for _ in range(3)) for _ in range(64)]
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp);(p/'image.c').write_text(code)
+                shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                subprocess.run([cc,'-std=c11','-O2','-march=x86-64','-Wall','-Wextra','-Werror',
+                    '-shared','-fPIC',str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                lib=C.CDLL(str(p/'image.so'))
+                lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                for pc,kind,bits,rd,rn,rm in forms:
+                    for values in vectors:
+                        c=Context();c.pc=0x10000+pc;c.x[30]=0x30000;c.chain_budget=2;c.pending_svc=(1<<64)-1
+                        c.n=1;c.z=1;c.c=0;c.v=1;c.fpsr=0x08000010
+                        for reg,value in zip((rd,rn,rm),values):
+                            c.vreg[reg][0]=value&((1<<64)-1);c.vreg[reg][1]=value>>64
+                        before=[tuple(v) for v in c.vreg]
+                        d,a,b=(before[reg][0]|(before[reg][1]<<64) for reg in (rd,rn,rm))
+                        mask,x,y={'BSL':(d,a,b),'BIT':(b,a,d),'BIF':(b,d,a)}[kind]
+                        expected=((mask&x)|(~mask&y))&((1<<bits)-1)
+                        before[rd]=(expected&((1<<64)-1),expected>>64)
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual([tuple(v) for v in c.vreg],before,(kind,bits,rd,rn,rm,values))
+                        self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                         (0x30000,0,0,1,1,0,1,0x08000010))
+
     def test_vector_compare_native(self):
         import random
         forms=[];words=[]
