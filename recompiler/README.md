@@ -341,6 +341,10 @@ valid element arrangements. They reverse lane order within each group
 without byte-swapping the lanes themselves
 ([Arm Neon intrinsics reference](https://arm-software.github.io/acle/neon_intrinsics/advsimd.html#reverse-elements)).
 
+Native integer vector comparisons against zero now include `CMEQ`,
+`CMGT`, `CMGE`, `CMLT` and `CMLE`. They reuse the existing SSE2 and
+portable comparison paths; floating-point comparisons are unchanged.
+
 The latest measured private audit at 4a15fdd discovered 906 switch sites,
 4,675,829 decoded slots and 34 unknown encoding occurrences; 66,390
 register-transfer sites remain unresolved. See the canonical roadmap for

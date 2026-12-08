@@ -85,6 +85,58 @@ class NativePerformanceTests(unittest.TestCase):
                 self.assertTrue(verify(buf,0,128));self.assertFalse(verify(buf,0,127))
                 buf[64]=bytes([buf[64][0]^1]);self.assertFalse(verify(buf,0,128))
 
+    def test_vector_compare_zero_native(self):
+        from cfg import coverage_summary,discover
+        forms=[];words=[]
+        for key,kind in ((0x0e209800,'CMEQ'),(0x0e208800,'CMGT'),(0x2e208800,'CMGE'),
+                         (0x0e20a800,'CMLT'),(0x2e209800,'CMLE')):
+            for q in (0,1):
+                for s in range(4):
+                    for rd,rn in ((0,1),(1,1),(31,31)):
+                        word=key|(q<<30)|(s<<22)|(rn<<5)|rd
+                        decoded=decode(word,0)
+                        if s==3 and not q:
+                            self.assertEqual(decoded.op,'UNSUPPORTED')
+                            continue
+                        self.assertEqual(decoded.op,'VCMP_ZERO')
+                        self.assertEqual(decoded.operands,dict(rd=rd,rn=rn,bytes=8<<q,lane=1<<s,kind=kind))
+                        forms.append((len(words)*4,kind,8<<q,1<<s,rd,rn))
+                        words.extend((word,0xd65f03c0))
+        im=image(words);roots=[f[0] for f in forms]
+        self.assertEqual(coverage_summary(im,discover(im,extra_roots=roots))['unsupported_decoded_slots'],0)
+        code,_=generate(im,roots=roots)
+        rng=random.Random(0x434d5030)
+        for cc in (c for c in ('gcc','clang') if shutil.which(c)):
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp)
+                libs=[compile_source(p/'default',cc,code,'default.so'),
+                      compile_source(p/'scalar',cc,code,'scalar.so',('-DKART_AOT_SCALAR_VECTOR',))]
+                for lib in libs:lib.recomp_image_set_base(0x10000)
+                for off,kind,total,lane,rd,rn in forms:
+                    bits=8*lane;mask=(1<<bits)-1;sign=1<<(bits-1);size=16//lane
+                    fixed=(0,1,sign-1,sign,mask)
+                    cases=[[fixed[(i+k)%len(fixed)] for i in range(size)] for k in range(5)]
+                    cases += [[rng.getrandbits(bits) for _ in range(size)] for _ in range(24)]
+                    for values in cases:
+                        payload=sum(x<<(bits*i) for i,x in enumerate(values))
+                        expected=0
+                        for i,x in enumerate(values[:total//lane]):
+                            v=x-(1<<bits) if x&sign else x
+                            yes={'CMEQ':v==0,'CMGT':v>0,'CMGE':v>=0,'CMLT':v<0,'CMLE':v<=0}[kind]
+                            if yes:expected|=mask<<(i*bits)
+                        for lib in libs:
+                            c=Context();c.pc=0x10000+off;c.x[30]=0x30000
+                            c.chain_budget=2;c.pending_svc=(1<<64)-1
+                            c.n=1;c.z=1;c.c=0;c.v=1;c.fpsr=0x08000010
+                            c.vreg[rd][0]=c.vreg[rd][1]=(1<<64)-1
+                            c.vreg[rn][0]=payload&((1<<64)-1);c.vreg[rn][1]=payload>>64
+                            before=[tuple(v) for v in c.vreg]
+                            before[rd]=(expected&((1<<64)-1),expected>>64)
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual([tuple(v) for v in c.vreg],before,(kind,total,lane,rd,rn))
+                            self.assertEqual((c.pc,c.chain_budget,c.halted,c.n,c.z,c.c,c.v,c.fpsr),
+                                             (0x30000,0,0,1,1,0,1,0x08000010))
+
     def test_sse2_and_scalar_equivalence(self):
         # All relevant legal forms with destination/source aliasing. Compare
         # every register, PC, budget, NZCV and sticky FPSR, not just lane zero.

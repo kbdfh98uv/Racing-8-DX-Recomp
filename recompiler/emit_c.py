@@ -156,6 +156,10 @@ def lower(ins):
     elif op=='VUNARY':
         kind=('ABS','NEG','CNT','NOT','CLZ','CLS').index(o['kind'])
         out.append(f'aot_vec_unary(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{kind});')
+    elif op=='VCMP_ZERO':
+        kind={'CMEQ':0,'CMGT':1,'CMGE':2,'CMLT':1,'CMLE':2}[o['kind']]
+        reverse=int(o['kind'] in ('CMLT','CMLE'))
+        out.append(f'aot_vec_compare_zero(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{kind},{reverse});')
     elif op=='VCMP':
         kind=('CMEQ','CMGT','CMGE','CMHI','CMHS','CMTST').index(o['kind'])
         out.append(f'aot_vec_compare(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["bytes"]},{o["lane"]},{kind});')

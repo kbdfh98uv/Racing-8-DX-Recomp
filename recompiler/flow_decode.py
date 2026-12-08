@@ -13,7 +13,7 @@ _FP_BIN={0x1e204800:'FMAX',0x1e205800:'FMIN',0x1e206800:'FMAXNM',
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
-    0x4ea0d800:'FCMEQ_ZERO_4S',0x4ea09800:'CMEQ_ZERO_4S',
+    0x4ea0d800:'FCMEQ_ZERO_4S',
     0x6ee0f800:'FNEG_2D',0x4e61d800:'SCVTF_2D',
     0x0c9f8800:'ST2_2S_POST',0x0c008800:'ST2_2S',
     0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
@@ -27,7 +27,6 @@ _MORE_FIXED={
     0x0ea1b800:'FCVTZS_2S',0x2ea1b800:'FCVTZU_2S',
     0x4ea1b800:'FCVTZS_4S',0x6ea1b800:'FCVTZU_4S',
     0x4ee1b800:'FCVTZS_2D',0x6ee1b800:'FCVTZU_2D',
-    0x6e208800:'CMGE_ZERO_16B',
 }
 _MORE_THREE_REG={0x2e20d400:'FADDP_2S',0x0ee0e000:'PMULL_1D',
                  0x1ac04000:'CRC32B',0x1ac04400:'CRC32H',0x1ac04800:'CRC32W',

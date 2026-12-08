@@ -28,6 +28,10 @@ def bitmask(n, immr, imms, width, immediate):
     tmask=replicate((1<<(((s-r)&levels)+1))-1)
     return wmask,tmask
 
+_VCOMPARE_ZERO={0x0e209800:'CMEQ',0x0e208800:'CMGT',0x2e208800:'CMGE',
+                0x0e20a800:'CMLT',0x2e209800:'CMLE'}
+_VREV_GROUP={0x0e201800:2,0x2e200800:4,0x0e200800:8}
+
 def decode(w, pc):
     if not 0<=w<=0xffffffff or pc%4 or not 0<=pc<=MASK:
         raise ValueError('invalid instruction address or word')
@@ -263,10 +267,17 @@ def decode(w, pc):
     if key in (0x9e660000,0x1e260000,0x9e670000,0x1e270000,0x1e604000,0x1e204000):
         direction='to_gpr' if key in (0x9e660000,0x1e260000) else 'from_gpr' if key in (0x9e670000,0x1e270000) else 'scalar'
         return Instruction('FMOV_BITS',{'rd':rd,'rn':rn,'width':64 if key in (0x9e660000,0x9e670000,0x1e604000) else 32,'direction':direction})
+    # Integer vector comparisons against zero (not the scalar/FP forms).
+    key=w&0xbf3ffc00
+    compare_zero=_VCOMPARE_ZERO.get(key)
+    if compare_zero is not None:
+        lane=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
+        if lane!=8 or total==16:
+            return Instruction('VCMP_ZERO',{'rd':rd,'rn':rn,'bytes':total,'lane':lane,'kind':compare_zero})
     # Reverse the order of lanes within 16/32/64-bit groups, not the
     # bytes within a lane. Equal or wider lanes are reserved encodings.
     key=w&0xbf3ffc00
-    group={0x0e201800:2,0x2e200800:4,0x0e200800:8}.get(key)
+    group=_VREV_GROUP.get(key)
     if group is not None:
         lane=1<<((w>>22)&3)
         if lane<group:

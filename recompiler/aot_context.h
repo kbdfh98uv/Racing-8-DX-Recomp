@@ -450,10 +450,11 @@ static inline void aot_vec_unary(GuestContext*c,unsigned rd,unsigned rn,unsigned
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
-static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+static inline void aot_vec_compare_values(GuestContext*c,unsigned rd,const uint64_t *lhs,
+                                          const uint64_t *rhs,unsigned total,unsigned bytes,unsigned op) {
 #ifndef KART_AOT_SCALAR_VECTOR
     if(bytes<=4){
-        __m128i a=aot_vload(c->vreg[rn]),b=aot_vload(c->vreg[rm]),v;
+        __m128i a=aot_vload(lhs),b=aot_vload(rhs),v;
         if(op==0)v=aot_veq(a,b,bytes);
         else if(op==5)v=_mm_xor_si128(aot_veq(_mm_and_si128(a,b),_mm_setzero_si128(),bytes),_mm_set1_epi32(-1));
         else if(op==1||op==3)v=aot_vgt(a,b,bytes,op==3);
@@ -464,13 +465,22 @@ static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsign
     uint64_t result[2]={0,0};
     const uint64_t sign=UINT64_C(1)<<(bytes*8-1);
     for(unsigned i=0;i<total/bytes;++i){
-        uint64_t a=aot_lane(c->vreg[rn],bytes,i),b=aot_lane(c->vreg[rm],bytes,i);
+        uint64_t a=aot_lane(lhs,bytes,i),b=aot_lane(rhs,bytes,i);
         /* Sign-bit bias orders two's complement values without signed casts. */
         int yes=op==0?a==b:op==1?(a^sign)>(b^sign):op==2?(a^sign)>=(b^sign):
                 op==3?a>b:op==4?a>=b:(a&b)!=0;
         aot_set_lane(result,bytes,i,yes?UINT64_MAX:0);
     }
     memcpy(c->vreg[rd],result,sizeof result);
+}
+static inline void aot_vec_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned total,unsigned bytes,unsigned op) {
+    aot_vec_compare_values(c,rd,c->vreg[rn],c->vreg[rm],total,bytes,op);
+}
+static inline void aot_vec_compare_zero(GuestContext*c,unsigned rd,unsigned rn,unsigned total,unsigned bytes,
+                                        unsigned op,int reverse) {
+    const uint64_t zero[2]={0,0};
+    const uint64_t *src=c->vreg[rn];
+    aot_vec_compare_values(c,rd,reverse?zero:src,reverse?src:zero,total,bytes,op);
 }
 /* TBL/TBX index bytes address 16-byte source registers, wrapping V31 to V0.
  * Snapshot all inputs before committing the destination. */

@@ -21,7 +21,7 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x4f008400,'MOVI_8H'),(0x4f03f600,'FMOV_4S_IMM'),
                           (0x2e20d400,'FADDP_2S'),
                           (0x4ea0d800,'FCMEQ_ZERO_4S'),
-                          (0x4ea09800,'CMEQ_ZERO_4S'),(0x6ee0f800,'FNEG_2D'),
+                          (0x6ee0f800,'FNEG_2D'),
                           (0x4e61d800,'SCVTF_2D'),(0x0c9f8800,'ST2_2S_POST'),
                           (0x0c008800,'ST2_2S'),(0x4c408c00,'LD2_2D'),
                           (0x4c408000,'LD2_16B'),(0x4e284800,'AESE'),
@@ -51,8 +51,7 @@ class Phase9TargetTests(unittest.TestCase):
                           (0x5e002000,'SHA1M'),(0x5e006000,'SHA256SU1'),
                           (0x0ea1b800,'FCVTZS_2S'),(0x2ea1b800,'FCVTZU_2S'),
                           (0x4ea1b800,'FCVTZS_4S'),(0x6ea1b800,'FCVTZU_4S'),
-                          (0x4ee1b800,'FCVTZS_2D'),(0x6ee1b800,'FCVTZU_2D'),
-                          (0x6e2088e7,'CMGE_ZERO_16B'),(0x6e208a10,'CMGE_ZERO_16B')):
+                          (0x4ee1b800,'FCVTZS_2D'),(0x6ee1b800,'FCVTZU_2D')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')
