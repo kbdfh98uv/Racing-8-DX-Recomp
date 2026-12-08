@@ -597,6 +597,30 @@ class Phase9TargetTests(unittest.TestCase):
         self.assertFalse(graph['proven_nonreturn_calls'])
         self.assertIn(4,[i['pc'] for i in graph['instructions']])
 
+    def test_double_read_storage_is_diagnostic_only(self):
+        # LDR X1,[X0/SP]; LDR X3,[X1,#16]; BR X3.
+        last=[0xf9400823,0xd61f0060]
+        cases=[(fixture([0xf9400001]+last),'unproven-base'),
+               (fixture([0xf94003e1]+last),'stack-based'),
+               (fixture([0xa94007e0]+last),'stack-based'), # LDP X0,X1,[SP]
+               (fixture([0xb9400001]+last),'not-pointer-width')]
+        for flags,expected in (('r','readonly-without-pointer-proof'),('rw','not-readonly-backed')):
+            im=fixture([0x10000800,0xf9400001]+last)
+            im.segments[1].flags=flags
+            cases.append((im,expected))
+        im=fixture([0x58000801]+last) # LDR X1, literal at 0x100.
+        im.relocations=[dict(target=0x100,type=1027,symbol_index=0,addend=0x108)]
+        cases.append((im,'readonly-initial-pointer'))
+        for im,expected in cases:
+            with self.subTest(expected=expected):
+                checked=discover(im,diagnostics=True);plain=discover(im)
+                self.assertEqual(checked['double_read_first_storage'],{expected:1})
+                self.assertEqual(checked['indirect_origin_counts'],{'double-memory-loaded':1})
+                self.assertFalse(checked['recovered_indirect'])
+                self.assertFalse(checked['recovered_target_sets'])
+                self.assertEqual(checked['unresolved'],plain['unresolved'])
+                self.assertNotIn('double_read_first_storage',plain)
+
     def test_indirect_origin_diagnostics_are_not_resolution(self):
         # ADR X1,0x100; LDR X3,[X1]; MOV X5,X3; BR X5.
         code=struct.pack('<4I',0x10000801,0xf9400023,0xaa0303e5,0xd61f00a0)

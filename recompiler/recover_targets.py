@@ -539,8 +539,34 @@ def closed_branch_region(image, target, executable, relocations, budget=32):
     return bool(visited)
 
 
+def _first_read_storage(image, load, seen, predecessors, roots, relocations):
+    """Classify storage behind a double load; never return a branch address."""
+    pc,op,o,reg=load
+    if relocations.overlap(pc,4):return 'relocated-instruction'
+    if o['bytes']!=8 or o.get('width',64)!=64 or o.get('signed',False):
+        return 'not-pointer-width'
+    span=16 if op=='LDP' else 8
+    if op=='LDR_LITERAL':
+        address=o['address']
+    elif o['rn']==31:
+        return 'stack-based'
+    elif 'rm' in o:
+        return 'indexed'
+    elif o.get('mode',2) not in (0,2):
+        return 'writeback'
+    else:
+        base=prove_address_before(pc,o['rn'],seen,predecessors,roots,relocations=relocations)
+        if base is None:return 'unproven-base'
+        address=(base+o['offset'])&MASK
+    if not _readonly_backed(image,address,span):return 'not-readonly-backed'
+    slot=address+(8 if op=='LDP' and reg==o['rt2'] else 0)
+    if slot%8==0 and relocated_readonly_pointer(image,slot,relocations) is not None:
+        return 'readonly-initial-pointer'
+    return 'readonly-without-pointer-proof'
+
+
 def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64, *,
-                    register=None, inspect_base=True):
+                    register=None, inspect_base=True, double_read_storage=None, _load_evidence=None):
     """Diagnostic provenance, not a proof of a dynamic branch destination.
 
     Follow exact register copies along a single predecessor path. A load
@@ -565,6 +591,7 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
             if op!='LDR_LITERAL' and o.get('mode',2) in (1,3) and o['rn']==reg:
                 return 'register-definition'
             if (op in ('LDR','LDR_LITERAL') and o['rt']==reg) or (op=='LDP' and reg in (o['rt'],o['rt2'])):
+                if _load_evidence is not None:_load_evidence.append((prev,op,o,reg))
                 address=None
                 if op=='LDR_LITERAL' and o['bytes']==8:address=o['address']
                 elif op=='LDR' and o['bytes']==8 and o.get('mode',2) in (0,2) and 'rm' not in o:
@@ -581,9 +608,14 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
                     if o['rn']==31:return 'stack-loaded'
                     if 'rm' in o:return 'indexed-memory-loaded'
                     if o.get('mode',2) in (0,2) and o['offset']>=0 and o['offset']%8==0:
+                        evidence=[] if double_read_storage is not None else None
                         base_origin=indirect_origin(image,prev,seen,predecessors,roots,relocations,
-                                                   budget=budget,register=o['rn'],inspect_base=False)
+                                                   budget=budget,register=o['rn'],inspect_base=False,
+                                                   _load_evidence=evidence)
                         if base_origin in ('memory-loaded','relocated-slot'):
+                            if evidence is not None:
+                                storage=_first_read_storage(image,evidence[0],seen,predecessors,roots,relocations)
+                                double_read_storage[storage]+=1
                             return 'double-memory-loaded'
                 return 'memory-loaded'
         elif op in ('BL','BLR','SVC'):return 'call-or-trap-boundary'

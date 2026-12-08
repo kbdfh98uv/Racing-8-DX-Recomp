@@ -264,10 +264,12 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
     from collections import Counter
     plt_pcs={p['pc'] for p in plt}
     origins=Counter();indirect_sites=[]
+    double_read_storage=Counter() if diagnostics else None
     for u in unresolved:
         if u['kind'] not in ('indirect','indirect_call'):continue
         pc=u['pc']
-        label='plt' if pc in plt_pcs else indirect_origin(image,pc,seen,predecessors,roots,relocations)
+        label='plt' if pc in plt_pcs else indirect_origin(image,pc,seen,predecessors,roots,relocations,
+                                                          double_read_storage=double_read_storage)
         origins[label]+=1
         if diagnostics:indirect_sites.append(dict(pc=pc,kind=u['kind'],origin=label,register=seen[pc]['operands']['rn']))
     unknown_evidence=[]
@@ -320,6 +322,7 @@ def discover(image, max_instructions=2_000_000, extra_roots=(), *, build_blocks=
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=sum(i['op']=='UNSUPPORTED' for i in seen.values()))
     if diagnostics:
+        graph['double_read_first_storage']=dict(sorted(double_read_storage.items()))
         graph['indirect_sites']=sorted(indirect_sites,key=lambda v:v['pc'])
         graph['unknown_evidence']=sorted(unknown_evidence,key=lambda v:v['pc'])
     return graph

@@ -278,6 +278,7 @@ def audit(exefs, max_instructions=2_000_000, check_relocations=False, root_index
                                 proven_nonreturn_calls=graph['proven_nonreturn_calls'],
                                 branch_to_entry_candidates=graph['branch_to_entry_candidates'],
                                 indirect_origin_counts=graph['indirect_origin_counts'],
+                                double_read_first_storage=graph['double_read_first_storage'],
                                 indirect_sites=graph['indirect_sites'],unknown_evidence=unknown,
                                 fde_gap_inventory=gaps,
                                 missing_target_counts=dict(Counter(e['kind'] for e in missing)),
