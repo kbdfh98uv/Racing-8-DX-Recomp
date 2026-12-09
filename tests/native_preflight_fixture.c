@@ -45,3 +45,12 @@ API unsigned recomp_image_cntpct_v1(uint32_t version,uint32_t off,uint32_t bytes
     return EXPORT_COUNTER==1 && version==1 && off==48 && bytes==56;
 }
 #endif
+
+#ifdef EXPORT_CACHE_GEOMETRY
+API unsigned recomp_image_guest_ctr_v1(uint32_t version,uint64_t value) {
+#ifndef _WIN32
+    record('G');
+#endif
+    return EXPORT_CACHE_GEOMETRY==1 && version==1 && value==UINT64_C(0x8444c004);
+}
+#endif

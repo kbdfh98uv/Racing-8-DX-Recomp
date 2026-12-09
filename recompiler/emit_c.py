@@ -15,6 +15,10 @@ from cfg import DEFAULT_MAX_INSTRUCTIONS, discover
 from aarch64 import MASK
 from flow_decode import GUEST_CTR_EL0
 
+CANDIDATE_BASE_FEATURES=3  # FM1 | GG1
+CANDIDATE_COUNTER1=1<<5
+CANDIDATE_CACHE_GEOMETRY1=1<<6
+
 def u(n): return f'UINT64_C(0x{n&MASK:x})'
 def reg(r,width=64,sp=False): return f'aot_read(c,{r},{width},{int(sp)})'
 def wr(r,value,width=64,sp=False): return f'aot_write(c,{r},{width},{int(sp)},{value});'
@@ -363,8 +367,7 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
     elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
     elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
     elif op=='MRS_CTR_EL0':
-        require(not production_candidate and guest_cpu in GUEST_CTR_EL0,
-                'CTR_EL0 requires an explicit experimental guest CPU profile')
+        require(guest_cpu in GUEST_CTR_EL0,'CTR_EL0 requires an explicit guest CPU profile')
         out.append(wr(o['rt'],u(GUEST_CTR_EL0[guest_cpu])))
     elif op=='MRS_CNTPCT':
         read=('aot_read_bound_cntpct(c,candidate_cntpct,&count)' if production_candidate
@@ -528,8 +531,6 @@ def native_regions(graph,enabled):
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None):
-    require(not production_candidate or guest_cpu is None,
-            'experimental guest CPU profile is not a production ABI')
     graph=discover(image,max_instructions=max_instructions,extra_roots=roots,guest_cpu=guest_cpu)
     if graph['unsupported']:
         bad=(i for i in graph['instructions'] if i['op']=='UNSUPPORTED')
@@ -547,6 +548,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
     if has_lse:code.append('static AotLseCallback lse_host;')
     has_cntpct=any(i['op']=='MRS_CNTPCT' for i in graph['instructions'])
+    has_ctr=guest_cpu is not None and any(i['op']=='MRS_CTR_EL0' for i in graph['instructions'])
+    if production_candidate and has_ctr:code.append('static unsigned candidate_ctr;')
     if has_cntpct:
         code.append('static unsigned candidate_cntpct;' if production_candidate
                     else 'static AotCntpctCallback cntpct_host;')
@@ -654,8 +657,15 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     if production_candidate:
         # No claim of complete FPX1/DM1 or GW1 no-per-block-check mode.
         # Candidate modules keep GG1 checks active, even with whole-image verification.
+        required=CANDIDATE_BASE_FEATURES
+        if has_cntpct:required|=CANDIDATE_COUNTER1
+        if has_ctr:
+            required|=CANDIDATE_CACHE_GEOMETRY1
+            code.append('API unsigned recomp_image_guest_ctr_v1(uint32_t version,uint64_t ctr){'
+                        f'candidate_ctr=version==1&&ctr=={u(GUEST_CTR_EL0[guest_cpu])};return candidate_ctr;}}')
+        graph['candidate_required_features']=required
         code.extend(('API unsigned recomp_image_abi(void){return 6;}',
-                     f'API unsigned recomp_image_features(void){{return {35 if has_cntpct else 3}u;}}'))
+                     f'API unsigned recomp_image_features(void){{return {required}u;}}'))
         replacements={
             '    guard_enabled=1;return &guard_generation;':
                 '    guard_enabled=1;candidate_gg=1;candidate_fm=0;return &guard_generation;',
@@ -681,12 +691,12 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         # name that could be resolved to another module.
         code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block candidate_lookup(uint64_t pc){')
               .replace('Block b=recomp_image_lookup(c->pc);','Block b=candidate_lookup(c->pc);') for line in code]
-        if has_cntpct:
-            # The ordinary candidate readiness gate occurs in lookup, slice
-            # and all entry labels, including previously returned pointers.
-            code=[line.replace('!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2',
-                               '!candidate_cntpct||!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2')
-                  for line in code]
+        profile_gates=('!candidate_cntpct||' if has_cntpct else '')+('!candidate_ctr||' if has_ctr else '')
+        if profile_gates:
+            # Gate lookup, slice and all entry labels, including pointers
+            # retained by the host before quiescent revocation.
+            ready='!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2'
+            code=[line.replace(ready,profile_gates+ready) for line in code]
         code.append('API Block recomp_image_lookup(uint64_t pc){return candidate_lookup(pc);}')
     # Internal dispatch must not be ELF-interposed by another module.
     if not production_candidate:
@@ -701,7 +711,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('image',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--root',type=lambda s:int(s,0),action='append',default=[])
     p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS,
                    help='fail if the reachable instruction budget is exceeded')
-    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit experimental guest cache type')
+    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit guest cache type')
     a=p.parse_args()
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')

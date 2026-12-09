@@ -1,0 +1,54 @@
+diff --git a/src/core/arm/recomp/recomp_image_features.h b/src/core/arm/recomp/recomp_image_features.h
+index 78d2c57..d66ce50 100644
+--- a/src/core/arm/recomp/recomp_image_features.h
++++ b/src/core/arm/recomp/recomp_image_features.h
+@@ -21,7 +21,8 @@
+ //   bit 4 (0x10) GW1   whole-image code guard: blocks do not verify themselves, the host has the image verify all of
+ //                      its code once before guest code runs (RECOMP_FEATURE_GUARD_WHOLE1, kart-recomp)
+ //   bit 5 (0x20) CT1   negotiated guest system counter (dynamic loader only)
+-//   bits 6-31          free
++//   bit 6 (0x40) CG1   negotiated guest cache type (dynamic loader only)
++//   bits 7-31          free
+ //
+ // Deliberately dependency-free so tests/recompiler_smoke can include it.
+ namespace Core::RecompImageFeature {
+@@ -32,6 +33,10 @@ inline constexpr std::uint32_t ExactFpX1 = 1u << 2;
+ inline constexpr std::uint32_t DirectMem1 = 1u << 3;
+ inline constexpr std::uint32_t GuardWhole1 = 1u << 4;
+ inline constexpr std::uint32_t Counter1 = 1u << 5;
++inline constexpr std::uint32_t CacheGeometry1 = 1u << 6;
++// Cortex-A57 MPCore TRM DDI 0488F, 4.3.26; matches the pinned guest CPU model.
++// This describes the guest, not the host cache or native-code invalidation.
++inline constexpr std::uint64_t kGuestCtrEl0 = 0x8444c004u;
+ 
+ /// Features this host implements.
+ inline constexpr std::uint32_t kHostSupported = FastmemPT1 | GuardGen1 | ExactFpX1 | GuardWhole1
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+index d045815..1e2f884 100644
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -172,7 +172,8 @@ bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>&
+             auto fastmem_v1 = h.Symbol<unsigned (*)(u32, u32, u64, u32, u32)>("recomp_image_fastmem_v1");
+             const u32 required = features ? features() : 0;
+             constexpr u32 supported = Core::RecompImageFeature::kHostSupported |
+-                                      Core::RecompImageFeature::Counter1;
++                                      Core::RecompImageFeature::Counter1 |
++                                      Core::RecompImageFeature::CacheGeometry1;
+             if (const u32 unknown = Core::RecompImageFeature::Unsupported(required, supported)) {
+                 LOG_CRITICAL(Frontend, "{} requires image features {:#x} that this engine does not implement; rebuild the game",
+                              file.string(), unknown);
+@@ -187,6 +188,14 @@ bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>&
+                     return false;
+                 }
+             }
++            if (required & Core::RecompImageFeature::CacheGeometry1) {
++                auto cache = h.Symbol<unsigned (*)(u32, u64)>("recomp_image_guest_ctr_v1");
++                if (!cache || cache(1, Core::RecompImageFeature::kGuestCtrEl0) != 1) {
++                    LOG_CRITICAL(Frontend, "{} refused the guest cache type; rebuild the game",
++                                 file.string());
++                    return false;
++                }
++            }
+             if (required & Core::RecompImageFeature::GuardGen1) {
+                 using GuardGenFn = u32* (*)(u32, u64*, u64*, const u64**);
+                 auto guard_gen_v1 = h.Symbol<GuardGenFn>("recomp_image_guard_gen_v1");

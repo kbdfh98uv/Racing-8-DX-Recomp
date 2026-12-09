@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from inspect_image import parse, ImageError, require, LIMIT
-from emit_c import generate
+from emit_c import CANDIDATE_BASE_FEATURES, generate
 from flow_decode import GUEST_CTR_EL0
 from cfg import DEFAULT_MAX_INSTRUCTIONS, coverage_summary
 from relocate import plan
@@ -37,7 +37,6 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
-    require(candidate is None or guest_cpu is None,'experimental guest CPU profile is not a production ABI')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
     if relocation_roots is not None:validate_relocations=True
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
@@ -58,6 +57,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             sources.append((name,src))
     require(set(roots).issubset({n for n,_ in sources}),'root supplied for absent module')
     candidate_payload=None
+    candidate_features=CANDIDATE_BASE_FEATURES
     if candidate is not None:
         # Local import avoids a dependency cycle with the manifest inventory.
         from production_manifest import render_manifest
@@ -124,6 +124,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                 seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
             code,graph=generate(im,seeds,production_candidate=candidate is not None,
                                 local_chains=profile=='n100',max_instructions=max_instructions,guest_cpu=guest_cpu)
+            if candidate is not None:candidate_features|=graph['candidate_required_features']
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'
@@ -156,7 +157,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             require(candidate_path.read_bytes()==candidate_payload,'candidate schema changed during build')
             manifest['format']='kart-production-candidate-aot-1'
             manifest['candidate_manifest_sha256']=digest(candidate_path)
-            manifest['required_features']=3 # FM1 | GG1; not FPX1, DM1 or GW1 skip-check mode
+            manifest['required_features']=candidate_features # union across candidate modules
             report_name='bundle.candidate.json'
         (output/report_name).write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n',encoding='utf-8')
         return manifest
@@ -181,7 +182,7 @@ def main():
     p.add_argument('--engine-version')
     p.add_argument('--update')
     p.add_argument('--expected-module',action='append',default=[],help='ordered authoritative NSO inventory (repeat)')
-    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit experimental guest cache type')
+    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit guest cache type')
     a=p.parse_args()
     try:
         roots={}

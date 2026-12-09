@@ -53,6 +53,14 @@ build "$tmp/refused-counter" image -DFEATURES=33 -DEXPORT_COUNTER=2
 check 4 "$tmp/refused-counter" LCU
 build "$tmp/bound-counter" image -DFEATURES=33 -DEXPORT_COUNTER=1
 check 0 "$tmp/bound-counter" LCU
+build "$tmp/missing-cache-type" image -DFEATURES=65
+check 4 "$tmp/missing-cache-type" LU
+build "$tmp/refused-cache-type" image -DFEATURES=65 -DEXPORT_CACHE_GEOMETRY=2
+check 4 "$tmp/refused-cache-type" LGU
+build "$tmp/bound-cache-type" image -DFEATURES=65 -DEXPORT_CACHE_GEOMETRY=1
+check 0 "$tmp/bound-cache-type" LGU
+build "$tmp/bound-counter-and-cache" image -DFEATURES=97 -DEXPORT_COUNTER=1 -DEXPORT_CACHE_GEOMETRY=1
+check 0 "$tmp/bound-counter-and-cache" LCGU
 build "$tmp/rollback" rtld
 build "$tmp/rollback" image -DABI=5
 printf '{"engineVersion":"%s","update":"4.0.1","modules":["rtld","image"]}\n' "$version" > "$tmp/rollback/module.json"
@@ -71,4 +79,4 @@ check 4 "$tmp/missing-library" ''
 build "$tmp/extra-library" sdk
 build "$tmp/extra-library" image
 check 4 "$tmp/extra-library" ''
-echo 'PASS: 18 real-engine preflight scenarios (no game execution)'
+echo 'PASS: 22 real-engine preflight scenarios (no game execution)'
