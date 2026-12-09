@@ -17,7 +17,7 @@ Emscripten's documented dynamic-linking model uses one main module plus multiple
 
 The initial browser bootstrap completed in [CI run 48399641947](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48399641947). It configured Emscripten, compiled the main module, verified its artifacts and uploaded the bootstrap.
 
-The side-module loader proof is a new change and its own CI run must pass before treating that part as validated. Even after CI passes, CI only proves compilation and artifact production; a real Chrome browser session is still required to validate runtime module loading and WebGPU initialization.
+The side-module loader proof passed in [headless Chrome CI run 48401149124](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48401149124): the page loaded, Emscripten asynchronously loaded the separate `.wasm` side module, `dlsym()` resolved its exported C ABI function, and the test observed the expected result (21 → 43). This validates the fixture's browser loading path, not the future game-module ABI or any game execution. WebGPU initialization is requested by the page, but the CI acceptance condition is the side-module test rather than a certified GPU-rendering test.
 
 ## Build
 
