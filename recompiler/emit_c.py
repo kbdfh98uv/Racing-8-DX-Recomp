@@ -543,7 +543,7 @@ def compact_entries(code,instructions):
     return code
 
 def native_regions(blocks, instruction_at, enabled):
-    """Yield adjacent direct-edge regions without staging a second graph."""
+    """Yield bounded direct-edge regions without staging a second graph."""
     if not enabled:
         for block in blocks:yield [block]
         return
@@ -551,15 +551,22 @@ def native_regions(blocks, instruction_at, enabled):
     def targets(block):
         if instruction_at(block['pcs'][-1])['flow'] not in ('branch','conditional','next'):return set()
         return {e['target'] for e in block['successors'] if e['kind'] in ('branch','fallthrough')}
-    region=[];count=0;starts=set()
+    region=[];count=0;starts=set();outgoing=set()
     for block in blocks:
         pcs=block['pcs']
-        if (region and count+len(pcs)<=64 and region[-1]['pcs'][-1]+4==pcs[0]
-            and (pcs[0] in targets(region[-1]) or starts&targets(block))):
+        edges=targets(block)
+        # An already proven direct edge can cross unclassified inline words.
+        # Never emit the skipped words or add roots. Keep the region and
+        # layout span bounded so a far jump cannot inflate a C function.
+        if (region and count+len(pcs)<=64
+            and 0<=pcs[0]-region[-1]['pcs'][-1]-4<=4096
+            and pcs[-1]-region[0]['pcs'][0]<=8192
+            and (pcs[0] in outgoing or starts&edges)):
             region.append(block);count+=len(pcs);starts.add(pcs[0])
+            outgoing.update(edges)
         else:
             if region:yield region
-            region=[block];count=len(pcs);starts={pcs[0]}
+            region=[block];count=len(pcs);starts={pcs[0]};outgoing=set(edges)
     if region:yield region
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
