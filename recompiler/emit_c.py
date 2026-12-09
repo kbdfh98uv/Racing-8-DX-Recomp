@@ -13,6 +13,7 @@ import shutil
 from inspect_image import parse, require, ImageError, LIMIT
 from cfg import DEFAULT_MAX_INSTRUCTIONS, discover
 from aarch64 import MASK
+from flow_decode import GUEST_CTR_EL0
 
 def u(n): return f'UINT64_C(0x{n&MASK:x})'
 def reg(r,width=64,sp=False): return f'aot_read(c,{r},{width},{int(sp)})'
@@ -20,7 +21,7 @@ def wr(r,value,width=64,sp=False): return f'aot_write(c,{r},{width},{int(sp)},{v
 def pc_expr(pc): return f'(load_bias+{u(pc)})'
 def function(pc): return f'blk_{pc:016x}'
 
-def lower(ins, production_candidate=False):
+def lower(ins, production_candidate=False, *, guest_cpu=None):
     op,o,pc=ins['op'],ins['operands'],ins['pc']
     nextpc=pc_expr(pc+4)
     out=[]
@@ -361,6 +362,10 @@ def lower(ins, production_candidate=False):
                 out.append(wr(o['rs'],'status',32))
     elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
     elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
+    elif op=='MRS_CTR_EL0':
+        require(not production_candidate and guest_cpu in GUEST_CTR_EL0,
+                'CTR_EL0 requires an explicit experimental guest CPU profile')
+        out.append(wr(o['rt'],u(GUEST_CTR_EL0[guest_cpu])))
     elif op=='MRS_CNTPCT':
         read=('aot_read_bound_cntpct(c,candidate_cntpct,&count)' if production_candidate
               else 'aot_read_cntpct(c,cntpct_host,&count)')
@@ -522,8 +527,10 @@ def native_regions(graph,enabled):
     return regions
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
-             local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS):
-    graph=discover(image,max_instructions=max_instructions,extra_roots=roots)
+             local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None):
+    require(not production_candidate or guest_cpu is None,
+            'experimental guest CPU profile is not a production ABI')
+    graph=discover(image,max_instructions=max_instructions,extra_roots=roots,guest_cpu=guest_cpu)
     if graph['unsupported']:
         bad=(i for i in graph['instructions'] if i['op']=='UNSUPPORTED')
         examples=', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in islice(bad,8))
@@ -569,7 +576,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                 code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
                 code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({instructions[pc]["word"]}),&guard_generation,&guard_seen[{guard_indices[pc]}],guard_host_v2))return;')
                 code.append('      --c->chain_budget;')
-                code.append('      '+lower(instructions[pc],production_candidate)+' }')
+                code.append('      '+lower(instructions[pc],production_candidate,guest_cpu=guest_cpu)+' }')
             if local_chains and len(pcs)>1:
                 ins=instructions[block['pcs'][-1]]
                 if ins['flow'] in ('branch','conditional','next'):
@@ -694,16 +701,19 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('image',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--root',type=lambda s:int(s,0),action='append',default=[])
     p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS,
                    help='fail if the reachable instruction budget is exceeded')
+    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit experimental guest cache type')
     a=p.parse_args()
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')
         raw=a.image.read_bytes()
-        source,graph=generate(parse(raw),a.root,max_instructions=a.max_instructions)
+        source,graph=generate(parse(raw),a.root,max_instructions=a.max_instructions,guest_cpu=a.guest_cpu)
         require(not a.out.exists(),'output already exists; choose new directory')
         a.out.mkdir(parents=True)
         (a.out/'image.c').write_text(source)
         shutil.copyfile(Path(__file__).with_name('aot_context.h'),a.out/'aot_context.h')
-        (a.out/'translation.json').write_text(json.dumps(dict(input_sha256=hashlib.sha256(raw).hexdigest(),source_sha256=hashlib.sha256(source.encode()).hexdigest(),translated=len(graph['instructions']),unresolved=graph['unresolved'],complete=False,engine_compatible=False),sort_keys=True,indent=2)+'\n')
+        metadata=dict(input_sha256=hashlib.sha256(raw).hexdigest(),source_sha256=hashlib.sha256(source.encode()).hexdigest(),translated=len(graph['instructions']),unresolved=graph['unresolved'],complete=False,engine_compatible=False)
+        if a.guest_cpu is not None:metadata['guest_cpu']=a.guest_cpu
+        (a.out/'translation.json').write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n')
     except (OSError,ImageError) as exc:p.exit(2,f'emit: {exc}\n')
 
 if __name__=='__main__':main()

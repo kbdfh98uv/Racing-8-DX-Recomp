@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Control-flow classification for valid A64 forms not yet lowered to C.
+"""Classify valid A64 forms and explicit guest-profile lowerings for discovery.
 
-Do not mark an encoding as semantically implemented. This allows static
-reachability to continue across known non-control instructions while the
-native emitter still fails closed. No runtime decoding or execution.
+Retain fallthrough for recognized but unlowered encodings. Only enable
+guest-specific lowering under the matching explicit model. No runtime
+decoding or execution.
 """
 from aarch64 import Instruction, decode
+
+# Cortex-A57 MPCore TRM, DDI 0488F, section 4.3.26. This is an explicit
+# guest model, never inferred from the host CPU or a generic AArch64 image.
+GUEST_CTR_EL0={'cortex-a57':0x8444c004}
 
 def known_fallthrough(w):
     # Legal LD2/ST4 SP forms: retain fallthrough without claiming lowering.
@@ -27,9 +31,11 @@ def known_fallthrough(w):
     if w==0xd5033fdf:return 'ISB'
     return None
 
-def decode_for_cfg(word,pc):
+def decode_for_cfg(word,pc,*,guest_cpu=None):
     ins=decode(word,pc)
     if ins.flow!='unsupported':return ins
     name=known_fallthrough(word)
     if name is None:return ins
+    if name=='MRS_CTR_EL0' and guest_cpu in GUEST_CTR_EL0:
+        return Instruction(name,{'rt':word&31},'next')
     return Instruction('UNSUPPORTED',{'word':word,'encoding_class':name},'next')

@@ -3,13 +3,14 @@
 """Conservative, deterministic reachable instruction graph and block discovery."""
 import argparse
 from collections import deque
+from functools import partial
 from operator import itemgetter
 import json
 import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import MASK
-from flow_decode import decode_for_cfg as decode
+from flow_decode import GUEST_CTR_EL0, decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
                              closed_branch_region, indirect_origin, inline_link_prefix,
@@ -67,8 +68,10 @@ def _predecessors(edges):
     return _PredecessorIndex(result)
 
 
-def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False):
+def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None):
     require(max_instructions>0,'invalid instruction budget')
+    require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
+    decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
     executable=[(s.va,s.va+len(s.data)-4,s.data) for s in image.segments
                 if 'x' in s.flags and len(s.data)>=4]
     relocations=RelocationIndex(image.relocations)
@@ -194,7 +197,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             # Only the validated roots and add() can enqueue a PC. Read
             # directly from the same file-backed span without a bytes slice.
             word=fetch_word(pc)
-            ins=decode(word,pc)
+            ins=decode_word(word,pc)
             seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
                           flow=ins.flow,target=ins.target)
             edges[pc]=None

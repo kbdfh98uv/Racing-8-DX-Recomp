@@ -13,6 +13,7 @@ import json
 from itertools import islice
 from pathlib import Path
 from inspect_image import ImageError, LIMIT, parse, require
+from flow_decode import GUEST_CTR_EL0
 from cfg import DEFAULT_MAX_INSTRUCTIONS, discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
@@ -257,7 +258,8 @@ def fde_gap_inventory(graph, ranges):
     return fde_range_analysis(graph,ranges)[1]
 
 
-def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False):
+def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None):
+    require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
@@ -293,7 +295,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             relocation_candidates=seed_roots.get(name,set())
             roots=function_candidates|relocation_candidates
             seed_entry=not (skip_metadata_entry and is_nso_metadata_entry(im,name))
-            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True)
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu)
             coverage=coverage_summary(im,graph)
             unknown=graph['unknown_evidence']
             for item in unknown:
@@ -367,6 +369,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 unsupported_word_counts=dict(words),coverage_complete=False,
                 production_ready=False,strict_cfg=strict_cfg,skip_metadata_entry=skip_metadata_entry,
                 missing_static_targets=sum(m.get('missing_static_targets',0) for m in modules))
+    if guest_cpu is not None:report['guest_cpu']=guest_cpu
     if seed_counts is not None:
         report['relocation_roots']=dict(policy=relocation_roots,counts=seed_counts,
                                        provenance='initial-pointers-not-proven-dynamic-edges')
@@ -410,11 +413,12 @@ def main():
     p.add_argument('--strict-cfg',action='store_true',help='fail on unresolved static branches/calls as well as unsupported instructions')
     p.add_argument('--relocation-roots',choices=('plt','all'),help='seed candidate executable addresses from initial validated relocation writes')
     p.add_argument('--skip-metadata-entry',action='store_true',help='omit implicit non-rtld NSO MOD0 metadata root; retain all independent roots')
+    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='evaluate explicit experimental guest cache type')
     a=p.parse_args()
     if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
     if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
     try:
-        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry)
+        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry,guest_cpu=a.guest_cpu)
         write_report(result,sys.stdout)
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')

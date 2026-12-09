@@ -13,6 +13,7 @@ import shutil
 import subprocess
 from inspect_image import parse, ImageError, require, LIMIT
 from emit_c import generate
+from flow_decode import GUEST_CTR_EL0
 from cfg import DEFAULT_MAX_INSTRUCTIONS, coverage_summary
 from relocate import plan
 from relocation_roots import roots_from_plan
@@ -33,8 +34,10 @@ def read_module(path):
 
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
-          max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None):
+          max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
+    require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
+    require(candidate is None or guest_cpu is None,'experimental guest CPU profile is not a production ABI')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
     if relocation_roots is not None:validate_relocations=True
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
@@ -120,7 +123,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             if root_index is not None or relocation_roots is not None:
                 seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
             code,graph=generate(im,seeds,production_candidate=candidate is not None,
-                                local_chains=profile=='n100',max_instructions=max_instructions)
+                                local_chains=profile=='n100',max_instructions=max_instructions,guest_cpu=guest_cpu)
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'
@@ -143,6 +146,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         manifest=dict(format='kart-experimental-aot-1',guest_context_abi=6,
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)
+        if guest_cpu is not None:manifest['guest_cpu']=guest_cpu
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
@@ -177,6 +181,7 @@ def main():
     p.add_argument('--engine-version')
     p.add_argument('--update')
     p.add_argument('--expected-module',action='append',default=[],help='ordered authoritative NSO inventory (repeat)')
+    p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit experimental guest cache type')
     a=p.parse_args()
     try:
         roots={}
@@ -194,7 +199,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')
