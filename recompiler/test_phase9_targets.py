@@ -371,6 +371,27 @@ class Phase9TargetTests(unittest.TestCase):
             dict(start=8,pcs=[8],successors=[]),
         ])
 
+    def test_compact_fallthrough_preserves_edge_kind_and_join(self):
+        # The lone fallthrough to address 0 is not an empty edge.
+        self.assertEqual(cfg._outgoing(0),((0,'fallthrough'),))
+        cases=(
+            {0:(8,'branch'),4:8,8:[(12,'branch'),(12,'fallthrough')]},
+            {4:8,0:(8,'branch'),8:[(12,'branch'),(12,'fallthrough')]},
+        )
+        for edges in cases:
+            index=cfg._predecessors(edges)
+            self.assertEqual(list(index[8]),list(edges)[:2])
+            self.assertIsNone(index.only(8))
+            self.assertEqual(index.only(12),8)
+        # CBZ W0,+4 has a branch and a fallthrough to the same destination.
+        # A normal NOP fallthrough reaches an independent root at +8.
+        graph=discover(fixture([0x34000020,0xd503201f,0xd65f03c0]),
+                       extra_roots=(8,))
+        by_start={b['start']:b['successors'] for b in graph['blocks']}
+        self.assertEqual(by_start[0],[dict(target=4,kind='branch'),
+                                     dict(target=4,kind='fallthrough')])
+        self.assertEqual(by_start[4],[dict(target=8,kind='fallthrough')])
+
     def test_predecessors_reused_when_edges_stable(self):
         # ADR X3,+8; BR X3; RET.
         im=fixture([0x10000043,0xd61f0060,0xd65f03c0])

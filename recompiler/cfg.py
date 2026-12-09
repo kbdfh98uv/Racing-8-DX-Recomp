@@ -43,6 +43,7 @@ class _PredecessorIndex:
 
 def _outgoing(entry):
     if entry is None:return ()
+    if isinstance(entry,int):return ((entry,'fallthrough'),)
     return (entry,) if isinstance(entry,tuple) else entry
 
 
@@ -52,6 +53,11 @@ def _predecessors(edges):
     # source are contiguous, so repeated sources can be deduplicated in O(1).
     result={}
     for src,targets in edges.items():
+        # A unique fallthrough into a fresh key needs no temporary tuple.
+        # At a join, use the same duplicate-source logic as explicit edges.
+        if isinstance(targets,int) and targets not in result:
+            result[targets]=src
+            continue
         for dst,_ in _outgoing(targets):
             parents=result.get(dst)
             if parents is None:result[dst]=src
@@ -92,16 +98,17 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     queue=deque(sorted(roots)); queued=set(roots)
     functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]; indirect_pcs=[]
     unknown_pcs=[];unsupported_count=0
-    # Use a (target, kind) pair directly for one exit and allocate a list
-    # only at fan-out. Empty entries retain source order for later recovery.
+    # Store a lone fallthrough as a bare destination. Other single exits
+    # retain kind, and only fan-out allocates a list. Empty entries retain
+    # source order for later recovery.
     def add(src,dst,kind):
         if dst is None or not executable_pc(dst):
             unresolved.append(dict(pc=src,target=dst,kind=kind))
             return
-        old=edges[src]; edge=(dst,kind)
-        if old is None:edges[src]=edge
-        elif isinstance(old,tuple):edges[src]=[old,edge]
-        else:old.append(edge)
+        old=edges[src]
+        if old is None:edges[src]=dst if kind=='fallthrough' else (dst,kind)
+        elif isinstance(old,list):old.append((dst,kind))
+        else:edges[src]=[*_outgoing(old),(dst,kind)]
         if dst not in seen and dst not in queued:
             queue.append(dst);queued.add(dst)
         if kind!='fallthrough':leaders.add(dst)
