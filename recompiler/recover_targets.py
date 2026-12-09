@@ -817,9 +817,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
             break
         guard_pos+=1
     if guard_pos>=len(trace)-3 or trace[guard_pos]['op']!='B.cond':return None
-    guard=trace[guard_pos]['operands']
-    if guard['cond'] not in (2,8):return None
-    count=cmp['imm']+(guard['cond']==8)
+    guard=trace[guard_pos]
+    cond=guard['operands']['cond']
+    next_pc=trace[guard_pos+1]['pc']
+    taken=guard['target']==next_pc
+    fallthrough=((guard['pc']+4)&MASK)==next_pc
+    # Exactly one successor must enter the table trace. LO/LS on the taken
+    # arm are complements of HS/HI on the fallthrough arm.
+    if taken==fallthrough or cond not in ((3,9) if taken else (2,8)):return None
+    count=cmp['imm']+(cond in (8,9))
     if not 1<=count<=256:return None
     if trace[-1]['op']!='BR':return None
     branch=trace[-1]['operands']

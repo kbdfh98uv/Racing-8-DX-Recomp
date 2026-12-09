@@ -836,6 +836,37 @@ class Phase9TargetTests(unittest.TestCase):
         bad=words.copy();bad[2]=0x94000003 # BL is never proof of ordinary guard path
         self.assertEqual(discover(make(bad))['recovered_switches'],[])
 
+    def test_taken_unsigned_guard_bounds_the_table_arm(self):
+        # CMP W0,#2; B.LS dispatch; MOV X0,#77; RET;
+        # ADR X1,table; LDRSW X3,[X1,W0,UXTW #2]; ADD; BR.
+        words=[0x7100081f,0x54000069,0xd28009a0,0xd65f03c0,
+               0x10000781,0xb8a05823,0x8b010063,0xd61f0060,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+               0xd2800060,0xd65f03c0]
+        def make(ws,targets=(32,40,48),flags='r'):
+            raw=struct.pack('<'+'I'*len(ws),*ws)
+            data=struct.pack('<iii',*(p-256 for p in targets))
+            return Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                     Segment('table',256,data,len(data),flags)])
+        expected=[dict(pc=28,targets=[32,40,48])]
+        self.assertEqual(discover(make(words))['recovered_switches'],expected)
+        lo=words.copy();lo[:2]=[0x71000c1f,0x54000063] # CMP W0,#3; B.LO
+        self.assertEqual(discover(make(lo))['recovered_switches'],expected)
+        self.assertFalse(discover(make(words),extra_roots=(16,))['recovered_switches'])
+        self.assertFalse(discover(make(words,flags='rw'))['recovered_switches'])
+        for slot,word in ((1,0x54000068), # Taken HI is the out-of-range path
+                          (1,0x5400006d), # Signed LE is not an unsigned bound
+                          (5,0xb8a07823)): # Unproved high half of full X0 index
+            bad=words.copy();bad[slot]=word
+            self.assertFalse(discover(make(bad))['recovered_switches'])
+        merged=words[:2]+words[4:]
+        merged[1]=0x54000029 # B.LS +4: both arms enter the table
+        merged[2]=0x100007c1 # Rebased ADR at PC 8
+        self.assertFalse(discover(make(merged,(24,32,40)))['recovered_switches'])
+        relocated=make(words)
+        relocated.relocations=[dict(target=4,type=1027,symbol_index=0,addend=0)]
+        self.assertFalse(discover(relocated)['recovered_switches'])
+
     def test_shared_switch_requires_upper_half_proof(self):
         # MOV W0,W0; CMP W0,#2; B.HI case1; ADRP X1,0;
         # ADD X1,X1,#256; LDRSW X3,[X1,X0,LSL #2]; ADD X3,X3,X1; BR X3.

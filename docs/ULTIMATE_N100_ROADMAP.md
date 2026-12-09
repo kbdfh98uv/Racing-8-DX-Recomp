@@ -157,6 +157,19 @@ table widths each passed six synthetic native runs, including the
 unsigned guard default and a nonzero upper half in the incoming index
 register. The complete retail bundle remains blocked.
 
+A guarded table may also be entered on a taken unsigned LO/LS branch
+instead of the fallthrough of HS/HI. The proof now follows the exact
+incoming arm, rejects a shared destination for both arms, and uses the
+appropriate exclusive or inclusive limit. It still rejects independent
+entries, signed conditions, relocations, and unproven high index bits.
+
+The four-module audit proved 34 more tables (12 main, 3 subsdk0, 19 sdk)
+and reached 2,791 additional supported instruction slots without
+withdrawing any existing table proof. Unresolved static destinations
+fell from 66,663 to 66,648; unknown encodings and unlowered semantics
+were unchanged. Twelve native synthetic runs covered the two taken
+conditions, their default paths and the W-index width. No retail boot.
+
 #### Native bundle build memory
 
 The bundle emitter now reuses compact, read-only decoding records internally

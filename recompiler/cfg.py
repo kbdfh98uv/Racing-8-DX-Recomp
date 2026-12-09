@@ -199,9 +199,9 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations),
                 lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             if targets is not None:return targets
-        # A compiler may jump from the range guard to a shared local table
-        # sequence. Follow at most 16 unique predecessors, checking every
-        # edge and never crossing an independent entry or a call.
+        # Either an unconditional jump or the in-range arm of a conditional
+        # guard may enter a nonadjacent table sequence. Follow at most 16
+        # unique predecessors and verify the exact incoming edge.
         if (pc-4 not in seen or pc-8 not in seen or
                 seen[pc-4]['op'] not in ('ADD_REG','ADD_EXT') or seen[pc-8]['op']!='LDR'):
             return None
@@ -212,7 +212,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             if prev is None or prev in visited or relocations.overlap(prev,4):break
             ins=seen[prev];op=ins['op']
             matching=tuple(e for e in _outgoing(edges[prev]) if e[0]==cur)
-            if op=='B' and matching==((cur,'branch'),):
+            if op in ('B','B.cond') and matching==((cur,'branch'),):
                 direct_jump=True
             elif (ins['flow']=='next' or op=='B.cond') and prev+4==cur and matching==((cur,'fallthrough'),):
                 pass
