@@ -1,21 +1,19 @@
 # mk8dx-lite — documentation
 
-Start with the **[current roadmap](ULTIMATE_N100_ROADMAP.md)**. Only it defines phase numbers and status. Documents below provide implementation details, usage or dated evidence; they do not create parallel development phases.
+Start with the **[current development roadmap](DEVELOPMENT_ROADMAP.md)**. It defines phase numbers, status and acceptance gates. Other documents provide implementation details, usage or dated evidence.
 
 ## Start here
 
 | Document | Purpose |
 |---|---|
-| [Project overview](../README.md) | Target hardware, architecture and scope |
-| [Roadmap](ULTIMATE_N100_ROADMAP.md) | Active phase and exit gates |
+| [Project overview](../README.md) | Hardware-neutral target, architecture and scope |
+| [Development roadmap](DEVELOPMENT_ROADMAP.md) | Active phase and exit gates |
 | [Development policy](../CONTRIBUTING.md) | Branch, tests and source boundaries |
 | [Legal and provenance](../LEGAL.md) | What may be distributed |
 
 ## Build, run and configure
 
-[Basic launcher](LITE_LAUNCHER.md) · [External project comparison and optimization notes](EXTERNAL_RECOMP_REVIEW.md)
-
-[Build pipeline](PIPELINE.md) · [Existing hardware-specific source/CLI kit](ULTIMATE_N100.md) · [CLI](LOW_SPEC_CLI.md) · [Windows handoff](HANDOFF-WINDOWS.md) · [Windows plugins](WINDOWS_PLUGINS.md) · [Precompilation](PRECOMPILE.md) · [Graphics startup](graphics-startup-n100.md)
+[Basic launcher](LITE_LAUNCHER.md) · [Build pipeline](PIPELINE.md) · [CLI](LOW_SPEC_CLI.md) · [Windows handoff](HANDOFF-WINDOWS.md) · [Windows plugins](WINDOWS_PLUGINS.md) · [Precompilation](PRECOMPILE.md)
 
 ## Architecture and development
 
@@ -25,17 +23,13 @@ Inherited component reference (contains historical status): [native engine](NATI
 
 ## Performance and acceptance
 
-[Low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md) · [Historical N100 reference protocol](N100_BENCHMARK_PLAN.md) · [Benchmark baseline](BENCHMARK.md) · [Native fast paths, 2026-12-09](N100_NATIVE_FAST_PATHS_2026_12_09.md) · [Phase 09 detailed evidence](PHASE09_EVIDENCE.md) · [Native performance history](NATIVE_PERF.md) · [Framerate](FRAMERATE.md) · [PGO](PGO.md)
+[Low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md) · [Benchmark baseline](BENCHMARK.md) · [Native optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md) · [Phase 09 detailed evidence](PHASE09_EVIDENCE.md) · [Native performance history](NATIVE_PERF.md) · [Framerate](FRAMERATE.md) · [PGO](PGO.md)
 
 [Phase 01](PHASE1_BINARY_VALIDATION.md) · [Phase 02](PHASE2_BINARY_VALIDATION.md) · [Phase 03](PHASE3_RELOCATION_READINESS.md) · [Phase 07](PHASE7_BINARY_VALIDATION.md) · [Pinned loader ABI audit](PINNED_LOADER_ABI_AUDIT.md) · [Strict loader blocker](STRICT_STATIC_LOADER_BLOCKER.md) · [SwitchRECOMP audit](SWITCHRECOMP_SOURCE_AUDIT.md) · [Backend evaluation](RECOMPILER_BACKEND_EVALUATION.md)
 
-## Historical plans and experiments
+## Historical plans and upstream references
 
-Earlier Intel N100 and 4 GB experiments remain valid within their documented scope; they are reference cases, not the primary project target or minimum requirements.
-
-These are retained for reproducibility; the dates and status in them are not current commitments.
-
-[Development history](ULTIMATE_N100_HISTORY.md) · [Repository audit](REPOSITORY_AUDIT.md) · [Upstream roadmap](ROADMAP.md) · [Low-spec backlog](LOW_SPEC_BACKLOG.md) · [Low-spec experiments](LOW_SPEC_EXPERIMENTS.md) · [Legacy phase 18](LOW_SPEC_PHASE18.md) · [Legacy phase 18B](LOW_SPEC_PHASE18B.md) · [Pre-rebrand project reference](../README_UPSTREAM_REFERENCE.md)
+These documents preserve earlier project context and do not define current acceptance gates: [Repository audit](REPOSITORY_AUDIT.md) · [Upstream roadmap](ROADMAP.md) · [Low-spec backlog](LOW_SPEC_BACKLOG.md) · [Legacy phase 18](LOW_SPEC_PHASE18.md) · [Legacy phase 18B](LOW_SPEC_PHASE18B.md) · [Pre-rebrand project reference](../README_UPSTREAM_REFERENCE.md)
 
 ## Optional content and upstream release history
 
