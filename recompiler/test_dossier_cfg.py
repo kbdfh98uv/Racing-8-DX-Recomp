@@ -46,7 +46,7 @@ class DossierTests(unittest.TestCase):
                 inventory(z,'main','test',im,[(0,8),(12,16)],set())
         data,im=self.fixture()
         with ZipFile(data) as z:
-            for digest,ranges in [('wrong',[(0,8),(12,16)],set()),('test',[(0,12),(12,16)])]:
+            for digest,ranges in [('wrong',[(0,8),(12,16)]),('test',[(0,12),(12,16)])]:
                 with self.assertRaises(ImageError):inventory(z,'main',digest,im,ranges,set())
 
 if __name__=='__main__':unittest.main()
