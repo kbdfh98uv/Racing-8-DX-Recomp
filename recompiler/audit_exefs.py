@@ -19,6 +19,7 @@ from cfg import DEFAULT_MAX_INSTRUCTIONS, discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
+from dossier_cfg import audit_catalog
 from unwind_roots import embedded_root_inventory, unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
 from recover_targets import RelocationIndex
@@ -358,12 +359,13 @@ def annotate_unknown_context(graph, ranges, relocations):
             if len(sample)<8:sample.append(dict(pc=pc,read_width=width,byte_offset=target-start))
 
 
-def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False):
+def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False, dossier=None):
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not embedded_landing_pads or root_index is not None,
             'embedded landing pads require an external FDE index for comparison')
     require(not embedded_roots or (root_index is None and root_policy=='fde'),
             'embedded roots cannot be combined with an external index or inferred roots')
+    require(dossier is None or embedded_roots,'dossier comparison requires independently validated embedded roots')
     use_pads=embedded_landing_pads or embedded_roots
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
@@ -453,6 +455,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             missing=[e for e in graph['unresolved'] if e['kind'] in
                      ('branch','call','indirect','indirect_call','fallthrough')]
             status='blocked' if graph['unsupported'] or bad_fallthrough or (strict_cfg and missing) else 'analyzed'
+            catalog=(audit_catalog(dossier,name,digest,im,fde_ranges,graph) if dossier is not None else None)
             modules.append(dict(name=name,status=status,
                                 missing_static_targets=len(missing),
                                 missing_target_locations=missing,
@@ -476,6 +479,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                                 fde_range_coverage=fde,
                                 candidate_coverage=dict(external=candidate_coverage(graph,function_candidates),
                                                         relocation=candidate_coverage(graph,relocation_candidates))))
+            if catalog is not None:modules[-1]['dossier_catalog']=catalog
             if embedded_roots:
                 modules[-1]['embedded_roots']=dict(fde=candidate_coverage(graph,embedded_fde),
                     plt=candidate_coverage(graph,embedded_plt),
@@ -555,13 +559,15 @@ def main():
     p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='evaluate explicit experimental guest cache type')
     p.add_argument('--embedded-landing-pads',action='store_true',
                    help='seed validated embedded exception destinations after exact FDE index comparison')
+    p.add_argument('--dossier',type=Path,help='private full ExeFS dossier ZIP: compare byte-validated edges against strict graph')
     a=p.parse_args()
+    if a.dossier and not a.embedded_roots:p.error('--dossier requires --embedded-roots')
     if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
     if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
     if a.embedded_landing_pads and a.root_index is None:p.error('--embedded-landing-pads requires --root-index')
     try:
         result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry,guest_cpu=a.guest_cpu,
-                     embedded_landing_pads=a.embedded_landing_pads,embedded_roots=a.embedded_roots)
+                     embedded_landing_pads=a.embedded_landing_pads,embedded_roots=a.embedded_roots,dossier=a.dossier)
         write_report(result,sys.stdout)
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')
