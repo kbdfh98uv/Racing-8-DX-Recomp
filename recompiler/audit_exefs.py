@@ -126,26 +126,31 @@ def initial_unknown_relocation_evidence(modules, mappings, exceptional):
             kinds=Counter(str(r['relocation_type']) for r in refs)
             relative_only=set(kinds)=={'1027'}
             function_hint=u['external_candidate'] or u['pc'] in symbol_roots
-            if u['incoming'] or function_hint:
+            structural=u.get('nso_prefix')
+            if u['incoming'] or function_hint or (structural and structural['overlaps_fde_hint']):
                 category='control-flow-or-function-evidence'
-            elif relative_only and u['category']=='mod0-header-root-conflict':
-                category='relative-reference-to-mod0-header'
+            elif relative_only and structural:
+                category='relative-reference-to-nso-prefix'
             elif relative_only and u['category']=='udf-or-data':
                 category='relative-reference-to-udf-or-data'
             else:
                 category='unresolved-relocation-reference'
             counts[category]+=1
-            items.append(dict(module=name,pc=u['pc'],category=category,
-                              relocation_types=dict(sorted(kinds.items())),
-                              same_module_references=sum(r['module']==name for r in refs),
-                              incoming_edges=len(u['incoming']),function_hint=function_hint,
-                              relocation_seeded=u['relocation_candidate']))
+            item=dict(module=name,pc=u['pc'],category=category,
+                      relocation_types=dict(sorted(kinds.items())),
+                      same_module_references=sum(r['module']==name for r in refs),
+                      incoming_edges=len(u['incoming']),function_hint=function_hint,
+                      relocation_seeded=u['relocation_candidate'])
+            if structural:
+                item['nso_prefix']=structural
+                item['reference_modules']=dict(sorted(Counter(r['module'] for r in refs).items()))
+            items.append(item)
     return dict(counts=dict(sorted(counts.items())),entries=items,
                 provenance='initial-reference-evidence-not-runtime-reachability')
 
 
 def is_nso_metadata_entry(image, name):
-    """Identify an implicit NSO library root that is actually a MOD0 header.
+    """Identify an implicit NSO entry that starts with a MOD0-link prefix.
 
     NSO has no ELF-style entry field. Preserve rtld's bootstrap entry and
     every independently seeded target, including symbols and relocation roots.
@@ -295,8 +300,16 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 pc=item['pc']
                 item['external_candidate']=pc in function_candidates
                 item['relocation_candidate']=pc in relocation_candidates
-                if pc==im.entry and is_nso_metadata_entry(im,name):
-                    item['category']='mod0-header-root-conflict'
+                if pc==im.entry and im.nso_mod0_link and is_nso_metadata_entry(im,name):
+                    # The candidate is the prefix, not the linked MOD0 magic.
+                    # Record the parsed link and any independent FDE overlap,
+                    # but leave roots, emitted code and readiness untouched.
+                    mod0,dynamic=im.nso_mod0_link
+                    item['category']='nso-prefix-root-conflict'
+                    item['nso_prefix']=dict(mod0_pc=mod0,dynamic_pc=dynamic,
+                        overlaps_fde_hint=(any(lo<pc+8 and pc<hi for lo,hi in fde_ranges)
+                                           if root_info is not None else None),
+                        provenance='parsed-nso-entry-link-not-runtime-reachability')
             require(len(unknown)==coverage['unknown_encoding_slots'],'unknown evidence accounting mismatch')
             fde,gaps=fde_range_analysis(graph,fde_ranges) if root_info is not None else (None,None)
             if gaps is not None:require(gaps['unclassified_slots']==fde['unclassified_inside'],'FDE gap accounting mismatch')

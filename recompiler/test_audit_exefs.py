@@ -305,7 +305,7 @@ class AuditTests(unittest.TestCase):
         base=nso()
         fixtures=(
             ((0,0x1000,0xd65f03c0,0xd65f03c0),0,
-             'relative-reference-to-mod0-header',0),
+             'relative-reference-to-nso-prefix',0),
             ((0,0x1000,0x17fffffe,0xd65f03c0),0,
              'control-flow-or-function-evidence',1),
             ((0x14000002,0x1000,0xd65f03c0,1),12,
@@ -334,9 +334,44 @@ class AuditTests(unittest.TestCase):
                     if target==0:self.assertFalse(module['implicit_entry_seeded'])
                     evidence=report['initial_unknown_relocation_evidence']
                     self.assertEqual(evidence['counts'],{category:1})
-                    self.assertEqual(evidence['entries'],[dict(module='main',pc=target,category=category,
+                    expected=dict(module='main',pc=target,category=category,
                         relocation_types={'1027':1},same_module_references=1,incoming_edges=incoming,
-                        function_hint=target==8,relocation_seeded=True)])
+                        function_hint=target==8,relocation_seeded=True)
+                    if target==0:
+                        self.assertEqual(module['unknown_evidence'][0]['category'],'nso-prefix-root-conflict')
+                        self.assertEqual(module['unknown_evidence'][0]['nso_prefix']['mod0_pc'],0x1000)
+                        self.assertEqual(module['unknown_evidence'][0]['nso_prefix']['dynamic_pc'],0x2000)
+                        self.assertIsNone(module['unknown_evidence'][0]['nso_prefix']['overlaps_fde_hint'])
+                        expected.update(nso_prefix=dict(mod0_pc=0x1000,dynamic_pc=0x2000,
+                            overlaps_fde_hint=None,provenance='parsed-nso-entry-link-not-runtime-reachability'),
+                            reference_modules={'main':1})
+                    self.assertEqual(evidence['entries'],[expected])
+
+    def test_linked_nso_prefix_with_independent_fde_overlap_keeps_conflict(self):
+        raw=bytearray(nso())
+        struct.pack_into('<4I',raw,256,0,0x1000,0xd65f03c0,0xd65f03c0)
+        struct.pack_into('<QQq',raw,528+0x80,0x20c0,1027,0)
+        raw[0xa0:0xc0]=hashlib.sha256(raw[256:272]).digest()
+        raw[0xe0:0x100]=hashlib.sha256(raw[528:]).digest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs=root/'input';exefs.mkdir()
+            (exefs/'main').write_bytes(raw)
+            index=root/'index';(index/'main').mkdir(parents=True)
+            (index/'main'/'metadata.json').write_text(json.dumps(
+                dict(module='main',sha256_original=hashlib.sha256(raw).hexdigest())))
+            (index/'main'/'functions.tsv').write_text(
+                'address\tend_inferred\tend_fde_verified\n4\t8\t8\n')
+            report=audit(exefs,check_relocations=True,root_index=index,relocation_roots='all',
+                         strict_cfg=True,skip_metadata_entry=True)
+            self.assertEqual(report['modules_blocked'],1)
+            rows=report['initial_unknown_relocation_evidence']['entries']
+            prefix=next(row for row in rows if row['pc']==0)
+            self.assertTrue(prefix['nso_prefix']['overlaps_fde_hint'])
+            self.assertFalse(prefix['function_hint'])
+            self.assertEqual(prefix['category'],'control-flow-or-function-evidence')
+            module=report['modules'][0]
+            self.assertTrue(next(u for u in module['unknown_evidence'] if u['pc']==0)['root'])
+            self.assertEqual(module['status'],'blocked')
 
     def test_strict_plt_audit_reports_lowering_without_resolving_mutable_edge(self):
         # Extend the synthetic NSO text by an actual ADRP/LDR/ADD/BR PLT

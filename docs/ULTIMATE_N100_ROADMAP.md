@@ -67,6 +67,12 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 
 ### Verified evidence
 
+At `5cd2120`, the strict audit found no recognized-but-unlowered instructions in main. Other modules contained 268 (256 SDK, 12 subsdk0). There were still 10 unknown words, 114,376 unclassified slots and 66,482 unresolved indirect or static destinations across all modules. All four complete builds remained blocked. [Independent CI at 5cd2120](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48191090100) passed.
+
+Initial relocation values referring to main's lone unknown word point to the NSO entry prefix, not to the MOD0 header itself. The audit records the parsed prefix-to-MOD0/dynamic-table link, available FDE overlap and the source modules of the initial relocations. It retains independent roots and does not assume there is no runtime control flow.
+
+Earlier checkpoint:
+
 The strict private audit at `1e795aa` found 4,718,366 decoded of 4,832,742 aligned executable slots. Of these, 783 were recognized but not lowered (493 in main, 278 in SDK, 12 in subsdk0); 10 words remained unknown and 114,376 slots unclassified. It validated 207,399 relocation writes and recovered 1,218 switch sites. There were 66,482 unresolved indirect or static destinations and all four module builds remained blocked. [Independent CI for this revision](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48170543554) passed. These are static-coverage and regression results, not a boot or frame-rate result.
 
 Historical baseline:

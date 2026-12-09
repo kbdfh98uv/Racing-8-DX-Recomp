@@ -239,6 +239,7 @@ def parse_nso(buf):
     require(mod_off%4==0,'unaligned MOD0')
     mod=text.va+mod_off
     tags={}
+    im.nso_mod0_link=None
     if mod_off:
         magic,dyn=unpack('<4si',im.read(mod,8))
         require(magic==b'MOD0','invalid MOD0 magic')
@@ -246,6 +247,7 @@ def parse_nso(buf):
         containing=next((s for s in segments if s.va<=dynamic<s.va+len(s.data)),None)
         require(containing is not None,'MOD0 dynamic table outside image')
         tags=im.dynamic_table(dynamic, len(containing.data)-(dynamic-containing.va))
+        im.nso_mod0_link=(mod,dynamic)
     stro,strn,symo,symn=unpack('<IIII',buf,0x90)
     if strn or symn:
         require(strn>0 and symn>0,'incomplete NSO header symbol metadata')
