@@ -189,16 +189,43 @@ class FlowTests(unittest.TestCase):
                 with self.assertRaises(KeyError):dense[at(6)]
 
     def test_dense_predecessors_fall_back_when_span_is_sparse_or_split(self):
-        from cfg import _DensePredecessorIndex
+        from cfg import _DenseInstructions,_DensePredecessorIndex
         ret=struct.pack('<I',0xd65f03c0)
         wide=Image('ELF64',0,[Segment('text',0,ret*16,len(ret)*16,'rx')])
         split=Image('ELF64',0,[Segment('first',0,ret,len(ret),'rx'),
                                 Segment('second',0x100,ret,len(ret),'rx')])
-        with patch.object(_DensePredecessorIndex,'__init__',
-                          side_effect=AssertionError('allocated dense table')):
+        with (patch.object(_DensePredecessorIndex,'__init__',
+                           side_effect=AssertionError('allocated dense predecessor table')),
+              patch.object(_DenseInstructions,'__init__',
+                           side_effect=AssertionError('allocated dense instruction table'))):
             for im in (wide,split):
                 self.assertEqual(coverage_summary(im,discover(im,compact_records=True)),
                                  coverage_summary(im,discover(im)))
+
+    def test_dense_instruction_index_rebases_and_keeps_pc_order(self):
+        from cfg import _DenseInstructions
+        base=0x100000004
+        nop,ret=0xd503201f,0xd65f03c0
+        words=[0x14000003,0xffffffff,0xffffffff,nop,nop,ret]
+        raw=struct.pack('<6I',*words)
+        im=Image('ELF64',base,[Segment('text',base,raw,len(raw),'rx')])
+        constructed=[]
+        class Traced(_DenseInstructions):
+            def __init__(self,*args):
+                super().__init__(*args);constructed.append(self)
+        with patch('cfg._DenseInstructions',Traced):
+            compact=discover(im,compact_records=True,diagnostics=True)
+        self.assertEqual(len(constructed),1)
+        idx=constructed[0]
+        self.assertEqual(list(idx),[base,base+12,base+16,base+20])
+        self.assertIsNone(idx.get(base+1))
+        self.assertIsNone(idx.get(base+4))
+        self.assertIsNone(idx.get(base-4))
+        self.assertIsNone(idx.get(base+24))
+        public=discover(im,diagnostics=True)
+        fields=('pc','word','op','operands','flow','target')
+        compact['instructions']=[{k:row[k] for k in fields} for row in compact['instructions']]
+        self.assertEqual(compact,public)
 
     def test_audit_records_match_public_graph_and_unsupported_evidence(self):
         im=self.branched_inline_fixture()

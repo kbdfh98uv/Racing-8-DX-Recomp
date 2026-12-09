@@ -77,6 +77,48 @@ class _CompactInstruction:
         return getattr(self,key,default)
 
 
+class _DenseInstructions:
+    """Compact internal PC index for a substantially reached text span."""
+    __slots__=('_base','_rows','_count')
+
+    def __init__(self, base, slots, initial):
+        self._base=base
+        self._rows=rows=[None]*slots
+        self._count=len(initial)
+        for pc,row in initial.items():rows[(pc-base)>>2]=row
+
+    def __len__(self):
+        return self._count
+
+    def get(self, pc, default=None):
+        offset=pc-self._base
+        slot=offset>>2
+        if not offset&3 and 0<=slot<len(self._rows):
+            row=self._rows[slot]
+            if row is not None:return row
+        return default
+
+    def __contains__(self, pc):
+        return self.get(pc) is not None
+
+    def __getitem__(self, pc):
+        row=self.get(pc)
+        if row is None:raise KeyError(pc)
+        return row
+
+    def __setitem__(self, pc, row):
+        # Only validated, aligned, executable PCs enter discovery's queue.
+        slot=(pc-self._base)>>2
+        if self._rows[slot] is None:self._count+=1
+        self._rows[slot]=row
+
+    def __iter__(self):
+        return (row.pc for row in self.values())
+
+    def values(self):
+        return (row for row in self._rows if row is not None)
+
+
 class _PredecessorIndex:
     __slots__=('_parents',)
 
@@ -99,7 +141,7 @@ class _PredecessorIndex:
 
 
 # A dense table is cheaper only for bounded, substantially reached spans.
-_DENSE_PREDECESSOR_MAX_SLOTS=4_000_000
+_DENSE_TEXT_MAX_SLOTS=4_000_000
 
 
 class _DensePredecessorIndex:
@@ -217,11 +259,14 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     if compact_records and len(executable)==1:
         start=(text_start+3)&~3
         slots=((text_last-start)>>2)+1
-        if 0<slots<=_DENSE_PREDECESSOR_MAX_SLOTS and array('I').itemsize==4:
+        if 0<slots<=_DENSE_TEXT_MAX_SLOTS:
             dense_span=(start,slots)
 
+    instruction_promotion=max(1,(dense_span[1]+3)//4) if dense_span is not None else None
+    dense_predecessors=dense_span is not None and array('I').itemsize==4
+
     def index_predecessors(edges):
-        if dense_span is not None and dense_span[1]<=4*len(edges):
+        if dense_predecessors and dense_span[1]<=4*len(edges):
             return _dense_predecessors(edges,*dense_span)
         return _predecessors(edges)
 
@@ -345,6 +390,9 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             ins=decode_word(word,pc)
             if compact_records:
                 seen[pc]=_CompactInstruction(pc,word,ins)
+                if instruction_promotion==len(seen):
+                    seen=_DenseInstructions(*dense_span,seen)
+                    instruction_promotion=None
             else:
                 seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
                               flow=ins.flow,target=ins.target)
@@ -474,8 +522,8 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 root=pc in roots,incoming=inbound,inline_literal=prefix))
     # A direct B to a distinct known entry is a tail-call candidate only.
     # Do not assume FDE bounds, function ownership or LR conventions here.
-    entry_branches=sum(i['op']=='B' and i['target']!=pc and i['target'] in functions
-                       for pc,i in seen.items())
+    entry_branches=sum(i['op']=='B' and i['target']!=i['pc'] and i['target'] in functions
+                       for i in seen.values())
     blocks=[]
     if build_blocks:
         leaders.update(pc for pc in seen if predecessors.only(pc) is None)
@@ -494,7 +542,8 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             blocks.append(dict(start=start,pcs=pcs,successors=successors))
         require(len(assigned)==len(seen),'unassigned reachable instruction')
     graph=dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
-                instructions=[seen[pc] for pc in sorted(seen)],
+                instructions=(list(seen.values()) if isinstance(seen,_DenseInstructions)
+                              else [seen[pc] for pc in sorted(seen)]),
                 blocks_omitted=not build_blocks,
                 entry_seeded=seed_entry,
                 unresolved=sorted(unresolved,key=lambda x:(x['pc'],x['kind'])),
