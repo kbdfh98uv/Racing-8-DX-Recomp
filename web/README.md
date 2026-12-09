@@ -14,6 +14,12 @@ The first milestone is deliberately small and testable:
 
 The page is **not a game build** and does not pretend to render gameplay. It is the browser host foundation that later engine work can attach to.
 
+### Validation
+
+The GitHub Actions browser build completed successfully in [run 48399641947](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48399641947). Emscripten configured the target, compiled the WASM module, verified the HTML/JS/WASM artifacts and uploaded the `mk8dx-lite-webassembly-bootstrap` artifact.
+
+This validates compilation and artifact production only. It does **not** yet prove execution in Chrome, WebGPU rendering, AOT game-module loading or gameplay.
+
 ## Build
 
 Install the Emscripten SDK and CMake 3.22+, then run from the repository root:
@@ -40,7 +46,7 @@ A browser port therefore needs a **separate WebAssembly bundle format and browse
 
 ## Planned work
 
-1. **W0 — Browser bootstrap (this commit):** Emscripten build, page loader and capability probes.
+1. **W0 — Browser bootstrap (implemented; CI build passes):** Emscripten build, page loader and capability probes.
 2. **W1 — WebAssembly AOT output:** teach the experimental builder to emit a browser-compatible module set or one statically linked module, with an explicit coverage manifest. Preserve strict fail-closed behavior; no interpreter/JIT fallback.
 3. **W2 — Browser runtime:** replace native shared-library loading, host pointer assumptions, fault handlers and platform-specific memory operations with WebAssembly linear-memory and explicit guest-memory checks. Establish module ABI, imports, relocation and cross-module call rules.
 4. **W3 — WebGPU renderer:** implement an NVN-to-WebGPU backend. The desktop Vulkan backend is not reusable as-is. WebGPU consumes WGSL, so the existing SPIR-V-producing shader path needs a validated WGSL route (direct emission or a separately audited conversion step).
@@ -57,4 +63,4 @@ A browser port therefore needs a **separate WebAssembly bundle format and browse
 
 ## Current truth
 
-A complete Chrome port is not achieved yet. This milestone only establishes a clean, independently buildable browser target and a reproducible place to develop the real port.
+A complete Chrome port is not achieved yet. W0 only establishes a clean, independently buildable browser target and a reproducible place to develop the real port. W1–W5 remain future work.
