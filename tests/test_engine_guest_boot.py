@@ -9,9 +9,11 @@ from pathlib import Path
 import re
 import resource
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
+import time
 from test_exported_nso_pipeline import nso
 from validate_aot_coverage import validate
 
@@ -85,6 +87,43 @@ def run(argv, env):
                    stdout=subprocess.DEVNULL)
 
 
+
+def run_until_native_abort(argv, env, cwd, stdout, coverage, engine_log):
+    # Strict mode aborts the guest thread, not necessarily the frontend.
+    # Wait for the engine's terminal evidence before cleaning up the process
+    # we own; timeout's SIGKILL/124 exit behavior is not an engine result.
+    process = subprocess.Popen(argv, env=env, cwd=cwd, stdout=stdout,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    deadline = time.monotonic() + 15
+    try:
+        while time.monotonic() < deadline:
+            status = process.poll()
+            if status not in (None, 0):
+                raise RuntimeError(f'engine exited before test cleanup: {status}')
+            if coverage.is_file() and engine_log.is_file():
+                report = coverage.read_text(errors='replace')
+                trace = engine_log.read_text(errors='replace')
+                if ('=== END RECOMP EXECUTION COVERAGE ===' in report and
+                        re.search(r'native kernel: thread \d+ stopped at pc 0x[0-9a-f]+ \(abort\)', trace)):
+                    return
+            if status is not None:
+                raise RuntimeError('engine exited without native abort evidence')
+            time.sleep(0.05)
+        raise TimeoutError('engine did not report a native thread abort')
+    finally:
+        if process.poll() is None:
+            for sig, wait in ((signal.SIGTERM, 2), (signal.SIGKILL, 3)):
+                try:
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    if sig == signal.SIGKILL:
+                        raise
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--engine', required=True, type=Path)
@@ -151,12 +190,19 @@ def main():
                             KARTRECOMP_NATIVE_GPU='off', KARTRECOMP_NO_MODS='1',
                             SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
                             SUYU_RECOMP_COVERAGE_PATH=str(coverage))
-            negative = bad or missing_target
-            with log.open('wb') as f:
-                result = subprocess.run(['timeout','-k','2' if negative else '30','5' if negative else '10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
-                                        env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=50)
-            text = log.read_text(errors='replace')
             engine_log = case/'data/kartrecomp/log/suyu_log.txt'
+            argv = [str(engine),'--module-dir',str(bundles[fast]),str(image)]
+            process_error = None
+            with log.open('wb') as f:
+                if missing_target:
+                    try:
+                        run_until_native_abort(argv,boot_env,case,f,coverage,engine_log)
+                    except (OSError,RuntimeError,subprocess.TimeoutExpired) as exc:
+                        process_error = exc
+                else:
+                    result = subprocess.run(['timeout','-k','2' if bad else '30','5' if bad else '10',*argv],
+                                            env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=50)
+            text = log.read_text(errors='replace')
             if engine_log.is_file():
                 text += '\n'+engine_log.read_text(errors='replace')
             if args.evidence_dir:
@@ -165,15 +211,18 @@ def main():
                     shutil.copyfile(engine_log,args.evidence_dir/(label+'-engine.log'))
                 if coverage.is_file():
                     shutil.copyfile(coverage,args.evidence_dir/(label+'-coverage.txt'))
+            if process_error is not None:
+                raise RuntimeError(f'{label}: {process_error}\n{text[-4000:]}') from process_error
             if bad:
                 assert result.returncode == 86, (label,result.returncode,text[-4000:])
                 assert "recompiled module 'main' does not match the game's code" in text or "not the code the recompiled module 'main'" in text
                 assert 'Early static dispatch #0:' not in text
                 print('PASS GW1 rejected modified NSO before native dispatch',flush=True)
                 return
-            assert result.returncode==124, (label,result.returncode,text[-4000:])
+            if not missing_target:
+                assert result.returncode==124, (label,result.returncode,text[-4000:])
+                assert 'system.Load returned: 0' in text
             report = coverage.read_text()
-            assert 'system.Load returned: 0' in text
             modules=re.findall(r'^\s*(0x[0-9a-fA-F]+)\s+(rtld|main)\s*$',report,re.M)
             assert [name for _,name in modules]==['rtld','main']
             rtld,main_base=(int(addr,16) for addr,_ in modules)
@@ -194,6 +243,7 @@ def main():
                 # evidence for the normal zero-miss coverage validator.
                 assert f'no JIT fallback available at PC {target:#x}; thread cannot continue' in text
                 assert 'strict mode - refusing to fall back to the JIT' in text
+                assert re.search(rf'native kernel: thread \d+ stopped at pc {target:#x} \(abort\)', text)
                 assert 'Early static dispatch #2:' not in text
                 assert re.findall(r'^ *static -> JIT *: *(.*)$',report,re.M)==[
                     '1 (1 lookup miss, 0 unimplemented opcode)']
