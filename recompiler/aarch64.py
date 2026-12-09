@@ -156,6 +156,7 @@ def decode(w, pc):
     sysregs={0xd53bd040:'tpidr_el0',0xd53bd060:'tpidrro_el0',
              0xd53b4400:'fpcr',0xd53b4420:'fpsr',0xd53b4200:'nzcv'}
     sys=w&0xffffffe0
+    if sys==0xd53be020:return Instruction('MRS_CNTPCT',{'rt':rd})
     if sys in sysregs:return Instruction('MRS',{'rt':rd,'register':sysregs[sys]})
     if sys|0x00200000 in sysregs and sys&0xffe00000==0xd5000000 and sys!=0xd51bd060:
         return Instruction('MSR',{'rt':rd,'register':sysregs[sys|0x00200000]})

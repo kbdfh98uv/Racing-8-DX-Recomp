@@ -20,7 +20,7 @@ class YieldNativeTests(unittest.TestCase):
             self.assertIsNone(known_fallthrough(word))
 
     def test_system_register_and_cache_classes_do_not_enable_lowering(self):
-        for enc,name in ((0xd53be020,'MRS_CNTPCT_EL0'),(0xd53b0020,'MRS_CTR_EL0'),
+        for enc,name in ((0xd53b0020,'MRS_CTR_EL0'),
                          (0xd50b7e20,'DC_CIVAC'),(0xd50b7b20,'DC_CVAU')):
             for reg in range(32):
                 self.assertEqual(known_fallthrough(enc|reg),name)

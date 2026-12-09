@@ -39,6 +39,16 @@ _Static_assert(offsetof(GuestContext,pc)==256,"ABI6 PC");
 _Static_assert(offsetof(GuestContext,host_mem)==832,"ABI6 host memory");
 _Static_assert(offsetof(GuestContext,chain_budget)==864,"ABI6 budget");
 typedef void (*Block)(void*);
+typedef uint64_t (*AotCntpctCallback)(void*);
+static inline int aot_read_cntpct(GuestContext*c,AotCntpctCallback read,uint64_t*out) {
+    if(!read||!c->host_mem){c->halted=2;return 0;}
+    // Only the existing prefix is read. The separately negotiated function
+    // replaces any assumption about the presence of a trailing field.
+    void* user;
+    memcpy(&user,c->host_mem,sizeof user);
+    *out=read(user);
+    return !c->halted;
+}
 static inline uint64_t aot_read(GuestContext*c,unsigned r,unsigned width,int sp) {
     uint64_t x=(r==31&&!sp)?0:c->x[r];
     return width==32?(uint32_t)x:x;

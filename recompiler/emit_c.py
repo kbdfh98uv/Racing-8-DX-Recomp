@@ -361,6 +361,9 @@ def lower(ins):
                 out.append(wr(o['rs'],'status',32))
     elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
     elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
+    elif op=='MRS_CNTPCT':
+        out.append('uint64_t count;if(!aot_read_cntpct(c,cntpct_host,&count))return;')
+        out.append(wr(o['rt'],'count'))
     elif op in ('MRS','MSR'):
         name=o['register']
         if op=='MRS':
@@ -534,6 +537,9 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     has_lse=any(i['op'] in ('LSE_RMW','LSE_CAS') for i in graph['instructions'])
     require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
     if has_lse:code.append('static AotLseCallback lse_host;')
+    has_cntpct=any(i['op']=='MRS_CNTPCT' for i in graph['instructions'])
+    require(not (production_candidate and has_cntpct),'CNTPCT requires a negotiated hosted clock; no production binding')
+    if has_cntpct:code.append('static AotCntpctCallback cntpct_host;')
     has_pair=any(i['op'] in ('LDXP','LDAXP','STXP','STLXP') for i in graph['instructions'])
     if has_pair:
         code.append('static unsigned pair_host_ready='+str(int(production_candidate))+';')
@@ -627,6 +633,9 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
            '    }','}']
     if has_lse:
         code.append('API unsigned kart_aot_experimental_lse_v1(unsigned version,AotLseCallback callback){lse_host=version==1?callback:NULL;return lse_host!=NULL;}')
+    if has_cntpct:
+        # Like base/guard configuration, bind only while execution is quiescent.
+        code.append('API unsigned kart_aot_experimental_cntpct_v1(unsigned version,AotCntpctCallback read){cntpct_host=version==1?read:NULL;return cntpct_host!=NULL;}')
     if has_pair:
         code.append('API unsigned kart_aot_experimental_pair_v1(uint32_t load,uint32_t store,uint32_t bytes){pair_host_ready=aot_pair_layout(load,store,bytes);return pair_host_ready;}')
     if production_candidate:

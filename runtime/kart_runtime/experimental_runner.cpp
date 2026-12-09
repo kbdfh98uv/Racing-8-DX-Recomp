@@ -38,6 +38,16 @@ struct Memory {
     uint64_t heap_base=0,heap_size=0;
     static constexpr uint64_t Page=4096;
     std::vector<uint8_t> permissions;
+    std::chrono::steady_clock::time_point started=std::chrono::steady_clock::now();
+    uint64_t elapsed_ns() const {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now()-started).count());
+    }
+    uint64_t guest_ticks() const {
+        // 19.2 MHz = 12/625 ticks per ns. Divide first to avoid overflow.
+        const uint64_t ns=elapsed_ns();
+        return (ns/625)*12+((ns%625)*12)/625;
+    }
     void InitPages(){
         // Index guest offsets, not host pointers; never grant a partially
         // mapped page. Keep the exact range fallback for boundary pages.
@@ -74,6 +84,9 @@ struct Memory {
         return contains(addr,len,permission);
     }
 };
+API uint64_t kart_experimental_cntpct_v1(void* user){
+    return static_cast<Memory*>(user)->guest_ticks();
+}
 static uint64_t Load(void* user,uint64_t addr,uint32_t len){
     auto& m=*static_cast<Memory*>(user);uint64_t value=0;
     if(!m.allowed(addr,len,1)){m.ctx->halted=2;return 0;}
@@ -203,6 +216,7 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
     host.excl_load_pair=ExclusiveLoadPair;host.excl_store_pair=ExclusiveStorePair;
+    host.read_cntpct=kart_experimental_cntpct_v1;
     ctx->host_mem=&host;
     int result=0;
     for(;;){
@@ -261,15 +275,20 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
     S scheduler;
     if(!scheduler.Initialize(*initial,init_tls(0)))return 5;
     int remaining=initial->chain_budget;
-    const auto started=Clock::now();
-    auto now=[&](){return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-started).count());};
+    memory.started=Clock::now();
+    auto now=[&](){return memory.elapsed_ns();};
     RecompHostMem host{};host.user=&memory;host.load=Load;host.store=Store;
     host.excl_load=ExclusiveLoad;host.excl_store=ExclusiveStore;host.clear_excl=ClearExclusive;
     host.excl_load_pair=ExclusiveLoadPair;host.excl_store_pair=ExclusiveStorePair;
+    host.read_cntpct=kart_experimental_cntpct_v1;
     const auto valid_entry=[&](uint64_t pc){return dispatch.Resolve(pc).status==AotDispatch::Status::Found;};
     const auto valid_stack=[&](uint64_t sp){return sp>=16&&!(sp&15)&&memory.allowed(sp-8,8,2);};
     const auto handle_service=[&](unsigned i){
         auto& state=scheduler.threads[i].context;
+        if(state.pending_svc==0x1e){ // GetSystemTick shares the CNTPCT source.
+            state.x[0]=kart_experimental_cntpct_v1(&memory);
+            state.pending_svc=UINT64_MAX;return S::Service::Resume;
+        }
         if(ipc){
             using I=KartRuntime::NativeStorageIpc;
             const auto access=[&](uint64_t address,uint64_t length,unsigned perm)->uint8_t*{
