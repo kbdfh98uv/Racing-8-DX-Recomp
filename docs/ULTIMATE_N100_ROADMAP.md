@@ -111,6 +111,14 @@ or unlowered encodings. It exposes 43 additional unresolved indirect calls;
 the other modules' decoded coverage is unchanged. Default analysis, native
 candidate output and runtime unwinding semantics are unchanged.
 
+The separate `--embedded-roots` option removes the external index dependency
+for the strict offline audit. The four-module comparison recovered all 87,808
+FDE starts, the same 16,801 relocation-validated standard PLT entries, and
+the same 4,663 exception destinations. Decoded coverage and unresolved
+transfers match the indexed exception-entry audit; the default remains
+unchanged. No ABI or native runtime behavior changed.
+
+
 #### Remaining system contracts
 
 The strict audit at `0deab6b` found 64 recognized-but-unlowered slots. [Independent CI at 0deab6b](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48212912689) passed. The remaining work is distinct from ordinary arithmetic:

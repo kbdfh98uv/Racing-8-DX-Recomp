@@ -243,6 +243,28 @@ def recognize_plt(image, start, relocations=None):
     return dict(start=start,pc=start+12,got=got,symbol_index=idx)
 
 
+def discover_plt_roots(image):
+    """Find standard veneers in file-backed text and validate their JUMP_SLOTs.
+
+    Search for the fixed BR X17 fast, then require the same complete
+    four-word and relocation proof as an imported PLT entry. The results
+    seed stub entries, never destinations read from a mutable GOT.
+    """
+    if not any(r['type']==1026 for r in image.relocations):return set()
+    relocations=RelocationIndex(image.relocations)
+    tail=struct.pack('<I',0xd61f0220)
+    roots=set()
+    for seg in image.segments:
+        if 'x' not in seg.flags:continue
+        offset=seg.data.find(tail,12)
+        while offset>=0:
+            start=seg.va+offset-12
+            if start%4==0 and recognize_plt(image,start,relocations) is not None:
+                roots.add(start)
+            offset=seg.data.find(tail,offset+1)
+    return roots
+
+
 # Deliberately small write set for backward address proof. Unknown operations
 # invalidate the proof instead of assuming they preserve a register.
 _ADDRESS_RD_OPS=frozenset((

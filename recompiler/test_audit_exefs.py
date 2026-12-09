@@ -34,6 +34,71 @@ def nso_with_exception_landing_pad(landing=8):
 
 
 class AuditTests(unittest.TestCase):
+    def test_embedded_roots_without_sidecar_preserve_mutable_plt_dispatch(self):
+        raw=nso_with_exception_landing_pad()
+        hdr,ro,rw=bytearray(raw[:0x100]),raw[0x118:0x218],bytearray(raw[0x218:])
+        # No incoming edge reaches this stub; it is recoverable only from
+        # the instruction pattern plus an actual matching JUMP_SLOT.
+        text=raw[0x100:0x118]+struct.pack('<4I',0xd0000010,0xf9406211,0x91030210,0xd61f0220)
+        for off,value in ((0x18,len(text)),(0x60,len(text)),(0x20,0x100+len(text)),
+                          (0x30,0x200+len(text))):
+            struct.pack_into('<I',hdr,off,value)
+        struct.pack_into('<Q',rw,0x88,(1<<32)|1026)
+        hdr[0xa0:0xc0]=hashlib.sha256(text).digest()
+        hdr[0xe0:0x100]=hashlib.sha256(rw).digest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'main').write_bytes(hdr+text+ro+rw)
+            control=audit(root,strict_cfg=True,check_relocations=True)
+            self.assertEqual(control['totals']['decoded_slots'],3)
+            cmd=[sys.executable,str(Path(__file__).with_name('audit_exefs.py')),
+                 '--exefs',tmp,'--strict-cfg','--relocations','--embedded-roots']
+            proc=subprocess.run(cmd,capture_output=True,text=True,timeout=15)
+            self.assertEqual(proc.returncode,1,proc.stderr)
+            report=json.loads(proc.stdout);m=report['modules'][0]
+            self.assertTrue(report['embedded_roots'])
+            self.assertIsNone(m['root_index'])
+            self.assertEqual(m['embedded_roots']['fde']['supported'],1)
+            self.assertEqual(m['embedded_roots']['plt']['supported'],1)
+            self.assertEqual(m['embedded_landing_pads']['added_roots'],1)
+            self.assertEqual(m['fde_range_coverage']['provenance'],
+                             'embedded-fde-ranges-not-code-classification')
+            self.assertEqual(m['coverage']['decoded_slots'],9)
+            self.assertEqual(m['missing_target_counts'],{'indirect':1})
+            self.assertEqual(report['initial_plt_target_counts'],{'initial-decoded':1})
+            self.assertFalse(report['production_ready'])
+
+    def test_embedded_plt_scan_ignores_bytes_without_matching_relocation(self):
+        from inspect_image import Image, Segment
+        from recover_targets import discover_plt_roots
+        code=struct.pack('<4I',0x90000010,0xf9408211,0x91040210,0xd61f0220)
+        for textflags,relocs,want in (
+                ('rx',[dict(target=256,type=1026,symbol_index=1,addend=0)],{0}),
+                ('r',[dict(target=256,type=1026,symbol_index=1,addend=0)],set()),
+                ('rx',[dict(target=256,type=1025,symbol_index=1,addend=0)],set()),
+                ('rx',[dict(target=264,type=1026,symbol_index=1,addend=0)],set()),
+                ('rx',[dict(target=256,type=1026,symbol_index=1,addend=0),
+                       dict(target=8,type=1027,symbol_index=0,addend=0)],set())):
+            with self.subTest(flags=textflags,relocations=relocs):
+                im=Image('NSO0',64,[Segment('text',0,code,len(code),textflags),
+                                    Segment('entry',64,struct.pack('<I',0xd65f03c0),4,'rx'),
+                                    Segment('got',256,bytes(16),16,'rw')])
+                im.symbols=[dict(defined=False,name=''),dict(defined=False,name='imported')]
+                im.relocations=relocs
+                self.assertEqual(discover_plt_roots(im),want)
+
+    def test_embedded_root_source_rejects_external_or_invalid_inputs(self):
+        from inspect_image import ImageError
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'main').write_bytes(nso())
+            with self.assertRaisesRegex(ImageError,'cannot be combined'):
+                audit(root,root_index=root,embedded_roots=True)
+            with self.assertRaisesRegex(ImageError,'cannot be combined'):
+                audit(root,root_policy='all',embedded_roots=True)
+            r=audit(root,embedded_roots=True)
+            self.assertEqual(r['modules_error'],1)
+            self.assertIn('eh_frame_hdr',r['modules'][0]['error'])
+            self.assertEqual(audit(root)['modules_error'],0)
+
     def test_opt_in_embedded_landing_pads_add_independent_roots(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

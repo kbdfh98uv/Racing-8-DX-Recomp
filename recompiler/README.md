@@ -246,6 +246,15 @@ candidate roots. A malformed record or range mismatch fails that module's
 opt-in audit. The default is unchanged. This only audits reachability;
 it does not add an exception unwinder or enable these roots in native bundles.
 
+Use `--embedded-roots` instead of the external index to audit supported NSOs
+directly. This reads the embedded FDE starts and landing pads and scans
+file-backed executable bytes for complete standard PLT stubs backed by a valid
+JUMP_SLOT relocation. It does not turn mutable GOT loads into resolved branches
+or import inferred-only function hints. Unsupported unwind metadata is a module
+analysis error in this opt-in mode. Leave the option off for the existing
+default or use the external index for an independent cross-check.
+
+
 
 `build_bundle.py --root-index /private/archive/inputs` uses the same default
 FDE-marked function and validated PLT hints in the native build. It checks the
