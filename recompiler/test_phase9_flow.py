@@ -108,4 +108,78 @@ class FlowTests(unittest.TestCase):
         image.relocations=[dict(target=8,type=1027,symbol_index=0,addend=0)]
         self.assertFalse(discover(image)['inline_link_literals'])
 
+    @staticmethod
+    def branched_inline_fixture(branch=0xb4000061,second_link=0xd63f0060,relocate=False):
+        # Prefix consumes LR, then CBZ X1 selects one of two link writers.
+        # One arm uses a direct BL to a leaf and the other an indirect BLR.
+        words=[0x94000002,0x100,0xb94003c0,0x93407c00,0x8b1e0000,
+               branch,0x94000005,0xd4000021,second_link,0xd4000041,
+               0x14000000,0xd65f03c0]
+        code=struct.pack('<'+'I'*len(words),*words)
+        im=Image('ELF64',0,[Segment('text',0,code,len(code),'rx'),
+                            Segment('data',0x100,bytes(16),16,'r')])
+        if relocate:im.relocations=[dict(target=20,type=1027,symbol_index=0,addend=0)]
+        return im
+
+    def test_inline_literal_all_forward_arms_overwrite_link(self):
+        for branch in (0xb4000061,0x54000060,0x36000061):
+            with self.subTest(branch=branch):
+                im=self.branched_inline_fixture(branch)
+                _,g=generate(im)
+                self.assertEqual(g['inline_link_literals'],
+                    [dict(pc=0,literal=4,address=0x104,link_overwrite_sites=[24,32])])
+                self.assertNotIn(4,[i['pc'] for i in g['instructions']])
+                self.assertIn(dict(pc=32,target=None,kind='indirect_call'),g['unresolved'])
+                self.assertIn(4,[i['pc'] for i in discover(im,extra_roots=(4,))['instructions']])
+
+    def test_inline_literal_forward_arms_may_converge(self):
+        im=self.branched_inline_fixture()
+        data=bytearray(im.segments[0].data)
+        struct.pack_into('<I',data,24,0x14000002) # B to the other arm's BLR
+        shared=Image('ELF64',0,[Segment('text',0,bytes(data),len(data),'rx'),im.segments[1]])
+        g=discover(shared)
+        self.assertEqual(g['inline_link_literals'],
+                         [dict(pc=0,literal=4,address=0x104,link_overwritten_at=32)])
+        self.assertIn(32,[i['pc'] for i in g['instructions']])
+        self.assertNotIn(4,[i['pc'] for i in g['instructions']])
+
+    def test_inline_literal_both_arms_execute_as_native_code(self):
+        import ctypes as C
+        import tempfile
+        from test_narrow_prefetch import BASE, CCS, MASK, compiled
+        from test_emit_c import Context
+        im=self.branched_inline_fixture()
+        code,_=generate(im)
+        mem=C.create_string_buffer(im.segments[0].data)
+        for cc in CCS:
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                native=compiled(tmp,cc,code)
+                for selector,svc,link in ((1,1,28),(0,2,36)):
+                    c=Context();c.pc=BASE;c.x[1]=selector;c.x[3]=BASE+44
+                    c.mem=C.addressof(mem);c.mem_size=C.sizeof(mem);c.mem_base_vaddr=BASE
+                    c.pending_svc=MASK;c.chain_budget=16
+                    for _ in range(8):
+                        native.recomp_image_run_slice(C.byref(c))
+                        if c.pending_svc!=MASK or c.halted:break
+                    self.assertEqual((c.pending_svc,c.x[30],c.x[0],c.pc,c.halted),
+                                     (svc,BASE+link,BASE+0x104,BASE+link+4,0))
+
+    def test_inline_literal_fails_closed_if_one_arm_can_escape_or_loop(self):
+        # Preserve the old return edge if just one arm can escape with LR,
+        # targets it, cycles, has unstable code, or branches beyond the window.
+        variants=(self.branched_inline_fixture(second_link=0xd61f0060), # BR X3
+                  self.branched_inline_fixture(second_link=0xd63f03c0), # BLR LR
+                  self.branched_inline_fixture(second_link=0xd65f03c0), # RET
+                  self.branched_inline_fixture(second_link=0x17fffffd), # B back to CBZ
+                  self.branched_inline_fixture(second_link=0x17fffff9), # B to literal
+                  self.branched_inline_fixture(branch=0xb400007e), # CBZ LR
+                  self.branched_inline_fixture(branch=0xb4000201), # outside region
+                  self.branched_inline_fixture(relocate=True))
+        for i,im in enumerate(variants):
+            with self.subTest(variant=i):
+                g=discover(im)
+                self.assertFalse(g['inline_link_literals'])
+                self.assertIn(4,[i['pc'] for i in g['instructions']])
+                self.assertEqual(g['unsupported'],1)
+
 if __name__=='__main__':unittest.main()

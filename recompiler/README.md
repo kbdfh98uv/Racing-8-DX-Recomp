@@ -371,7 +371,10 @@ the opcode. Unknown encoding still stops discovery. The native emitter rejects
 both categories. The report distinguishes these counts; no runtime interpreter
 or newly implemented instruction semantics is implied. A narrowly proven inline
 BL+8 link-literal pattern suppresses its artificial return edge, not the actual
-link write; alternate known entry into the literal is still decoded.
+link write. The short forward-only proof accepts conditional paths only if
+every arm overwrites the link register before it can escape. A possible
+indirect tail transfer, backward branch, relocation or LR escape preserves
+the edge; any independently discovered entry into the literal is still decoded.
 
 ```sh
 python3 recompiler/audit_exefs.py --exefs /private/archive/original_exefs \
