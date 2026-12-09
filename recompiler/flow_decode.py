@@ -10,15 +10,21 @@ from aarch64 import Instruction, decode
 # Restricted forms verified independently with an AArch64 assembler/disassembler.
 # Unspecified arrangements and reserved encodings still stop discovery.
 _MORE_FIXED={
-    0x4c408c00:'LD2_2D',0x4c408000:'LD2_16B',
-    0x0c000800:'ST4_2S',
-    0x0c408800:'LD2_2S',
     0x0ea1b800:'FCVTZS_2S',0x2ea1b800:'FCVTZU_2S',
     0x4ea1b800:'FCVTZS_4S',0x6ea1b800:'FCVTZU_4S',
     0x4ee1b800:'FCVTZS_2D',0x6ee1b800:'FCVTZU_2D',
 }
 
 def known_fallthrough(w):
+    # Legal LD2/ST4 SP forms: retain fallthrough without claiming lowering.
+    if w&0xbfe003e0 in (0x0c4003e0,0x0cc003e0,0x0c0003e0,0x0c8003e0):
+        op=(w>>12)&15
+        load=bool(w&(1<<22))
+        if ((w&(1<<23) or not w&0x1f0000) and
+                (w&(1<<30) or w&0xc00!=0xc00)):
+            if op==8 and load:return 'LD2_SP'
+            if op==0 and not load:return 'ST4_SP'
+
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
     if w==0xd5033f9f:return 'DSB_SY'
     if w&0xffc003e0==0xf98003e0 and w&31 in (0,3,16,19):return 'PRFM_UNSIGNED'

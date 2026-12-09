@@ -292,8 +292,10 @@ def lower(ins):
                 for i in range(count):
                     r=(rt+i)&31
                     out.append(f'c->vreg[{r}][0]=lo{i};c->vreg[{r}][1]=hi{i};')
-        elif kind=='st2':
-            out.append(f'if(!aot_store_interleaved_pair(c,address,{rt},{size},{o["lane"]})){{return;}}')
+        elif kind=='ld2':
+            out.append(f'if(!aot_load_interleaved_pair(c,address,{rt},{size},{o["lane"]})){{return;}}')
+        elif kind in ('st2','st4'):
+            out.append(f'if(!aot_store_interleaved(c,address,{rt},{size},{o["lane"]},{count})){{return;}}')
         elif o['load']:
             out.append(f'uint64_t lane=aot_load(c,address,{size});if(c->halted)return;')
             if kind=='lane':out.append(f'aot_set_lane(c->vreg[{rt}],{size},{o["index"]},lane);')

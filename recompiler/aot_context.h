@@ -1661,7 +1661,7 @@ static inline unsigned aot_fm_layout(uint32_t bits,uint32_t stride,uint64_t mask
 static inline const uint8_t* aot_fm_read_span(const GuestContext*c,uint64_t va,unsigned size) {
     if(!c->host_mem||!c->fm_table||!c->fm_limit||c->fm_limit>AOT_FM_LIMIT||
        (c->fm_limit&4095)||((uintptr_t)c->fm_table&7)||va>=c->fm_limit)return NULL;
-    if(!(size==1||size==2||size==4||size==8||size==16)||(va&4095)>4096u-size)return NULL;
+    if(!(size==1||size==2||size==4||size==8||size==16||size==32)||(va&4095)>4096u-size)return NULL;
     const uint64_t offset=(va>>AOT_FM_PAGE_BITS)<<AOT_FM_STRIDE_LOG2;
     const uint64_t raw=__atomic_load_n((const uint64_t*)(c->fm_table+offset),__ATOMIC_RELAXED);
     const uintptr_t bias=(uintptr_t)(raw&AOT_FM_PTR_MASK);
@@ -1781,16 +1781,40 @@ static inline void aot_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t
     if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||addr-c->mem_base_vaddr>c->mem_size-size){c->halted=2;return;}
     memcpy(c->mem+(addr-c->mem_base_vaddr),&value,size);
 }
-/* ST2 writes lane 0 of both registers, then lane 1, and so on.
- * Keep element-sized accesses (including callbacks), preserve a successfully
- * written prefix on a fault, and let the caller commit writeback on success. */
-static inline int aot_store_interleaved_pair(GuestContext*c,uint64_t addr,unsigned rt,
-                                             unsigned total,unsigned lane) {
+/* LD2 commits each lane in memory order. Only a proven wholly readable FM1
+ * page can bypass the ordered fault/callback path. */
+static inline int aot_load_interleaved_pair(GuestContext*c,uint64_t addr,unsigned rt,
+                                            unsigned total,unsigned lane) {
     const unsigned next=(rt+1)&31;
+    const uint8_t* p=aot_fm_read_span(c,addr,2*total);
+    if(p){
+        uint64_t a[2]={0,0},b[2]={0,0};
+        for(unsigned i=0;i<total/lane;++i){
+            memcpy((uint8_t*)a+i*lane,p+2*i*lane,lane);
+            memcpy((uint8_t*)b+i*lane,p+(2*i+1)*lane,lane);
+        }
+        memcpy(c->vreg[rt],a,sizeof a);
+        memcpy(c->vreg[next],b,sizeof b);
+        return 1;
+    }
     for(unsigned i=0;i<total/lane;++i){
-        aot_store(c,addr,lane,aot_lane(c->vreg[rt],lane,i));if(c->halted)return 0;
-        aot_store(c,addr+lane,lane,aot_lane(c->vreg[next],lane,i));if(c->halted)return 0;
+        uint64_t a=aot_load(c,addr,lane);if(c->halted)return 0;
+        aot_set_lane(c->vreg[rt],lane,i,a);
+        if(total==8)c->vreg[rt][1]=0;
+        uint64_t b=aot_load(c,addr+lane,lane);if(c->halted)return 0;
+        aot_set_lane(c->vreg[next],lane,i,b);
+        if(total==8)c->vreg[next][1]=0;
         addr+=2*lane;
+    }
+    return 1;
+}
+/* ST2/ST4 write the first lane of each register, then the second lane,
+ * etc. Preserve an already-written prefix when an element faults. */
+static inline int aot_store_interleaved(GuestContext*c,uint64_t addr,unsigned rt,
+                                       unsigned total,unsigned lane,unsigned count) {
+    for(unsigned i=0;i<total/lane;++i)for(unsigned j=0;j<count;++j){
+        aot_store(c,addr,lane,aot_lane(c->vreg[(rt+j)&31],lane,i));if(c->halted)return 0;
+        addr+=lane;
     }
     return 1;
 }
