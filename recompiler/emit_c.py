@@ -442,25 +442,43 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
     return ' '.join(out)
 
 def compact_entries(code,instructions):
-    """Use contiguous PC runs and parallel tables when they reduce footprint.
+    """Choose the smallest sparse or run table on the x86-64 host ABI.
 
-    No dense allocation across holes, no assumption that ELF VAs fit in 32 bits.
-    Keep the old sparse representation for fragmented or very small images.
+    Guest and rebased addresses stay 64-bit. Only stored image-relative PCs
+    can be narrow, and only if every entry fits. Never allocate across holes.
     """
     count=len(instructions)
-    if count<8 or count>0xffffffff:return code
+    narrow=bool(count and instructions[-1]['pc']<=0xffffffff)
+    sparse_decl='typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;'
+    start=code.index(sparse_decl)
+    # Sparse: 16/PC with a u32 PC, otherwise 24. Split data: 12/PC
+    # plus 12 or 16 per run. Choose sparse on ties (one search, one table).
+    run_bytes=12 if narrow else 16
+    available_bytes=((16 if narrow else 24)-12)*count
     runs=[]
-    for i,ins in enumerate(instructions):
-        pc=ins['pc']
-        if runs and pc==runs[-1][0]+4*runs[-1][2]:
-            runs[-1][2]+=1
-        else:runs.append([pc,i,1])
-    # Entry: 24 bytes (u64, pointer, u32, padding). Compact: 12/PC +
-    # 16/run. Strictly smaller, excluding fixed lookup function code.
-    if 12*count+16*len(runs)>=24*count:return code
-    start=code.index('typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;')
+    if 8<=count<=0xffffffff:
+        for i,ins in enumerate(instructions):
+            pc=ins['pc']
+            if runs and pc==runs[-1][0]+4*runs[-1][2]:
+                runs[-1][2]+=1
+            else:
+                if (len(runs)+1)*run_bytes>=available_bytes:
+                    runs.clear()
+                    break # Further runs cannot make this layout smaller.
+                runs.append([pc,i,1])
+    if not runs:
+        if narrow:
+            code[start]='typedef struct {uint32_t pc,word;Block fn;} Entry;'
+            end=code.index('};',start)
+            require(end==start+2+count,'narrow sparse table emission mismatch')
+            for j,ins in enumerate(instructions,start+2):
+                code[j]=f'    {{{u(ins["pc"])},UINT32_C({ins["word"]}),{function(ins["pc"])}}},'
+            last='entries[sizeof(entries)/sizeof(entries[0])-1].pc'
+            code=[line.replace(last+'+4','(uint64_t)'+last+'+4') for line in code]
+        return code
     end=code.index('};',start)
-    tables=['typedef struct {uint64_t pc;uint32_t first,count;} PcRun;',
+    pc_type='uint32_t' if narrow else 'uint64_t'
+    tables=[f'typedef struct {{{pc_type} pc;uint32_t first,count;}} PcRun;',
             'static const PcRun pc_runs[]={']
     tables.extend(f'    {{{u(pc)},{first}u,{n}u}},' for pc,first,n in runs)
     tables.extend(('};','static const Block entry_functions[]={'))

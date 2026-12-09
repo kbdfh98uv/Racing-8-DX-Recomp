@@ -85,6 +85,62 @@ class NativePerformanceTests(unittest.TestCase):
                 self.assertTrue(verify(buf,0,128));self.assertFalse(verify(buf,0,127))
                 buf[64]=bytes([buf[64][0]^1]);self.assertFalse(verify(buf,0,128))
 
+    def test_dispatch_table_width_and_address_boundary(self):
+        # Build genuine native libraries around the last aligned u32 offset.
+        # Two-instruction runs favor sparse storage, while a single dense run
+        # favors split storage. Also cover the address that cannot be narrowed.
+        nop,ret,unused=0xd503201f,0xd65f03c0,0xffffffff
+        layouts=((0xffffffbc,[nop,ret,unused]*5+[nop,ret],
+                  [0,12,24,36,48,60],16,16*12,False),
+                 (0xffffffc0,[nop]*15+[ret],[0],12,12*16+12,True),
+                 (0x100000000,[ret,unused]*7+[ret],list(range(0,64,8)),24,24*8,False))
+        for start,words,offsets,row_bytes,table_bytes,split in layouts:
+            raw=struct.pack('<'+'I'*len(words),*words)
+            im=Image('ELF64',start,[Segment('text',start,raw,len(raw),'rx')])
+            code,graph=generate(im,roots=[start+off for off in offsets])
+            legacy,_=generate(im,roots=[start+off for off in offsets],compact_dispatch=False)
+            known={i['pc']-start for i in graph['instructions']}
+            end=start+max(known)+4
+            self.assertEqual('static const PcRun pc_runs[]' in code,split)
+            expr='sizeof(pc_runs)+sizeof(entry_functions)+sizeof(entry_words)' if split else 'sizeof(entries)'
+            kind='PcRun' if split else 'Entry'
+            code+=f'API size_t test_metadata_bytes(void){{return {expr};}}\n'
+            code+=f'API size_t test_row_bytes(void){{return sizeof({kind});}}\n'
+            for cc in ('gcc','clang'):
+                if not shutil.which(cc):continue
+                with self.subTest(cc=cc,start=start),tempfile.TemporaryDirectory() as tmp:
+                    p=Path(tmp)
+                    libs=[compile_source(p/'new',cc,code,'new.so'),
+                          compile_source(p/'old',cc,legacy,'old.so')]
+                    for function,expected in ((libs[0].test_row_bytes,row_bytes),
+                                              (libs[0].test_metadata_bytes,table_bytes)):
+                        function.restype=C.c_size_t
+                        self.assertEqual(function(),expected)
+                    for lib in libs:
+                        buf=C.create_string_buffer(raw)
+                        verify=lib.kart_aot_experimental_verify_v1
+                        verify.argtypes=[C.c_void_p,U64,U64]
+                        self.assertTrue(verify(buf,start,len(raw)))
+                        self.assertFalse(verify(buf,start,len(raw)-1))
+                        buf[max(known)+3]=b'\x00'
+                        self.assertFalse(verify(buf,start,len(raw)))
+                        guard=lib.recomp_image_guard_gen_v1
+                        guard.argtypes=[C.c_uint,C.POINTER(U64),C.POINTER(U64),C.POINTER(C.c_void_p)]
+                        guard.restype=C.c_void_p
+                        for base in (0x7000,0x200000000):
+                            lib.recomp_image_set_base(base)
+                            for off in range(-4,len(raw)+5):
+                                self.assertEqual(bool(lib.recomp_image_lookup(base+start+off)),off in known,(base,off))
+                            for pc in (base-4,base+start+(1<<32),base+start-(1<<32)):
+                                if pc>=0:self.assertFalse(lib.recomp_image_lookup(pc))
+                            c=Context();c.pc=base+end-4;c.x[30]=0x4000
+                            c.chain_budget=1;c.pending_svc=(1<<64)-1
+                            lib.recomp_image_run_slice(C.byref(c))
+                            self.assertEqual((c.pc,c.chain_budget,c.halted),(0x4000,0,0))
+                        lo=U64();hi=U64();ptr=C.c_void_p()
+                        self.assertTrue(guard(2,C.byref(lo),C.byref(hi),C.byref(ptr)))
+                        self.assertEqual((lo.value,hi.value),(start,end))
+
     def test_vector_compare_zero_native(self):
         from cfg import coverage_summary,discover
         forms=[];words=[]

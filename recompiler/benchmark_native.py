@@ -85,7 +85,7 @@ def run(cc):
             subprocess.run([cc,*flags,str(p/'image.c'),str(p/'bench.c'),'-o',str(p/'bench')],check=True,timeout=180)
             results[name]={'compile_seconds':round(time.perf_counter()-start,3),
                            'native_file_bytes':(p/'bench').stat().st_size,
-                           'dispatch_metadata_bytes':(12*577+16 if compact else 24*577)}
+                           'dispatch_metadata_bytes':(12*577+12 if compact else 24*577)}
         for name,_,_,_ in variants:
             rows=[list(map(int,x.split())) for x in subprocess.check_output([str(root/name/'bench')],text=True,timeout=120).splitlines()]
             assert len(rows)==7 and all(len(x)==6 and x[3:]==rows[0][3:] for x in rows)
