@@ -3,7 +3,7 @@ import io
 import struct
 import unittest
 import zipfile
-from audit_dossier import direct_target, plt_got, read, unique
+from audit_dossier import compare_cfg, direct_target, plt_got, read, unique
 
 
 class DossierEvidenceTests(unittest.TestCase):
@@ -30,6 +30,23 @@ class DossierEvidenceTests(unittest.TestCase):
         self.assertEqual(unique([(1, 'a'), (2, 'b')]), {1: 'a', 2: 'b'})
         with self.assertRaises(ValueError):
             unique([(1, 'a'), (1, 'a')])
+
+    def test_cfg_comparison_preserves_missing_mismatched_and_unlowered(self):
+        digests = {'main': 'a', 'sdk': 'b'}
+        report = dict(format='kart-exefs-audit-1', strict_cfg=True,
+                      relocation_preflight={'status': 'validated'}, modules_error=0,
+                      modules=[dict(name=k, input_sha256=v, status='blocked') for k, v in digests.items()],
+                      initial_plt_targets=[dict(module='main', pc=0, target_module='sdk', target_pc=4, target_lowering='supported'),
+                                           dict(module='main', pc=4, target_module='sdk', target_pc=8, target_lowering='unlowered'),
+                                           dict(module='main', pc=8, target_module='sdk', target_pc=20, target_lowering='supported')])
+        expected = {0: ('sdk', 4), 4: ('sdk', 8), 8: ('sdk', 12), 12: ('sdk', 16)}
+        self.assertEqual(compare_cfg(report, digests, expected), dict(supported=1, unlowered=1,
+                         initial_target_mismatch=1, missing_site=1))
+        with self.assertRaises(ValueError):
+            compare_cfg(report, {'main': 'wrong', 'sdk': 'b'}, expected)
+        report['strict_cfg'] = False
+        with self.assertRaises(ValueError):
+            compare_cfg(report, digests, expected)
 
     def test_archive_size_and_missing_member(self):
         with zipfile.ZipFile(io.BytesIO(), 'w') as z:
