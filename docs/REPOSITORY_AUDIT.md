@@ -41,4 +41,4 @@ Verified historical runs: [independent HEAD](https://github.com/kbdfh98uv/Racing
 
 ## Decisions
 
-Preserve all engine/runtime code and historical evidence. Keep patch filenames/order because they are build and stamp inputs. Phase 09 only active implementation; phase 07 certification deferred, phase 18–20 pending. No new FPS claims. Remaining gates: exact-source private CFG audit, dispatch/data classification, Windows equivalence, provenance and real N100 acceptance.
+Preserve all engine/runtime code and historical evidence. Keep patch filenames/order because they are build and stamp inputs. Phase 09 only active implementation; phase 07 certification deferred, phase 18–20 pending. No new FPS claims. Remaining gates: exact-source private CFG audit, dispatch/data classification, Windows equivalence, provenance and real-device acceptance.
