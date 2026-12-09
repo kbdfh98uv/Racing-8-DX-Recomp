@@ -30,7 +30,8 @@ struct Fixture {
     SetupInputs in;
     DataLayout layout;
     BuilderPaths paths;
-    Fixture(const QString& updateName = "update.nsp") {
+    Fixture(const QString& updateName = "update.nsp",
+            const QString& temporaryTemplate = QDir::tempPath() + "/mk8dx-XXXXXX") : dir(temporaryTemplate) {
         Write(dir.filePath("in/base.nsp"), "B");
         Write(dir.filePath("in/" + updateName), "U");
         Write(dir.filePath("in/prod.keys"), "header_key = 00\naes_kek_generation_source = 00\nkey_area_key_application_source = 00\n"
@@ -41,7 +42,7 @@ struct Fixture {
         paths.exporter = dir.filePath("exporter.sh");
         Write(paths.exporter,
               "#!/bin/sh\n"
-              "if [ \"$1\" = --info ]; then case \"$2\" in\n"
+              "if [ \"$1\" = --info ]; then case \"${2##*/}\" in\n"
               "  *base*) echo '{\"titleId\":\"0100152000022000\",\"version\":0,\"aarch64\":true,\"hasProgram\":true,\"error\":\"\"}';;\n"
               "  *old*) echo '{\"titleId\":\"0100152000022800\",\"version\":1245184,\"aarch64\":false,\"hasProgram\":true,\"error\":\"\"}';;\n"
               "  *) echo '{\"titleId\":\"0100152000022800\",\"version\":1310720,\"aarch64\":true,\"hasProgram\":true,\"error\":\"\"}';; esac; exit 0; fi\n"
@@ -99,7 +100,8 @@ private slots:
     }
     void aGoodRunExportsBuildsVerifiesAndStamps() {
         NEEDS_SH();
-        Fixture f;
+        // Parent path names must not decide the fake exporter content type.
+        Fixture f("update.nsp", QDir::tempPath() + "/old-base-parent-XXXXXX");
         QList<int> marks;
         const auto r = RunSetupPipeline(f.in, f.layout, f.paths, [&](int permille, const QString&) { marks << permille; }, nullptr, {0, 0});
         QVERIFY2(r.ok, qPrintable(r.message));
