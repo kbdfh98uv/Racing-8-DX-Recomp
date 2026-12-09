@@ -19,7 +19,8 @@ def page_windows(runs, run_bytes):
     first = starts[0] >> PAGE_SHIFT
     last = (runs[-1][0] + 4 * (runs[-1][2] - 1)) >> PAGE_SHIFT
     pages = last - first + 1
-    if pages > 131072 or pages * 8 > len(runs) * run_bytes:
+    page_bytes = 4 if len(runs) <= 0xffff else 8
+    if pages > 131072 or pages * page_bytes > len(runs) * run_bytes:
         return None
     return first, [(max(0, bisect_right(starts, p << PAGE_SHIFT) - 1),
                     bisect_left(starts, (p + 1) << PAGE_SHIFT))
