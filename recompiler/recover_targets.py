@@ -567,7 +567,8 @@ def _first_read_storage(image, load, seen, predecessors, roots, relocations):
 
 def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64, *,
                     register=None, inspect_base=True, double_read_storage=None,
-                    double_read_base_origins=None, _load_evidence=None, _base_diagnostic=False):
+                    double_read_base_origins=None, double_read_relocated_bases=None, _load_evidence=None,
+                    _base_diagnostic=False, _base_storage=None):
     """Diagnostic provenance, not a proof of a dynamic branch destination.
 
     Follow exact register copies along a single predecessor path. A load
@@ -605,6 +606,17 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
                 if address is not None and address%8==0:
                     matches=relocations.overlap(address,8)
                     if len(matches)==1 and matches[0]['target']==address and matches[0]['type'] in (257,1025,1026,1027):
+                        if _base_storage is not None:
+                            if relocated_readonly_pointer(image,address,relocations) is not None:
+                                storage='readonly-local-pointer'
+                            elif _readonly_backed(image,address,8):
+                                storage='readonly-without-local-proof'
+                            elif any('w' in s.flags and s.va<=address and address+8<=s.va+s.memsz
+                                     for s in image.segments):
+                                storage='writable-mapped'
+                            else:
+                                storage='other-without-readonly-backing'
+                            _base_storage[storage]+=1
                         return 'relocated-slot'
                 # A double load is compatible with an object/vtable lookup,
                 # but also with many unrelated data structures. Do not infer
@@ -627,7 +639,8 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
                                     # to a load, call result, or register at a join.
                                     origin=indirect_origin(image,first_pc,seen,predecessors,roots,relocations,
                                         budget=budget,register=first_operands['rn'],
-                                        inspect_base=False,_base_diagnostic=True)
+                                        inspect_base=False,_base_diagnostic=True,
+                                        _base_storage=double_read_relocated_bases)
                                     double_read_base_origins[origin]+=1
                             return 'double-memory-loaded'
                 return 'memory-loaded'

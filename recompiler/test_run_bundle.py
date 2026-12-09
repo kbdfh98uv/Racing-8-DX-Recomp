@@ -47,6 +47,56 @@ class RunnerTests(unittest.TestCase):
             c=b.context(budget=5);c.x[2]=rtld.bias+0x1800
             self.assertEqual(b.run(c),3) # unmapped gap must fault
             self.assertEqual(c.pc,rtld.bias+8)
+    def test_mutable_three_load_call_rechecks_native_destination(self):
+        # MOV X19,LR; LDR X1,[X2]; LDR X1,[X1]; LDR X1,[X1];
+        # BLR X1; RET X19. The last guest slot is relocated to the other
+        # module at startup, but no pointer in the chain is a static proof.
+        words=(0x14000002,0x1000,0xaa1e03f3,0xf9400041,
+               0xf9400021,0xf9400021,0xd63f0020,0xd65f0260)
+        text=struct.pack('<8I',*words)
+        raw=bytearray(fixture(words[:4],undefined=True))
+        raw[256:272]=text
+        for offset in (0x18,0x60):struct.pack_into('<I',raw,offset,len(text))
+        for offset in (0x20,0x30):
+            original,=struct.unpack_from('<I',raw,offset)
+            struct.pack_into('<I',raw,offset,original+len(text)-16)
+        raw[0xa0:0xc0]=hashlib.sha256(text).digest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
+            (exefs/'rtld').write_bytes(raw)
+            (exefs/'main').write_bytes(nso())
+            build(exefs,root/'bundle');compile_runner(root/'runner.so')
+            b=Bundle(exefs,root/'bundle',root/'runner.so')
+            source,dest=b.maps
+            first=source.bias+0x2080
+            second=source.bias+0x2088
+            last=source.bias+0x20c0
+            struct.pack_into('<QQ',b.memory,first-b.base,second,last)
+            self.assertEqual(struct.unpack_from('<Q',b.memory,last-b.base)[0],dest.bias+8)
+
+            def run():
+                c=b.context(budget=16);c.x[2]=first;c.x[0]=99
+                return b.run(c),c
+
+            result,c=run()
+            self.assertEqual((result,c.x[0]),(1,42))
+            self.assertEqual(c.x[30],source.bias+28)
+            # Retarget the same slot to the destination's native RET.
+            # MOVZ at +8 must not run again via a cached initial pointer.
+            struct.pack_into('<Q',b.memory,last-b.base,dest.bias+12)
+            result,c=run()
+            self.assertEqual((result,c.x[0]),(1,99))
+            self.assertEqual(c.x[30],source.bias+28)
+
+            # Immutable-looking metadata inside text, an unaligned native
+            # address and a readable data word are all non-native entries.
+            for invalid in (dest.bias+4,dest.bias+9,last):
+                with self.subTest(target=invalid-dest.bias):
+                    struct.pack_into('<Q',b.memory,last-b.base,invalid)
+                    result,c=run()
+                    self.assertEqual((result,c.pc,c.x[0],c.chain_budget),(4,invalid,99,10))
+                    self.assertEqual(c.x[30],source.bias+28)
+
     def test_unresolved_import(self):
         with self.assertRaises(ImageError):
             prepare([('main',parse(fixture((0x14000002,0x1000,0xd2800540,0xd65f03c0),True)))])

@@ -397,7 +397,10 @@ loads, the supplemental `double_read_unproven_base_origins` histogram
 partitions the first-load addresses that lack a static base proof. The
 bounded trace distinguishes observations such as a call boundary, a join,
 an earlier load, or an SP-derived address without assigning pointer values,
-inferring object types, or changing reachability. The private
+inferring object types, or changing reachability. For relocation-backed
+bases, `double_read_relocated_base_storage` distinguishes writable mappings
+from immutable local pointers. An immutable first pointer alone does not
+prove later dereferences. The private
 `initial_plt_target_lowering_counts` splits executable initial PLT targets
 into supported, known unlowered, unknown and not decoded. A supported slot
 does not establish native module readiness or resolve the mutable branch.

@@ -621,6 +621,24 @@ class Phase9TargetTests(unittest.TestCase):
                 self.assertNotIn('double_read_unproven_base_origins',plain)
                 self.assertIn(dict(pc=start+8,target=None,kind='indirect'),plain['unresolved'])
 
+    def test_relocated_base_probe_distinguishes_writable_and_immutable_slots(self):
+        # ADR X4,0x100; LDR X0,[X4]; LDR X1,[X0]; LDR X3,[X1,#16]; BR X3.
+        words=[0x10000804,0xf9400080,0xf9400001,0xf9400823,0xd61f0060]
+        for flags,typ,index,expected in (
+            ('rw',1027,0,'writable-mapped'),
+            ('r',1027,0,'readonly-local-pointer'),
+            ('r',1025,1,'readonly-without-local-proof'),
+        ):
+            with self.subTest(expected=expected):
+                image=fixture(words);image.segments[1].flags=flags
+                image.relocations=[dict(target=0x100,type=typ,symbol_index=index,addend=0x108)]
+                graph=discover(image,diagnostics=True)
+                self.assertEqual(graph['double_read_unproven_base_origins'],{'relocated-slot':1})
+                self.assertEqual(graph['double_read_relocated_base_storage'],{expected:1})
+                self.assertFalse(graph['recovered_indirect'])
+                self.assertFalse(graph['recovered_target_sets'])
+                self.assertIn(dict(pc=16,target=None,kind='indirect'),graph['unresolved'])
+
     def test_indirect_origin_diagnostics_are_not_resolution(self):
         # ADR X1,0x100; LDR X3,[X1]; MOV X5,X3; BR X5.
         code=struct.pack('<4I',0x10000801,0xf9400023,0xaa0303e5,0xd61f00a0)

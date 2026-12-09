@@ -334,6 +334,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                                 branch_to_entry_candidates=graph['branch_to_entry_candidates'],
                                 indirect_origin_counts=graph['indirect_origin_counts'],
                                 double_read_first_storage=graph['double_read_first_storage'],
+                                double_read_relocated_base_storage=graph['double_read_relocated_base_storage'],
                                 double_read_unproven_base_origins=graph['double_read_unproven_base_origins'],
                                 indirect_sites=graph['indirect_sites'],unknown_evidence=unknown,
                                 fde_gap_inventory=gaps,
