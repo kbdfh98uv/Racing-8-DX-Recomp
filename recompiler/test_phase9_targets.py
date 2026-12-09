@@ -777,6 +777,42 @@ class Phase9TargetTests(unittest.TestCase):
             with self.subTest(first=first,second=second,flags=flags):
                 self.assertEqual(discover(make(first,second,flags)[0])['recovered_switches'],[])
 
+    def test_scheduled_compact_switch_proves_late_code_base(self):
+        for halfword in (False,True):
+            far=0x438 if halfword else 56
+            # CMP; FADD; B.HI default; ADR X1,table; LDRB/H W3,indexed;
+            # ADR X4,first case; unrelated write; ADD X3,X4,W3,UXTW #2;
+            # FADD S3,S2,S3; BR X3. The base appears after the table read.
+            words=[0x7100081f,0x1e232840,0x540001c8,0x10003fa1,
+                   0x78605823 if halfword else 0x38604823,0x100000a4,
+                   0x9ac20842,0x8b234883,0x1e232843,0xd61f0060]
+            words.extend([0xffffffff]*(max(64,far)//4+2-len(words)))
+            for pc,value in ((40,1),(48,2),(far,3),(64,77)):
+                words[pc//4:pc//4+2]=[0xd2800000|(value<<5),0xd65f03c0]
+            offsets=(0,2,(far-40)//4)
+            data=struct.pack('<HHH',*offsets) if halfword else bytes(offsets)
+            def make(ws=words,table=data,flags='r'):
+                raw=struct.pack('<'+'I'*len(ws),*ws)
+                return Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                         Segment('table',0x800,table,len(table),flags)])
+            with self.subTest(halfword=halfword):
+                expected=[dict(pc=36,targets=[40,48,far])]
+                self.assertEqual(discover(make())['recovered_switches'],expected)
+                self.assertFalse(discover(make(),extra_roots=(20,))['recovered_switches'])
+                self.assertFalse(discover(make(table=data[:-1]))['recovered_switches'])
+                self.assertFalse(discover(make(flags='rw'))['recovered_switches'])
+                for pos,word in ((5,0x100000a3), # ADR clobbers loaded offset
+                                 (6,0x9ac20844), # UDIV clobbers code base
+                                 (7,0x8b234483)): # wrong offset scale
+                    wrong=words.copy();wrong[pos]=word
+                    self.assertFalse(discover(make(wrong))['recovered_switches'])
+                updated=words.copy()
+                updated[5]=0x10000084 # ADR X4,36
+                updated[6]=0x91001084 # ADD X4,X4,#4
+                self.assertEqual(discover(make(updated))['recovered_switches'],expected)
+                im=make();im.relocations=[dict(target=0x800,type=1027,symbol_index=0,addend=0)]
+                self.assertFalse(discover(im)['recovered_switches'])
+
     def test_noncontiguous_guarded_switch(self):
         # CMP W0,#2; B.HI case1; B table; two unrelated words;
         # ADRP X1,0; MOV W4,W0; ADD X1,X1,#256;

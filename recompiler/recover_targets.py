@@ -785,17 +785,17 @@ def _switch_value_survives(ins, *regs):
                                     (_writes_rd(op,o) and o['rd'] not in regs))
 
 
-def _switch_preceding_step(trace, end, earliest, name, regs):
+def _switch_preceding_step(trace, end, earliest, matches, survives):
     # Search at most two scheduled instructions between the proof steps.
     for pos in range(end-1,max(earliest-1,end-4),-1):
         ins=trace[pos]
-        if ins['op']==name:return pos
-        if not _switch_value_survives(ins,*regs):return None
+        if matches(ins):return pos
+        if not survives(ins):return None
     return None
 
 
 def recover_interleaved_switch(image, trace, executable, relocations, address_before, zero_extended):
-    """Guarded signed-word offset table with interleaved register scheduling.
+    """Guarded signed-word or compact unsigned table with scheduled gaps.
 
     Model only image-relative bases and aliases of the compared index. No
     arithmetic on a bounded index, unknown writes, mutable table reads, or
@@ -823,20 +823,39 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     if not 1<=count<=256:return None
     if trace[-1]['op']!='BR':return None
     branch=trace[-1]['operands']
-    add_pos=_switch_preceding_step(trace,len(trace)-1,guard_pos+2,'ADD_REG',(branch['rn'],))
+    add_pos=_switch_preceding_step(trace,len(trace)-1,guard_pos+2,
+        lambda i:i['op'] in ('ADD_REG','ADD_EXT') and i['operands']['rd']==branch['rn'],
+        lambda i:_switch_value_survives(i,branch['rn']))
     if add_pos is None:return None
     add=trace[add_pos]['operands']
-    load_pos=_switch_preceding_step(trace,add_pos,guard_pos+1,'LDR',(add['rn'],add['rm']))
+    extended=trace[add_pos]['op']=='ADD_EXT'
+    def late_code_base(i):
+        if not extended or i['flow']!='next' or add['rn'] in (31,add['rm']):return False
+        op=i['op'];o=i['operands']
+        return (op in ('ADR','ADRP','ADD') and o['rd']==add['rn'] and
+                (op!='ADD' or (o['width']==64 and o['rn']==o['rd'])))
+    load_pos=_switch_preceding_step(trace,add_pos,guard_pos+1,
+        lambda i:i['op']=='LDR',
+        lambda i:_switch_value_survives(i,add['rn'],add['rm']) or late_code_base(i))
     if load_pos is None:return None
     load=trace[load_pos]['operands']
-    base=load['rn'];dest=load['rt']
-    if (base==31 or dest in (31,base) or load['bytes']!=4 or
-            not load['signed'] or load['width']!=64 or load.get('amount')!=2 or
-            load.get('offset')!=0 or load.get('option') not in (2,3,6,7)):
+    base=load['rn'];dest=load['rt'];size=load['bytes']
+    if (base==31 or dest in (31,base) or size not in (1,2,4) or
+            load.get('amount')!=size.bit_length()-1 or load.get('offset')!=0 or
+            load.get('option') not in (2,3,6,7)):
         return None
-    if ({add['rn'],add['rm']}!={base,dest} or add['width']!=64 or
-            add['shift']!=0 or add['amount']!=0 or add['rd']==31 or branch['rn']!=add['rd']):
-        return None
+    if add['width']!=64 or add['rd']==31 or branch['rn']!=add['rd']:return None
+    if size==4:
+        if (not load['signed'] or load['width']!=64 or trace[add_pos]['op']!='ADD_REG' or
+                {add['rn'],add['rm']}!={base,dest} or add['shift'] or add['amount']):
+            return None
+        code_reg=base
+    else:
+        code_reg=add['rn']
+        if (load['signed'] or load['width']!=32 or trace[add_pos]['op']!='ADD_EXT' or
+                add['rm']!=dest or code_reg in (31,dest) or add['option'] not in (2,6) or
+                add['amount']!=2):
+            return None
     # None = inherited full-width state of the original W comparison;
     # True = proven zero-extended/bounded in all 64 bits.
     bounded={index:True if cmp['width']==64 else None}
@@ -873,13 +892,24 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     reg=load.get('rm')
     if reg not in bounded:return None
     if load['option'] in (3,7) and bounded[reg] is not True and not zero_extended(index):return None
-    address=bases.get(base)
-    if address is None and base not in clobbered:address=address_before(base)
+    def known_base(reg):
+        if reg in bases:return bases[reg]
+        return address_before(reg) if reg not in clobbered else None
+    address=known_base(base)
     if address is None:return None
-    size=count*4
-    if not any('r' in s.flags and 'w' not in s.flags and 'x' not in s.flags and
-               s.va<=address and address+size<=s.va+len(s.data) for s in image.segments):
-        return None
-    if relocations.overlap(address,size):return None
-    targets=sorted({(address+off)&MASK for off, in struct.iter_unpack('<i',image.read(address,size))})
+    code_base=address if code_reg==base else known_base(code_reg)
+    for ins in trace[load_pos+1:add_pos]:
+        if late_code_base(ins):
+            o=ins['operands']
+            if ins['op'] in ('ADR','ADRP'):code_base=o['address']
+            elif code_base is not None:code_base=(code_base+o['imm'])&MASK
+    if code_base is None:return None
+    span=count*size
+    if not _readonly_backed(image,address,span) or relocations.overlap(address,span):return None
+    data=image.read(address,span)
+    if size==4:
+        offsets=(off for off, in struct.iter_unpack('<i',data))
+    else:
+        offsets=(off*4 for off, in struct.iter_unpack('<B' if size==1 else '<H',data))
+    targets=sorted({(code_base+off)&MASK for off in offsets})
     return targets if all(executable(t) for t in targets) else None

@@ -143,6 +143,20 @@ unlowered counts and the four incomplete modules did not change. A native
 synthetic check exercised three table entries and two guard failures; the
 regression tests also reject live clobbers, excess gaps and alternate roots.
 
+The scheduled tail proof also accepts unsigned byte and halfword tables
+with a separate code base. That base can be established by ADR/ADRP and
+a same-register immediate ADD after the table load, provided nothing
+clobbers the offset or the eventual target. The image offset and the code
+base are proved separately; the table must remain read-only and
+relocation-free, with the exact guard widths and scale.
+
+The four-module embedded audit found one additional SDK table and 61
+more supported instruction slots, without changing any earlier table
+proof. The unresolved count fell from 66,664 to 66,663. The two compact
+table widths each passed six synthetic native runs, including the
+unsigned guard default and a nonzero upper half in the incoming index
+register. The complete retail bundle remains blocked.
+
 #### Audit memory
 
 The offline audit now keeps reached instructions in fixed-field records

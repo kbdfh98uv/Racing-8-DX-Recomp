@@ -204,7 +204,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
         # sequence. Follow at most 16 unique predecessors, checking every
         # edge and never crossing an independent entry or a call.
         if (pc-4 not in seen or pc-8 not in seen or
-                seen[pc-4]['op']!='ADD_REG' or seen[pc-8]['op']!='LDR'):
+                seen[pc-4]['op'] not in ('ADD_REG','ADD_EXT') or seen[pc-8]['op']!='LDR'):
             return None
         trace=[pc];visited={pc};cur=pc;direct_jump=False
         if relocations.overlap(pc,4):return None
