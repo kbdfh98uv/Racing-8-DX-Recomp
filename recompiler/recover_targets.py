@@ -275,9 +275,28 @@ _ADDRESS_RD_OPS=frozenset((
     'SBFM','BFM','UBFM','ADC','SBC','EXTR','CSEL','CSINC','CSINV','CSNEG',
     'MADD','MSUB','SMULH','UMULH','SMADDL','UMADDL','SMSUBL','UMSUBL',
 ))
+_BACKWARD_RD_OPS=_ADDRESS_RD_OPS|frozenset((
+    'SDIV','UDIV','SHIFT_VAR','RBIT','REV16','REV32','REV64','CLZ','CLS',
+    'VUMOV','VSMOV','FP_TO_INT','FP_TO_INT_ROUND','FP_TO_FIXED','CRC32',
+))
 _ADDRESS_NO_GPR_WRITE=_REGISTER_ONLY_INTEGER_SIMD|frozenset((
     'NOP','B','B.cond','CBZ','CBNZ','TBZ','TBNZ','BR','CCMP','CCMN',
+    # Explicit destination banks. An S/D/V destination is not a GPR even
+    # if the encoded register numbers match. FP compares change NZCV; the
+    # value proof does not depend on the condition flags.
+    'FP_BINARY','FP_UNARY','FP_FUSED','FP_COMPARE','FP_CCMP','FP_SELECT',
+    'FP_CVT_SD','FP_ROUND','FP_MINMAX','FMOV_IMM','INT_TO_FP','SIMD_INT_TO_FP',
+    'VFP_BINARY','VFP_COMPARE','VFP_FUSED','VFP_PAIR_ADD','VFP_SQRT',
+    'VFP_SIGN','VFP_RECIP_EST','VFP_RECIP_STEP','VFP_TO_INT_Z',
+    'VINT_TO_FP','VFMUL_ELEMENT','VMUL_ELEMENT_S','VAES','VSHA1','VSHA256','VPMULL',
+    'PRFM','YIELD','DMB','CLREX',
 ))
+
+def _writes_rd(op,o):
+    return op in _BACKWARD_RD_OPS or (op=='FMOV_BITS' and o['direction']=='to_gpr')
+
+def _preserves_gprs(op,o):
+    return op in _ADDRESS_NO_GPR_WRITE or (op=='FMOV_BITS' and o['direction'] in ('from_gpr','scalar'))
 
 def _bounded_pointer_count(pc, load, seen, predecessors, roots, relocations):
     # A pointer load must have the original eight-byte scale. The only
@@ -340,7 +359,7 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
             if work>budget:return None
             if relocations is not None and relocations.overlap(prev,4):return None
             i=seen[prev]; op=i['op']; o=i['operands']
-            if op in _ADDRESS_RD_OPS:
+            if _writes_rd(op,o):
                 if o['rd']!=r:
                     pending.append((prev,r,delta));continue
                 if op in ('ADR','ADRP'):
@@ -400,7 +419,7 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
                 if op=='LDP' and r in (o['rt'],o['rt2']):return None
             elif op=='LDR_LITERAL' or op=='MRS':
                 if o['rt']==r:return None
-            elif op not in _ADDRESS_NO_GPR_WRITE:return None
+            elif not _preserves_gprs(op,o):return None
             pending.append((prev,r,delta))
     return sorted(answers) if answers else None
 
@@ -617,7 +636,7 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
         if len(parents)!=1:return 'ambiguous-predecessors' if parents else 'incoming-register'
         prev=next(iter(parents));i=seen[prev];op=i['op'];o=i['operands']
         if _base_diagnostic and relocations.overlap(prev,4):return 'relocated-instruction'
-        if op in _ADDRESS_RD_OPS:
+        if _writes_rd(op,o):
             if o['rd']==reg:
                 if (_base_diagnostic and op in ('ADD','SUB') and
                         o['width']==64 and o['rn']==31):return 'stack-address'
@@ -679,7 +698,7 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
         elif op in ('BL','BLR','SVC'):return 'call-or-trap-boundary'
         elif op=='MRS':
             if o['rt']==reg:return 'register-definition'
-        elif op not in _ADDRESS_NO_GPR_WRITE:return 'unknown-write'
+        elif not _preserves_gprs(op,o):return 'unknown-write'
         cur=prev
     return 'trace-budget'
 
@@ -703,7 +722,7 @@ def prove_zero_extended_before(pc, reg, seen, predecessors, roots, budget=256, *
             if work>budget:return False
             if relocations is not None and relocations.overlap(prev,4):return False
             i=seen[prev];op=i['op'];o=i['operands']
-            if op in _ADDRESS_RD_OPS:
+            if _writes_rd(op,o):
                 if o['rd']==reg:
                     if o.get('width')!=32:return False
                     proved=True;continue
@@ -717,7 +736,7 @@ def prove_zero_extended_before(pc, reg, seen, predecessors, roots, budget=256, *
                     proved=True;continue
             elif op=='MRS':
                 if o['rt']==reg:return False
-            elif op not in _ADDRESS_NO_GPR_WRITE:return False
+            elif not _preserves_gprs(op,o):return False
             pending.append(prev)
     return proved
 

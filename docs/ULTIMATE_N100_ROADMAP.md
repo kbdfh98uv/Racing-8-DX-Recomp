@@ -96,6 +96,23 @@ rejected attempt; it is not proof a JIT ran. Changed executable bytes must
 still fail before dispatch. This is synthetic evidence for the mechanism,
 not coverage of every private-title destination or a retail-title boot.
 
+#### Switch recovery across floating-point and vector instructions
+
+The backward value proof distinguishes general-purpose registers from
+floating-point/vector registers with the same encoded index. It follows
+an explicit list of non-clobbering forms, distinguishes the direction of
+FMOV, and stops at actual GPR clobbers, unclassified effects, independent
+entries and relocated instructions. It neither infers NZCV nor relaxes
+read-only table or final predecessor checks.
+
+In the same four-module embedded-roots Cortex-A57 audit, this proved 33
+additional switch tables (7 main, 21 subsdk0, 5 sdk) and reached 1,879
+more supported instruction slots. No prior switch proof changed. The
+unresolved static destination count fell from 66,525 to 66,505 after
+accounting for newly reached code. Ten unknown encodings, 20 recognized
+but unlowered instructions and the four incomplete modules remain.
+This is coverage, not additional supported opcodes or a retail boot.
+
 #### Audit memory
 
 The offline audit now keeps reached instructions in fixed-field records

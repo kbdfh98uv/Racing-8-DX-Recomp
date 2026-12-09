@@ -779,6 +779,41 @@ class Phase9TargetTests(unittest.TestCase):
         words[1]=0xd2800002
         self.assertEqual(discover(fixture(words))['recovered_target_sets'],[])
 
+    def test_address_proof_distinguishes_fp_and_general_register_writes(self):
+        # ADR X1,12; instruction under test; BR X1; RET. The middle
+        # instruction can use the same encoded index in another bank.
+        adr,br,ret=0x10000061,0xd61f0020,0xd65f03c0
+        preserves=(
+            0x1e232841, # FADD S1,S2,S3
+            0x4e21d421, # FADD V1.4S,V1.4S,V1.4S
+            0x1e212020, # FCMP S1,S1 (NZCV only)
+            0x9e670021, # FMOV D1,X1
+            0x1e604021, # FMOV D1,D1
+            0x9e660042, # FMOV X2,D2
+            0x9ac20842, # UDIV X2,X2,X2
+        )
+        for word in preserves:
+            with self.subTest(word=hex(word)):
+                im=fixture([adr,word,br,ret])
+                expected=[dict(pc=8,target=12)]
+                self.assertEqual(discover(im)['recovered_indirect'],expected)
+                self.assertEqual(discover(im,extra_roots=(4,))['recovered_indirect'],[])
+                im.relocations=[dict(target=4,type=1027,symbol_index=0,addend=0)]
+                self.assertEqual(discover(im)['recovered_indirect'],[])
+        for word in (0x9e660041, # FMOV X1,D2
+                     0x1e380041, # FCVTZS W1,S2
+                     0x4e083c41, # UMOV X1,V2.D[0]
+                     0x9ac20841, # UDIV X1,X2,X2
+                     0x9ac24c41): # CRC32X W1,W2,X2
+            with self.subTest(word=hex(word)):
+                g=discover(fixture([adr,word,br,ret]))
+                self.assertEqual(g['recovered_indirect'],[])
+                self.assertEqual(g['indirect_origin_counts'],{'register-definition':1})
+        # A vector load with post-index must not preserve its GPR base.
+        g=discover(fixture([adr,0x4cdf7021,br,ret]))
+        self.assertEqual(g['recovered_indirect'],[])
+        self.assertIn(dict(pc=8,target=None,kind='indirect'),g['unresolved'])
+
     def test_double_pointer_diagnostic_not_proof(self):
         # LDR X1,[X0]; LDR X3,[X1,#8]; BLR X3; RET.
         im=fixture([0xf9400001,0xf9400423,0xd63f0060,0xd65f03c0])
