@@ -4,7 +4,7 @@
 **Branch:** `low-spec-optimization`  
 **Status:** protocol and ISA-safety work in progress; minimum hardware requirements are not established.
 
-This document defines how the project measures improvements across low-end PCs. Select representative configurations with older or entry-level x86-64 CPUs, integrated or entry-level discrete Vulkan GPUs, and varied available memory. No particular CPU, GPU vendor or RAM capacity is a prerequisite for the project goal; actual compatibility and minimum requirements must be measured. Separate synthetic checks, historical results, and real-game measurements. The [N100 reference protocol](N100_BENCHMARK_PLAN.md) preserves earlier hardware-specific methodology.
+This document defines how the project measures improvements across low-end PCs. Select representative configurations with older or entry-level x86-64 CPUs, integrated or entry-level discrete Vulkan GPUs, and varied available memory. No particular CPU, GPU vendor or RAM capacity is a prerequisite for the project goal; actual compatibility and minimum requirements must be measured. Separate synthetic checks, historical results, and real-game measurements. All hardware-specific measurements are kept separate from project-wide acceptance criteria.
 
 ## 1. Acceptance gates before performance claims
 
@@ -38,9 +38,9 @@ CPU scheduling tune is not an instruction-set guarantee. Keep it constant when c
 
 ### A. Synthetic compiler smoke test
 
-`tests/test_n100_codegen.sh` compiles a small deterministic integer/floating-point fixture with Clang and GCC at `-O0`, `-O2` and `-O3`. It now always tests the x86-64/SSE2 baseline and adds x86-64-v2 and x86-64-v3 independently only when the host can execute each level. It checks a deterministic checksum and records binary size.
+`the synthetic compiler smoke test` compiles a small deterministic integer/floating-point fixture with Clang and GCC at `-O0`, `-O2` and `-O3`. It now always tests the x86-64/SSE2 baseline and adds x86-64-v2 and x86-64-v3 independently only when the host can execute each level. It checks a deterministic checksum and records binary size.
 
-This test proves only that these synthetic variants compile and produce the same result on the test host. It does **not** measure the game, validate the AArch64 translator, prove whole-image coverage or predict frame rate. The 2026-12-05 local run of the checked-in test logic passed 72 variants (Clang and GCC; x86-64, x86-64-v2 and x86-64-v3) on a non-N100 x86-64 host. This is a synthetic correctness check only, not an N100 result, not an engine build and not a game-performance measurement; it must not be entered in the performance table below.
+This test proves only that these synthetic variants compile and produce the same result on the test host. It does **not** measure the game, validate the AArch64 translator, prove whole-image coverage or predict frame rate. The 2026-12-05 local run of the checked-in test logic passed 72 variants (Clang and GCC; x86-64, x86-64-v2 and x86-64-v3) on a separate x86-64 host. This is a synthetic correctness check only, not an engine build and not a game-performance measurement; it must not be entered in the performance table below.
 
 ### B. Translator/runtime correctness
 
