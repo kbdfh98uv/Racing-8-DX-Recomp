@@ -522,6 +522,32 @@ class AuditTests(unittest.TestCase):
                             reference_modules={'main':1})
                     self.assertEqual(evidence['entries'],[expected])
 
+    def test_unknown_context_keeps_conflicting_literal_and_control_flow_evidence(self):
+        from audit_exefs import annotate_unknown_context
+        from cfg import discover
+        from inspect_image import Image,Segment
+        # An 8-byte LDR reads both the ordinary word and the unknown word
+        # that is also the target of an ordinary B. Neither fact erases it.
+        words=[0x58000040,0x14000002,0xd65f03c0,0xffffffff,0xd65f03c0]
+        raw=struct.pack('<5I',*words)
+        im=Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx')])
+        graph=discover(im,build_blocks=False,diagnostics=True,compact_records=True)
+        annotate_unknown_context(graph,[(4,12),(8,16),(12,20)],[])
+        row,=graph['unknown_evidence']
+        self.assertEqual(row['pc'],12)
+        ctx=row['context']
+        self.assertEqual(ctx['fde'],dict(starting=1,interior=1,ending=1))
+        self.assertEqual(ctx['incoming_opcodes'],{'B':1})
+        self.assertEqual(ctx['literal_reads'],1)
+        self.assertEqual(ctx['literal_witnesses'],[dict(pc=0,read_width=8,byte_offset=4)])
+        self.assertEqual(graph['unsupported'],1)
+        records=[dict(target=0,type=1027,symbol_index=0,addend=0)]
+        annotate_unknown_context(graph,None,records)
+        self.assertIsNone(row['context']['fde'])
+        self.assertEqual(row['context']['literal_reads'],0)
+        self.assertEqual(row['context']['incoming_opcodes'],{'relocated-instruction':1})
+        self.assertEqual(graph['unsupported'],1)
+
     def test_linked_nso_prefix_with_independent_fde_overlap_keeps_conflict(self):
         raw=bytearray(nso())
         struct.pack_into('<4I',raw,256,0,0x1000,0xd65f03c0,0xd65f03c0)

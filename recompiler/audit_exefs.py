@@ -11,6 +11,7 @@ from array import array
 from bisect import bisect_left, bisect_right
 import json
 from itertools import islice
+from operator import itemgetter
 from pathlib import Path
 from inspect_image import ImageError, LIMIT, parse, require
 from flow_decode import GUEST_CTR_EL0
@@ -20,6 +21,7 @@ from relocate import plan
 from root_index import read_root_index
 from unwind_roots import embedded_root_inventory, unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
+from recover_targets import RelocationIndex
 
 class _InitialTargetIndex:
     """Look up only aligned, file-backed executable words."""
@@ -313,6 +315,49 @@ def fde_gap_inventory(graph, ranges):
     return fde_range_analysis(graph,ranges)[1]
 
 
+def annotate_unknown_context(graph, ranges, relocations):
+    """Describe static evidence without accepting or excluding unknown words."""
+    unknown=graph['unknown_evidence']
+    if not unknown:return
+    idx={e['pc']:e for e in unknown}
+    ins=graph['instructions']  # sorted, including unsupported reachable words
+    get_pc=itemgetter('pc')
+    relocs=RelocationIndex(relocations)
+    if ranges is not None:
+        starts=sorted(lo for lo,_ in ranges)
+        ends=sorted(hi for _,hi in ranges)
+    for pc,entry in idx.items():
+        fde=None
+        if ranges is not None:
+            start_before=bisect_left(starts,pc); start_at=bisect_right(starts,pc)
+            end_before=bisect_left(ends,pc); end_at=bisect_right(ends,pc)
+            fde=dict(starting=start_at-start_before,
+                     interior=start_before-end_at,ending=end_at-end_before)
+        entry['context']=dict(fde=fde, incoming_opcodes={}, literal_reads=0,
+                              literal_witnesses=[],
+                              provenance='static-context-not-code-data-or-runtime-classification')
+        incoming=Counter()
+        for edge in entry['incoming']:
+            src=edge['pc']
+            n=bisect_left(ins,src,key=get_pc)
+            require(n<len(ins) and ins[n]['pc']==src,'unknown edge source not decoded')
+            incoming[('relocated-instruction' if relocs.overlap(src,4) else ins[n]['op'])]+=1
+        entry['context']['incoming_opcodes']=dict(sorted(incoming.items()))
+    # Architectural PC-relative loads provide independent read evidence.
+    # Exclude instruction relocations and retain a bounded diagnostic sample.
+    for row in ins:
+        if row['op']!='LDR_LITERAL':continue
+        o=row['operands']; start=o['address']; width=o['bytes']; pc=row['pc']
+        if relocs.overlap(pc,4):continue
+        for target in range(start,start+width,4):
+            entry=idx.get(target)
+            if entry is None:continue
+            evidence=entry['context']
+            evidence['literal_reads']+=1
+            sample=evidence['literal_witnesses']
+            if len(sample)<8:sample.append(dict(pc=pc,read_width=width,byte_offset=target-start))
+
+
 def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False):
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not embedded_landing_pads or root_index is not None,
@@ -373,6 +418,8 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu,compact_records=True)
             coverage=coverage_summary(im,graph)
             unknown=graph['unknown_evidence']
+            annotate_unknown_context(graph,
+                fde_ranges if root_info is not None or embedded_roots else None,im.relocations)
             for item in unknown:
                 pc=item['pc']
                 item['external_candidate']=pc in function_candidates
