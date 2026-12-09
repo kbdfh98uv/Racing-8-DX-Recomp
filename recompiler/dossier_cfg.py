@@ -103,7 +103,29 @@ def inventory(z,module,digest,image,fde_ranges,plt_roots):
         check(r)
     for r in rows(z,prefix+'external_branches.tsv',['function','instruction','target','symbol']):
         check(r,True)
+    # Independently enumerate every encoded BL/BLR and external B in the
+    # verified FDE spans. A truncated but otherwise valid TSV cannot pass.
+    # These are raw encoding sites, not proof that inline data executes.
+    count=0
+    view=memoryview(seg.data)
+    last=seg.va
+    for lo,hi in sorted(ranges.items()):
+        require(lo>=last,'overlapping dossier FDE spans')
+        last=hi
+        for pc,(word,) in zip(range(lo,hi,4),struct.iter_unpack('<I',view[lo-seg.va:hi-seg.va])):
+            if word>>26==0x25 or word&0xfffffc1f==0xd63f0000:
+                expected=True
+            elif word>>26==5:
+                imm=word&0x3ffffff
+                if imm&0x2000000:imm-=1<<26
+                expected=not lo<=pc+4*imm<hi
+            else:expected=False
+            if expected:
+                require(pc in sites,'missing encoded edge in dossier')
+                count+=1
+    require(count==len(sites),'dossier raw edge inventory mismatch')
     return sites,dict(fde=len(ranges),plt=len(plt),records=len(sites),
+                      raw_edge_inventory_complete=True,
                       kinds=dict(sorted(Counter(k for k,_ in sites.values()).items())),
                       other_call_targets=len(other))
 
@@ -120,26 +142,33 @@ def compare_graph(sites,graph):
                 if x['kind'] in ('indirect','indirect_call')}
     recovered={x['pc'] for key in ('recovered_indirect','recovered_target_sets','recovered_switches')
                for x in graph.get(key,())}
-    counts=Counter(); missing=Counter()
+    counts=Counter(); missing=Counter(); gaps=[]
     for pc,(kind,target) in sites.items():
         op=decoded.get(pc)
         expected='B' if kind=='external_branch' else 'BLR' if target is None else 'BL'
         if op is None:
             counts['site_not_decoded']+=1
             missing[kind]+=1
+            gaps.append(dict(pc=pc,kind=kind,target=target,reason='site-not-decoded'))
         elif op!=expected:
             counts['site_decode_mismatch']+=1
+            gaps.append(dict(pc=pc,kind=kind,target=target,reason='site-decode-mismatch',decoded_op=op))
         else:
             counts['site_decoded']+=1
             if target is None:
                 state=('indirect_recovered' if pc in recovered and pc not in unresolved else
                        'indirect_unresolved' if pc in unresolved else 'indirect_unaccounted')
                 counts[state]+=1
+                if state=='indirect_unaccounted':gaps.append(dict(pc=pc,kind=kind,reason=state))
             else:
                 counts['direct_target_decoded' if target in decoded else 'direct_target_not_decoded']+=1
+                if target not in decoded:
+                    gaps.append(dict(pc=pc,kind=kind,target=target,reason='direct-target-not-decoded'))
+                elif decoded[target]=='UNSUPPORTED':
+                    counts['direct_target_unsupported']+=1
     require(sum(counts[k] for k in ('site_not_decoded','site_decode_mismatch','site_decoded'))==len(sites),
             'dossier site accounting mismatch')
-    return dict(counts=dict(sorted(counts.items())),missing_site_kinds=dict(sorted(missing.items())))
+    return dict(counts=dict(sorted(counts.items())),missing_site_kinds=dict(sorted(missing.items())),gaps=sorted(gaps,key=lambda x:x['pc']))
 
 
 def audit_catalog(path,module,digest,image,fde_ranges,plt_roots,graph):

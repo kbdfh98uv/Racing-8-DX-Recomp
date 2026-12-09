@@ -9,7 +9,7 @@ from dossier_cfg import inventory, compare_graph
 
 
 class DossierTests(unittest.TestCase):
-    def fixture(self, *, target='0x8', reg='x8', owner='0x0'):
+    def fixture(self, *, target='0x8', reg='x8', owner='0x0', omit=False):
         raw=struct.pack('<4I',0x94000002,0xd63f0100,0xd65f03c0,0x17ffffff)
         im=Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx')])
         data=io.BytesIO()
@@ -19,7 +19,7 @@ class DossierTests(unittest.TestCase):
             z.writestr('main/input/plt.tsv','address\tsymbol\n')
             z.writestr('main/input/functions.tsv','start\tend_exclusive\tsize\tfde\tsymbol\n0x0\t0x8\t8\t0x10\t\n0xc\t0x10\t4\t0x20\t\n')
             z.writestr('main/input/calls.tsv','function\tinstruction\ttarget\tsymbol_or_register\tkind\n'
-                       f'{owner}\t0x0\t{target}\t\tother\n0x0\t0x4\tindirect\t{reg}\tindirect\n')
+                       f'{owner}\t0x0\t{target}\t\tother\n'+('' if omit else f'0x0\t0x4\tindirect\t{reg}\tindirect\n'))
             z.writestr('main/input/external_branches.tsv','function\tinstruction\ttarget\tsymbol\n0xc\t0xc\t0x8\t\n')
         data.seek(0)
         return data,im
@@ -29,6 +29,7 @@ class DossierTests(unittest.TestCase):
         with ZipFile(data) as z:
             sites,info=inventory(z,'main','test',im,[(0,8),(12,16)],set())
         self.assertEqual(info['records'],3)
+        self.assertTrue(info['raw_edge_inventory_complete'])
         self.assertEqual(info['other_call_targets'],1)
         graph=dict(instructions=[dict(pc=0,op='BL'),dict(pc=4,op='BLR'),dict(pc=8,op='RET')],
                    unresolved=[dict(pc=4,kind='indirect_call')])
@@ -40,7 +41,7 @@ class DossierTests(unittest.TestCase):
         self.assertEqual(compare_graph(sites,graph)['counts']['indirect_recovered'],1)
 
     def test_reject_forged_edges_identity_and_ranges(self):
-        for kwargs in (dict(target='0xc'),dict(reg='x9'),dict(owner='0xc')):
+        for kwargs in (dict(target='0xc'),dict(reg='x9'),dict(owner='0xc'),dict(omit=True)):
             data,im=self.fixture(**kwargs)
             with ZipFile(data) as z,self.assertRaises(ImageError):
                 inventory(z,'main','test',im,[(0,8),(12,16)],set())
