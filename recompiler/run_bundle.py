@@ -13,6 +13,7 @@ import subprocess
 from build_bundle import NAMES, digest, read_module
 from inspect_image import parse, require, LIMIT, ImageError, U64
 from relocate import prepare
+from native_entry_map import validated_parts, verify_lookup
 
 U64T=C.c_uint64
 P=C.c_void_p
@@ -64,7 +65,9 @@ class Bundle:
                 'wrong experimental manifest')
         records=manifest['modules']; names=[m['name'] for m in records]
         require(names==[n for n in NAMES if (exefs/n).exists() or (exefs/n).is_symlink()] and 'main' in names,'module set/order mismatch')
-        images=[];paths=[];mapped=0
+        images=[];paths=[];mapped=0;entry_maps=[]
+        full_text=manifest.get('full_text_candidates',False)
+        require(type(full_text) is bool,'invalid full text manifest flag')
         for record in records:
             name=record['name'];src=exefs/name
             raw=read_module(src)
@@ -82,6 +85,13 @@ class Bundle:
                 artifact=folder/filename
                 require(artifact.is_file() and not artifact.is_symlink() and
                         digest(artifact)==record[key],f'artifact mismatch: {name}/{filename}')
+            record_map=None
+            if full_text:
+                report=folder/'image.json'
+                require(report.stat().st_size<=LIMIT,'oversized native entry metadata')
+                record_map=json.loads(report.read_text()).get('native_entry_map')
+                validated_parts(im,record_map,record['translated'])
+            entry_maps.append(record_map)
             images.append((name,im));paths.append(path)
             del raw
         self.maps,self.memory,regions,self.relocations=prepare(images,base)
@@ -104,7 +114,8 @@ class Bundle:
         self.regions=(Region*len(regions))(*(Region(*row) for row in regions))
         self.runner=C.CDLL(str(Path(runner).resolve(strict=True)))
         self.libs=[];modules=[];self.expected=0
-        for m,path in zip(self.maps,paths):
+        self.entry_map_checks={}
+        for m,path,record,record_map in zip(self.maps,paths,records,entry_maps):
             lib=C.CDLL(str(path));self.libs.append(lib)
             require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
             validate_layout(lib)
@@ -133,6 +144,9 @@ class Bundle:
             seg=code[0]
             verify=bind(lib,'kart_aot_experimental_verify_v1',C.c_uint,[P,U64T,U64T])
             require(verify(C.addressof(self.mem)+(m.bias+seg.va-base),seg.va,len(seg.data))==1,'translated code mismatch: '+m.name)
+            if full_text:
+                lookup=bind(lib,'recomp_image_lookup',P,[U64T])
+                self.entry_map_checks[m.name]=verify_lookup(m.image,record_map,record['translated'],m.bias,lookup)
             slot=NAMES.index(m.name);self.expected|=1<<slot
             modules.append(Module(slot,m.bias+seg.va,len(seg.data),
                                   C.cast(lib.recomp_image_lookup,P),C.cast(lib.recomp_image_run_slice,P)))

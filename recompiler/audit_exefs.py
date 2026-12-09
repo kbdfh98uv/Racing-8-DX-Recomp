@@ -20,7 +20,8 @@ from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
 from dossier_cfg import audit_catalog
-from phase9_evidence import unknown_classification, initial_pointer_tables
+from phase9_evidence import unknown_classification, initial_pointer_tables, structural_text_evidence
+from native_entry_map import entry_map, map_summary
 from unwind_roots import embedded_root_inventory, unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
 from recover_targets import RelocationIndex
@@ -460,6 +461,15 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                      ('branch','call','indirect','indirect_call','fallthrough')]
             status='blocked' if graph['unsupported'] or bad_fallthrough or (strict_cfg and missing) else 'analyzed'
             catalog=(audit_catalog(dossier,name,digest,im,fde_ranges,embedded_plt,graph) if dossier is not None else None)
+            envelope=None
+            if full_text_candidates:
+                envelope=dict(full_text_candidates=graph['full_text_candidates'],
+                              native_entry_map=map_summary(entry_map(im,graph)),
+                              structural_text_evidence=structural_text_evidence(im,graph,guest_cpu))
+                require(envelope['native_entry_map']['supported']==coverage['supported_decoded_slots'] and
+                        envelope['structural_text_evidence']['uncovered']==coverage['unclassified_slots'] and
+                        envelope['structural_text_evidence']['unsupported']==coverage['unsupported_decoded_slots'],
+                        'entry/structural coverage mismatch')
             modules.append(dict(name=name,status=status,
                                 missing_static_targets=len(missing),
                                 missing_target_locations=missing,
@@ -485,7 +495,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                                                         relocation=candidate_coverage(graph,relocation_candidates))))
             if catalog is not None:modules[-1]['dossier_catalog']=catalog
             if abi_switch_roots:modules[-1]['abi_switch_candidates']=graph['abi_switch_candidates']
-            if full_text_candidates:modules[-1]['full_text_candidates']=graph['full_text_candidates']
+            if envelope is not None:modules[-1].update(envelope)
             if embedded_roots:
                 modules[-1]['embedded_roots']=dict(fde=candidate_coverage(graph,embedded_fde),
                     plt=candidate_coverage(graph,embedded_plt),

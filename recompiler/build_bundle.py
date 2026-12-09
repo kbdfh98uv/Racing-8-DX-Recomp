@@ -19,6 +19,7 @@ from relocate import plan
 from relocation_roots import roots_from_plan
 from root_index import read_root_index
 from unwind_roots import embedded_root_inventory
+from native_entry_map import entry_map
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
@@ -156,7 +157,10 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                                  unresolved=graph['unresolved'],complete=False,
                                  coverage=coverage_summary(im,graph)))
             if abi_switch_roots:metadata['abi_switch_candidates']=graph['abi_switch_candidates']
-            if full_text_candidates:metadata['full_text_candidates']=graph['full_text_candidates']
+            if full_text_candidates:
+                metadata['full_text_candidates']=graph['full_text_candidates']
+                metadata['native_entry_map']=entry_map(im,graph)
+                require(metadata['native_entry_map']['supported']==translated,'entry map count mismatch')
             del im,graph
             if root_index is not None:metadata['root_index']=index_reports[name]
             if embedded_roots:metadata['embedded_roots']=embedded_reports[name]
