@@ -1,0 +1,85 @@
+--- a/src/core/arm/recomp/native_libc.cpp
++++ b/src/core/arm/recomp/native_libc.cpp
+@@ -18,6 +18,7 @@
+ #include "core/arm/recomp/sdk_trace.h"
+ #include "core/core.h"
+ #include "core/memory.h"
++#include "kart_runtime/native_byte_ops.h"
+ 
+ namespace Core::NativeLibc {
+ namespace {
+@@ -33,9 +34,13 @@
+     u8* Page(u64 va) { return mem.GetPointerSilent(va); }
+ 
+     bool Mapped(u64 va, u64 len) {
+-        if (len == 0) return true;
+-        for (u64 p = va & ~(kPage - 1); p < va + len; p += kPage)
+-            if (!Page(p)) return false;
++        if (len > ~u64{0} - va) return false;
++        while (len) {
++            if (!Page(va)) return false;
++            const u64 piece = std::min(len, kPage - (va & (kPage - 1)));
++            va += piece;
++            len -= piece;
++        }
+         return true;
+     }
+ 
+@@ -185,6 +190,17 @@
+     const auto memcpy_hook = [sys](RecompHooks::HookContext& ctx) {
+         Guest g{sys->ApplicationMemory()};
+         const u64 dst = ctx.x[0], src = ctx.x[1], n = ctx.x[2];
++        if (!n) return Return(ctx, dst);
++        if (n > ~u64{0} - dst || n > ~u64{0} - src) return false;
++        // Most small copies fit in two mapped pages. Avoid walking the same
++        // mappings twice, and preserve overlapping ranges with memmove.
++        if (n <= kPage - (dst & (kPage - 1)) && n <= kPage - (src & (kPage - 1))) {
++            u8* const pd = g.Page(dst);
++            const u8* const ps = g.Page(src);
++            if (!pd || !ps) return false;
++            std::memmove(pd, ps, n);
++            return Return(ctx, dst);
++        }
+         if (!g.Mapped(dst, n) || !g.Mapped(src, n)) return false;
+         Copy(g, dst, src, n);
+         return Return(ctx, dst);
+@@ -194,8 +210,16 @@
+     hook("memset", [sys](RecompHooks::HookContext& ctx) {
+         Guest g{sys->ApplicationMemory()};
+         const u64 dst = ctx.x[0], n = ctx.x[2];
+-        if (!g.Mapped(dst, n)) return false;
+         const int c = static_cast<int>(ctx.x[1] & 0xFF);
++        if (!n) return Return(ctx, dst);
++        if (n > ~u64{0} - dst) return false;
++        if (n <= kPage - (dst & (kPage - 1))) {
++            u8* const pd = g.Page(dst);
++            if (!pd) return false;
++            std::memset(pd, c, n);
++            return Return(ctx, dst);
++        }
++        if (!g.Mapped(dst, n)) return false;
+ #if defined(__linux__)
+         if (ZeroPunch() && c == 0 && n >= (256u << 10)) { // large zero fills still give their pages back
+             ZeroFill(g, dst, n);
+@@ -214,8 +238,8 @@
+             const u64 len = std::min({n, kPage - (a & (kPage - 1)), kPage - (b & (kPage - 1))});
+             const u8* pa = g.Page(a);
+             const u8* pb = g.Page(b);
+-            for (u64 i = 0; i < len; ++i)
+-                if (pa[i] != pb[i]) return Return(ctx, static_cast<u64>(static_cast<s64>(ByteDiff(pa[i], pb[i]))));
++            const auto i = KartRuntime::NativeBytes::FirstEvent<false>(pa, pb, len);
++            if (i < len) return Return(ctx, static_cast<u64>(static_cast<s64>(ByteDiff(pa[i], pb[i]))));
+             a += len;
+             b += len;
+             n -= len;
+@@ -238,8 +262,8 @@
+             const u8* pb = g.Page(b);
+             if (!pa || !pb) return false;
+             const u64 len = std::min(kPage - (a & (kPage - 1)), kPage - (b & (kPage - 1))); // bytes left in both pages
+-            for (u64 i = 0; i < len; ++i)
+-                if (pa[i] != pb[i] || pa[i] == 0) return Return(ctx, static_cast<u64>(static_cast<s64>(ByteDiff(pa[i], pb[i]))));
++            const auto i = KartRuntime::NativeBytes::FirstEvent<true>(pa, pb, len);
++            if (i < len) return Return(ctx, static_cast<u64>(static_cast<s64>(ByteDiff(pa[i], pb[i]))));
+             a += len;
+             b += len;
+             done += len;
