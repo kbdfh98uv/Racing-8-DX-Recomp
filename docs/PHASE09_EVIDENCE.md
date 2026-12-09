@@ -254,3 +254,57 @@ Initial table inventory from the validated relocation plan: 1,146 named vtable/c
 ```sh
 python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --relocation-roots all --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip > /private/phase09.json
 ```
+
+
+## Scheduled switch recovery and complete local audit (2026-12-09)
+
+The actual four-module strict audit completed on `5fa07048`, with all
+initial relocation roots and the private dossier enabled. This change
+allows up to 40 uniquely connected instructions in the scheduled-switch
+trace and up to 24 intervening operations in the gap checks, verifies
+index/flag preservation before the conditional guard, and checks the
+relevant indexed load instead of mistaking an unrelated load for the
+table access. Unknown writes, alternate entries and mutable tables
+remain disqualifying. The earlier short-path proof remains available.
+
+| Metric | Before scheduled-switch changes (all roots) | After |
+|---|---:|---:|
+| Decoded aligned slots | 4,791,307 | 4,808,433 |
+| Supported decoded slots | 4,791,277 | 4,808,403 |
+| Unclassified aligned slots | 41,435 | 24,309 |
+| Recovered switch sites | 1,532 | 1,620 |
+| Unclassified FDE runs | 447 | 307 |
+| Unclassified slots inside FDEs | 40,875 | 23,749 |
+| Decoded dossier sites | 352,437 | 353,333 |
+| Dossier sites not decoded | 2,371 | 1,475 |
+| Decoded direct dossier edges with decoded target | 306,494 | 307,358 |
+| Unresolved indirect transfers/calls | 66,648 | 66,608 |
+
+The four modules analyzed without module errors; all 207,399 relocation
+writes validated and all 55,806 initial executable pointer destinations
+were decoded (55,801 supported, five exception-encoding conflicts).
+Initial PLT entries: 16,799 supported, one unknown/exception encoding,
+one null. The new table inventory reports 1,146 named table ranges and
+7,556 anonymous executable-pointer runs. These initial values are not
+immutable runtime destinations.
+
+The remaining 66,608 unresolved indirect sites include 44,122
+double-memory-loaded sites and 16,801 PLT sites. There are still ten
+unknown/exception-encoding slots and twenty recognized but unlowered
+slots; none was suppressed. The total decoded-slot coverage is 99.497%
+of 4,832,742 aligned executable slots. This is not a game execution or
+performance measurement, nor proof that the remaining slots are data.
+All four modules remain blocked, strict exit 1 and production_ready false.
+
+Local regression checks: 64 target/CFG recovery tests, 2 focused
+evidence tests, 29 audit tests, and 4 dispatch-page tests passed.
+Native dispatcher tests passed with optimized GCC and with Clang
+AddressSanitizer/UndefinedBehaviorSanitizer, including native calls,
+misses and concurrent readers. These are synthetic dispatch tests,
+not certification of the game's complete runtime target set.
+
+The earlier [independent workflow at 5e76c13](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48416521144)
+passed. The [workflow for the recovery change](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48419894593)
+was still running at the time of recording. Phase 09 remains partial:
+the audit, initial target coverage, and regression checks are evidence,
+not a waiver of unresolved dynamic dispatch or exception contracts.
