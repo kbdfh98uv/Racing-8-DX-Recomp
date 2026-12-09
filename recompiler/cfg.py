@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Conservative, deterministic reachable instruction graph and block discovery."""
 import argparse
+from array import array
 from collections import deque
 from functools import partial
 from operator import attrgetter, itemgetter
@@ -97,6 +98,42 @@ class _PredecessorIndex:
         return parents if isinstance(parents,int) else None
 
 
+# A dense table is cheaper only for bounded, substantially reached spans.
+_DENSE_PREDECESSOR_MAX_SLOTS=4_000_000
+
+
+class _DensePredecessorIndex:
+    __slots__=('_base','_single','_joins')
+
+    def __init__(self, base, single, joins):
+        self._base=base
+        self._single=single
+        self._joins=joins
+
+    def _slot(self, pc):
+        offset=pc-self._base
+        slot=offset>>2
+        return slot if not offset&3 and 0<=slot<len(self._single) else -1
+
+    def get(self, pc, default=None):
+        slot=self._slot(pc)
+        if slot<0:return default
+        value=self._single[slot]
+        if value:return (self._base+((value-1)<<2),)
+        return self._joins.get(slot,default)
+
+    def __getitem__(self, pc):
+        value=self.get(pc)
+        if value is None:raise KeyError(pc)
+        return value
+
+    def only(self, pc):
+        slot=self._slot(pc)
+        if slot<0:return None
+        value=self._single[slot]
+        return self._base+((value-1)<<2) if value else None
+
+
 def _outgoing(entry):
     if entry is None:return ()
     if isinstance(entry,int):return ((entry,'fallthrough'),)
@@ -121,6 +158,34 @@ def _predecessors(edges):
                 if parents!=src:result[dst]=[parents,src]
             elif parents[-1]!=src:parents.append(src)
     return _PredecessorIndex(result)
+
+
+def _dense_predecessors(edges, base, slots):
+    # Every source and destination passed by discover() is validated as
+    # aligned and in this one file-backed executable span. Store a source
+    # slot plus one, with zero representing missing or a sparse join.
+    single=array('I',[0])*slots
+    joins={}
+    for src,targets in edges.items():
+        if targets is None:continue
+        value=((src-base)>>2)+1
+        if isinstance(targets,int):
+            slot=(targets-base)>>2
+            if not single[slot] and slot not in joins:
+                single[slot]=value
+                continue
+        for dst,_ in _outgoing(targets):
+            slot=(dst-base)>>2
+            previous=single[slot]
+            if previous:
+                if previous!=value:
+                    single[slot]=0
+                    joins[slot]=[base+((previous-1)<<2),src]
+            else:
+                parents=joins.get(slot)
+                if parents is None:single[slot]=value
+                elif parents[-1]!=src:parents.append(src)
+    return _DensePredecessorIndex(base,single,joins)
 
 
 def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False):
@@ -148,6 +213,18 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             for start,last,data in executable:
                 if start<=pc<=last:return _INSTRUCTION_WORD.unpack_from(data,pc-start)[0]
             raise AssertionError('validated executable PC has no backing segment')
+    dense_span=None
+    if compact_records and len(executable)==1:
+        start=(text_start+3)&~3
+        slots=((text_last-start)>>2)+1
+        if 0<slots<=_DENSE_PREDECESSOR_MAX_SLOTS and array('I').itemsize==4:
+            dense_span=(start,slots)
+
+    def index_predecessors(edges):
+        if dense_span is not None and dense_span[1]<=4*len(edges):
+            return _dense_predecessors(edges,*dense_span)
+        return _predecessors(edges)
+
     roots=set(extra_roots)
     if seed_entry:roots.add(image.entry)
     roots.update(s['value'] for s in image.symbols if s['defined'] and s['type']==2
@@ -300,7 +377,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 unresolved.append(dict(pc=pc,target=None,kind='unlowered'))
         # Build maximal single-predecessor traces ending at indirect branches.
         predecessors=None
-        predecessors=_predecessors(edges)
+        predecessors=index_predecessors(edges)
         added=False
         for pc in sorted(indirect_pcs):
             if pc in recovered or pc in recovered_tables or pc in recovered_sets:continue
@@ -354,7 +431,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     # revalidation removed an edge that could affect PLT or block analysis.
     if retracted:
         predecessors=None
-        predecessors=_predecessors(edges)
+        predecessors=index_predecessors(edges)
     # Label unresolved PLT branches separately. The GOT is mutable; this is
     # a relocation-backed dispatch site, not a resolved control-flow edge.
     plt=[]

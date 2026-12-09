@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
+from unittest.mock import patch
 import struct
 from aarch64 import decode
 from cfg import discover,coverage_summary
@@ -168,6 +169,36 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(cache(0xd53b0020,0x1000).op,'UNSUPPORTED')
         a57=_AuditDecoder(lambda w,p:decode_for_cfg(w,p,guest_cpu='cortex-a57'))
         self.assertEqual(a57(0xd53b0020,0x1000).op,'MRS_CTR_EL0')
+
+    def test_dense_predecessors_match_sparse_order_and_edge_cases(self):
+        from cfg import _dense_predecessors,_predecessors
+        for base in (0,0x100004000,0xffffffffffffffe0):
+            with self.subTest(base=base):
+                def at(slot):return base+4*slot
+                edges={at(0):at(1),
+                       at(1):[(at(2),'branch'),(at(2),'fallthrough'),(at(4),'branch')],
+                       at(2):(at(4),'branch'),at(3):at(4),at(4):None,
+                       at(5):(at(0),'branch'),at(6):(at(5),'call')}
+                sparse=_predecessors(edges)
+                dense=_dense_predecessors(edges,base,7)
+                for pc in (*range(base,base+28),base-4,base+28):
+                    self.assertEqual(dense.only(pc),sparse.only(pc))
+                    self.assertEqual(dense.get(pc,()),sparse.get(pc,()))
+                self.assertEqual(dense[at(2)],(at(1),))
+                self.assertEqual(dense[at(4)],[at(1),at(2),at(3)])
+                with self.assertRaises(KeyError):dense[at(6)]
+
+    def test_dense_predecessors_fall_back_when_span_is_sparse_or_split(self):
+        from cfg import _DensePredecessorIndex
+        ret=struct.pack('<I',0xd65f03c0)
+        wide=Image('ELF64',0,[Segment('text',0,ret*16,len(ret)*16,'rx')])
+        split=Image('ELF64',0,[Segment('first',0,ret,len(ret),'rx'),
+                                Segment('second',0x100,ret,len(ret),'rx')])
+        with patch.object(_DensePredecessorIndex,'__init__',
+                          side_effect=AssertionError('allocated dense table')):
+            for im in (wide,split):
+                self.assertEqual(coverage_summary(im,discover(im,compact_records=True)),
+                                 coverage_summary(im,discover(im)))
 
     def test_audit_records_match_public_graph_and_unsupported_evidence(self):
         im=self.branched_inline_fixture()
