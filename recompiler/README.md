@@ -495,7 +495,18 @@ Both supplied MAIN archive variants produced identical results locally:
 14,796 external branch records, and 775 standard PLT entries with an initial
 unique provider in the archive policy (771 FDE starts, four other function
 symbols). 33,049 reported indirect calls remain unverified by this tool.
-Counts are records rather than disjoint reachable instructions. Four focused
+Counts are records rather than disjoint reachable instructions. Five focused
 synthetic tests passed locally. The comparison never adds or removes CFG
 roots, proves dynamic GOT stability, executes game code, or changes strict
 readiness gates. No full build or performance result is implied.
+
+The optional `--cfg-report /private/strict-audit.json` argument compares
+the unique initial PLT targets against a strict `audit_exefs.py` report
+with successful relocation preflight. All four original NSO identities must
+match. It separately counts supported decoded targets, unlowered or unknown
+encodings, not-decoded targets, absent PLT sites and different initial
+targets. An absent site or different initial target exits 1; malformed or
+wrong-version evidence exits 2. The optional JSON input is limited to 256 MiB
+on disk, not a bound on Python memory. The comparison is not a proof of
+emitted native entries or mutable GOT behavior. Synthetic comparison tests
+passed locally; a fresh real strict report has not yet been joined.
