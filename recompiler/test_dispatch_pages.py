@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from dispatch_pages import page_windows
-from test_emit_c import image
+from test_emit_c import Context, image
 from emit_c import generate
 
 
@@ -39,6 +39,40 @@ class DispatchPageTests(unittest.TestCase):
         self.assertIsNone(page_windows([(0, 0, 64)], 12))
         self.assertIsNone(page_windows([(i << 32, i * 8, 8) for i in range(32)], 16))
         self.assertIsNone(page_windows([(i << 20, i * 8, 8) for i in range(32)], 16))
+
+    def test_native_chain_skips_inline_words_and_preserves_budget(self):
+        # B +16; three unclassified words; ADD X0,X0,#1; RET.
+        words = [0x14000004, 0xffffffff, 0xffffffff, 0xffffffff, 0x91000400, 0xd65f03c0]
+        code, graph = generate(image(words), local_chains=True)
+        self.assertEqual({i['pc'] for i in graph['instructions']}, {0, 16, 20})
+        self.assertEqual(code.count('static void body_'), 1)
+        self.assertIn('goto L_10;', code)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / 'image.c').write_text(code)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'), p / 'aot_context.h')
+            subprocess.run(['cc', '-std=c11', '-O2', '-shared', '-fPIC',
+                            str(p / 'image.c'), '-o', str(p / 'image.so')], check=True)
+            lib = C.CDLL(str(p / 'image.so'))
+            lib.recomp_image_set_base.argtypes = [C.c_uint64]
+            lib.recomp_image_lookup.argtypes = [C.c_uint64]
+            lib.recomp_image_lookup.restype = C.c_void_p
+            base = 0x10000
+            lib.recomp_image_set_base(base)
+            block = C.CFUNCTYPE(None, C.POINTER(Context))(lib.recomp_image_lookup(base))
+            ctx = Context()
+            ctx.pc = base
+            ctx.pending_svc = 2**64 - 1
+            ctx.x[30] = base + 0x100
+            ctx.chain_budget = 1
+            block(C.byref(ctx))
+            self.assertEqual((ctx.pc, ctx.x[0], ctx.chain_budget), (base + 16, 0, 0))
+            self.assertFalse(lib.recomp_image_lookup(base + 4))
+            ctx.pc = base
+            ctx.chain_budget = 3
+            block(C.byref(ctx))
+            self.assertEqual((ctx.pc, ctx.x[0], ctx.chain_budget, ctx.halted),
+                             (base + 0x100, 1, 0, 0))
 
     def test_compiled_native_lookup_all_slots_and_holes(self):
         # 128 runs, each 16 reached instructions and one unreachable word.
