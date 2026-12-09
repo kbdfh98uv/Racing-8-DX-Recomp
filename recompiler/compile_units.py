@@ -24,7 +24,7 @@ POINTER=re.compile(r'^    (blk_[0-9a-f]{16}),\n$')
 WORD=re.compile(r'^    UINT32_C\(([0-9]+)\),\n$')
 
 
-def split(source, directory, unit_bytes):
+def split(source, directory, unit_bytes, *, relative_entries=False):
     """Stream the deterministic emitter format; reject unexpected layouts."""
     require(MIN_UNIT<=unit_bytes<=MAX_UNIT,'invalid compile unit byte bound')
     source=Path(source);directory=Path(directory)
@@ -71,18 +71,25 @@ def split(source, directory, unit_bytes):
             require(bool(line) and not line.startswith('static const Entry entries[]'),
                     'split compilation requires compact run tables')
             dispatch.write(line);line=inp.readline()
-        dispatch.write(f'extern const Block entry_functions[{wrappers}];\n')
+        if relative_entries:
+            dispatch.write(f'extern const int32_t entry_offsets[{wrappers}];\n')
+            dispatch.write('static inline Block entry_at(size_t i){return (Block)((uintptr_t)&entry_offsets[i]+(uintptr_t)(intptr_t)entry_offsets[i]);}\n')
+        else:
+            dispatch.write(f'extern const Block entry_functions[{wrappers}];\n')
         assembly=directory/'entries.S'
         with assembly.open('w') as out:
-            out.write('.section .data.rel.ro.local,"aw",@progbits\n.p2align 3\n.globl entry_functions\n.hidden entry_functions\n.type entry_functions,@object\nentry_functions:\n')
+            symbol='entry_offsets' if relative_entries else 'entry_functions'
+            section='.rodata,"a",@progbits' if relative_entries else '.data.rel.ro.local,"aw",@progbits'
+            out.write(f'.section {section}\n.p2align {2 if relative_entries else 3}\n.globl {symbol}\n.hidden {symbol}\n.type {symbol},@object\n{symbol}:\n')
             count=0
             for line in inp:
                 if line=='};\n':break
                 match=POINTER.fullmatch(line);require(match is not None,'invalid pointer table row')
-                out.write('.quad '+match[1]+'\n');count+=1
+                # R_X86_64_PC32 resolves at static link; overflow must fail.
+                out.write(('.long '+match[1]+' - .' if relative_entries else '.quad '+match[1])+'\n');count+=1
                 require(count<=wrappers,'pointer table count mismatch')
             require(count==wrappers,'pointer table count mismatch')
-            out.write('.size entry_functions,.-entry_functions\n')
+            out.write(f'.size {symbol},.-{symbol}\n')
             require(inp.readline()=='static const uint32_t entry_words[]={\n','generated word table missing')
             dispatch.write(f'extern const uint32_t entry_words[{wrappers}];\n')
             out.write('.section .rodata,"a",@progbits\n.p2align 2\n.globl entry_words\n.hidden entry_words\n.type entry_words,@object\nentry_words:\n')
@@ -94,19 +101,28 @@ def split(source, directory, unit_bytes):
                 require(count<=wrappers,'word table count mismatch')
             require(count==wrappers,'word table count mismatch')
             out.write('.size entry_words,.-entry_words\n.section .note.GNU-stack,"",@progbits\n')
-        for line in inp:dispatch.write(line)
+        lookup_rewrites=0
+        for line in inp:
+            if relative_entries and 'entry_functions[' in line:
+                old='return slot<r->count?entry_functions[r->first+slot]:NULL;'
+                require(old in line,'unexpected relative entry lookup')
+                line=line.replace(old,'return slot<r->count?entry_at(r->first+slot):NULL;')
+                lookup_rewrites+=1
+            dispatch.write(line)
+        require(not relative_entries or lookup_rewrites==1,'relative entry lookup missing')
     return [*parts,directory/'dispatch.c',assembly]
 
 
-def compile_split(source, output, compiler, flags, unit_bytes, jobs=1):
+def compile_split(source, output, compiler, flags, unit_bytes, jobs=1, *, relative_entries=False, linker=None):
     """One bounded compile per body unit, then one shared-library link."""
     require(type(jobs) is int and 1<=jobs<=8,'invalid split compiler job count')
+    require(linker in (None,'lld'),'unsupported split linker')
     source=Path(source).resolve();output=Path(output).resolve()
     # The generated state and entry wrappers are intentionally local to this DSO.
     require('-fPIC' in flags and '-fvisibility=hidden' in flags,'split compilation requires hidden PIC code')
     compile_flags=[f for f in flags if f!='-shared']
     with tempfile.TemporaryDirectory(prefix='native-units-',dir=source.parent) as d:
-        directory=Path(d);parts=split(source,directory,unit_bytes)
+        directory=Path(d);parts=split(source,directory,unit_bytes,relative_entries=relative_entries)
         objects=[p.with_suffix('.o') for p in parts]
         def compile_one(pair):
             p,obj=pair
@@ -116,5 +132,5 @@ def compile_split(source, output, compiler, flags, unit_bytes, jobs=1):
             for _ in pool.map(compile_one,zip(parts,objects)):pass
         # A response file avoids platform argv limits on thousands of units.
         (directory/'objects.rsp').write_text('\n'.join(p.name for p in objects)+'\n')
-        subprocess.run([compiler,'-shared','-Wl,-z,defs','@objects.rsp','-o',str(output)],cwd=directory,check=True,timeout=600)
+        subprocess.run([compiler,'-shared',*(['-fuse-ld=lld'] if linker=='lld' else []),'-Wl,-z,defs','@objects.rsp','-o',str(output)],cwd=directory,check=True,timeout=600)
         return len(parts)-2

@@ -43,7 +43,7 @@ def read_module(path):
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
-          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1):
+          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1, certification_build=False, relative_entries=False, split_linker=None):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
@@ -51,6 +51,10 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
     require(type(unit_source_bytes) is int and (unit_source_bytes==0 or MIN_UNIT<=unit_source_bytes<=MAX_UNIT),'invalid compile unit byte bound')
     require(type(compile_jobs) is int and 1<=compile_jobs<=8,'invalid split compiler job count')
     require(not unit_source_bytes or (candidate is None and full_text_candidates),'split compilation requires experimental full-text candidates')
+    require(not certification_build or (unit_source_bytes and hosted_system and candidate is None),
+            'certification build requires experimental hosted split compilation')
+    require(not relative_entries or unit_source_bytes,'relative entries require split compilation')
+    require(split_linker in (None,'lld') and (split_linker is None or unit_source_bytes),'invalid split linker')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
     require(not abi_switch_roots or embedded_roots,'ABI switch candidates require embedded roots')
     require(not full_text_candidates or embedded_roots,'full text candidates require embedded roots')
@@ -131,7 +135,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             f'unsupported compiler target: {triple}')
     require(not unit_source_bytes or 'linux' in triple,'split compilation is Linux x86-64 only')
     suffix='.dll' if 'mingw' in triple else '.so'
-    flags=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared']
+    flags=['-std=c11','-O0' if certification_build else '-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared']
     if profile=='n100':flags+=['-mtune=alderlake','-DKART_AOT_PACKED_FP32']
     if suffix=='.so':flags+=['-fPIC','-fvisibility=hidden']
     output.mkdir(parents=True,exist_ok=False)
@@ -181,7 +185,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             del metadata
             native=output/('recompiled_'+('image' if name=='main' else name)+suffix)
             if unit_source_bytes:
-                compile_split(c,native,compiler,flags,unit_source_bytes,compile_jobs)
+                compile_split(c,native,compiler,flags,unit_source_bytes,compile_jobs,relative_entries=relative_entries,linker=split_linker)
             else:
                 subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
             entries.append(dict(name=name,filename=native.name,entry=entry,
@@ -196,7 +200,8 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         if abi_switch_roots:manifest['abi_switch_roots']=True
         if full_text_candidates:manifest['full_text_candidates']=True
         if hosted_system:manifest['hosted_system']=True
-        if unit_source_bytes:manifest['compile_units']=dict(source_bytes=unit_source_bytes,jobs=compile_jobs)
+        if unit_source_bytes:manifest['compile_units']=dict(source_bytes=unit_source_bytes,jobs=compile_jobs,relative_entries=relative_entries,linker=split_linker or 'default')
+        if certification_build:manifest['certification_build']=True
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
@@ -240,6 +245,9 @@ def main():
     p.add_argument('--hosted-system',action='store_true',help='experimental coherent RAM and terminal undefined-instruction model; not production')
     p.add_argument('--unit-source-bytes',type=int,default=0,help='opt-in bounded Linux experimental C units (0 = monolithic)')
     p.add_argument('--compile-jobs',type=int,default=1,help='maximum simultaneous bounded unit compilations (1-8)')
+    p.add_argument('--certification-build',action='store_true',help='experimental hosted split binary verification with -O0, not a performance build')
+    p.add_argument('--relative-entries',action='store_true',help='split ELF signed PC-relative table entries; link fails if out of range')
+    p.add_argument('--split-linker',choices=('lld',),help='explicit linker for experimental split builds')
     a=p.parse_args()
     try:
         roots={}
@@ -257,7 +265,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs,certification_build=a.certification_build,relative_entries=a.relative_entries,split_linker=a.split_linker)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

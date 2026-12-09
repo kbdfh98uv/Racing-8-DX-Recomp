@@ -44,6 +44,35 @@ class CompileUnitsTests(unittest.TestCase):
                     syms=subprocess.check_output(['nm','-D','--defined-only',str(so)],text=True)
                     self.assertNotIn(' blk_',syms);self.assertNotIn(' load_bias',syms);self.assertNotIn(' entry_functions',syms)
 
+    @unittest.skipUnless(shutil.which('cc'),'requires C compiler')
+    def test_relative_entries_preserve_lookup_and_remove_table_dynamic_relocations(self):
+        words=[0x91000421,0x14000001]*160;words[-1]=0xd65f03c0
+        im=image(words);source,g=generate(im,full_text_candidates=True);record=entry_map(im,g)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c=root/'image.c';c.write_text(source)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'),root/'aot_context.h')
+            for cc in ('gcc','clang'):
+                if not shutil.which(cc):continue
+                paths=[root/f'{cc}-{relative}.so' for relative in (False,True)]
+                for relative,so in zip((False,True),paths):
+                    count=compile_split(c,so,cc,FLAGS,MIN_UNIT,2,relative_entries=relative)
+                    self.assertGreater(count,1)
+                    lib=C.CDLL(str(so));validate_layout(lib)
+                    for bias in (0x10000,0x100000000):
+                        bind(lib,'recomp_image_set_base',None,[C.c_uint64])(bias)
+                        lookup=bind(lib,'recomp_image_lookup',C.c_void_p,[C.c_uint64])
+                        verify_lookup(im,record,len(words),bias,lookup)
+                        ctx=Context();ctx.pc=bias;ctx.x[30]=bias+4*len(words);ctx.chain_budget=len(words);ctx.pending_svc=(1<<64)-1
+                        bind(lib,'recomp_image_run_slice',None,[C.c_void_p])(C.byref(ctx))
+                        self.assertEqual((ctx.pc,ctx.x[1],ctx.chain_budget,ctx.halted),(bias+4*len(words),160,0,0))
+                    if shutil.which('nm'):
+                        syms=subprocess.check_output(['nm','-D','--defined-only',str(so)],text=True)
+                        self.assertNotIn(' entry_offsets',syms)
+                if shutil.which('readelf'):
+                    def relative_count(path):
+                        return subprocess.check_output(['readelf','-rW',str(path)],text=True).count('R_X86_64_RELATIVE')
+                    self.assertEqual(relative_count(paths[0])-relative_count(paths[1]),len(words))
+
     def test_sparse_and_malformed_tables_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);c=root/'image.c';c.write_text(generate(image([0xd65f03c0]))[0])

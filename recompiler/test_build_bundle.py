@@ -75,6 +75,29 @@ class BundleTest(unittest.TestCase):
             self.assertFalse(checked['production_ready'] or checked['coverage_complete'])
             self.assertEqual(checked['modules'][0]['full_text_candidates'],report['full_text_candidates'])
 
+    def test_hosted_certification_build_keeps_experimental_manifest(self):
+        from test_audit_exefs import nso_with_exception_landing_pad
+        from run_bundle import Bundle,compile_runner
+        raw=nso_with_exception_landing_pad()
+        header=bytearray(raw[:0x100]);text=raw[0x100:0x118]+struct.pack('<4I',0xd65f03c0,0,0xd65f03c0,0)
+        for off,val in ((0x18,len(text)),(0x60,len(text)),(0x20,0x100+len(text)),(0x30,0x200+len(text))):struct.pack_into('<I',header,off,val)
+        header[0xa0:0xc0]=hashlib.sha256(text).digest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();out=root/'bundle'
+            (src/'main').write_bytes(header+text+raw[0x118:])
+            with self.assertRaisesRegex(ImageError,'certification build requires'):
+                build(src,out,certification_build=True)
+            with self.assertRaisesRegex(ImageError,'relative entries require'):
+                build(src,out,relative_entries=True)
+            m=build(src,out,guest_cpu='cortex-a57',embedded_roots=True,full_text_candidates=True,
+                    hosted_system=True,unit_source_bytes=65536,certification_build=True,relative_entries=True)
+            self.assertIn('-O0',m['compiler_flags']);self.assertNotIn('-O2',m['compiler_flags'])
+            self.assertTrue(m['certification_build'] and m['compile_units']['relative_entries'])
+            self.assertFalse(m['coverage_complete'] or m['engine_compatible'])
+            runner=root/'runner.so';compile_runner(runner);bundle=Bundle(src,out,runner)
+            self.assertEqual(bundle.entry_map_checks['main']['supported'],10)
+            c=bundle.context(budget=8);self.assertEqual((bundle.run(c),c.x[0]),(1,42))
+
     def test_stream_write_failure_removes_partial_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir();out=root/'partial'
