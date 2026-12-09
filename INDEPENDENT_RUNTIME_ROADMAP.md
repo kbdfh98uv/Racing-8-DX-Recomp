@@ -1,8 +1,8 @@
 # mk8dx-lite — Independent Runtime Architecture
 
-> Architecture reference only. The active phase and work order are defined exclusively by [the canonical roadmap](docs/ULTIMATE_N100_ROADMAP.md). The older immediate-work list is historical.
+> Architecture reference only. The active phase and work order are defined exclusively by [the canonical roadmap](docs/DEVELOPMENT_ROADMAP.md). The older immediate-work list is historical.
 
-> See the [canonical 20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md) for the active numbered milestones and acceptance status.
+> See the [canonical 20-phase roadmap](docs/DEVELOPMENT_ROADMAP.md) for the active numbered milestones and acceptance status.
 
 ## Non-negotiable direction
 

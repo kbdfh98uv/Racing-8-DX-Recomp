@@ -2,7 +2,7 @@ name: Independent AArch64 recompiler
 on:
   push:
     branches: [low-spec-optimization]
-    paths: ['recompiler/**', 'tests/test_repository_policy.py', 'runtime/kart_runtime/**', 'docs/ULTIMATE_N100_ROADMAP.md', 'docs/ULTIMATE_N100_HISTORY.md', '.github/workflows/**']
+    paths: ['recompiler/**', 'tests/test_repository_policy.py', 'runtime/kart_runtime/**', 'docs/DEVELOPMENT_ROADMAP.md', 'docs/PHASE09_EVIDENCE.md', '.github/workflows/**']
   workflow_dispatch:
 permissions:
   contents: read
