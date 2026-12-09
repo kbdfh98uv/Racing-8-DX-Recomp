@@ -42,6 +42,8 @@ jobs:
           test -s build/web/dist/index.html
           test -s build/web/dist/mk8dx_web.js
           test -s build/web/dist/mk8dx_web.wasm
+          test -s build/web/dist/mk8dx_web.data
+          test -s build/web/dist/mk8dx_web_side_module.wasm
 
       - name: Upload browser bootstrap
         uses: actions/upload-artifact@v4
