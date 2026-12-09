@@ -12,6 +12,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from test_exported_nso_pipeline import nso
@@ -69,6 +70,23 @@ def dispatch_fixture():
         0xf9400081,  # LDR X1,[X4]
         0xf9400021,  # LDR X1,[X1]
         0xf9400021,  # LDR X1,[X1]
+        0xd61f0020,  # BR X1
+    )
+
+
+def cache_type_fixture(expected_low):
+    # Choose a different native entry if CTR_EL0 differs from the Cortex-A57
+    # value. Both destinations are valid: the dispatch trace proves which
+    # branch the generated guest actually took, not merely that it booted.
+    return (
+        0x14000002, 0x1000,
+        0xd53b0020,  # MRS X0,CTR_EL0
+        0xd2800001 | (expected_low << 5),  # MOVZ X1,#expected_low
+        0xf2b08881,  # MOVK X1,#0x8444,LSL #16
+        0xeb01001f,  # CMP X0,X1
+        adr(2, 24, 0x3008),
+        adr(3, 28, 0x3000),
+        0x9a830041,  # CSEL X1,X2,X3,EQ
         0xd61f0020,  # BR X1
     )
 
@@ -178,7 +196,8 @@ def main():
             rtld_file.write_bytes(retarget_fixture(rtld_file.read_bytes(), target_offset))
             return variant/'main'
 
-        def boot(label, fast, image, bad=False, target_offset=0, missing_target=False):
+        def boot(label, fast, image, bad=False, target_offset=0, missing_target=False,
+                 module_dir=None):
             case = root/label; case.mkdir()
             for name in ('home','data','config','cache'):
                 (case/name).mkdir()
@@ -191,7 +210,7 @@ def main():
                             SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
                             SUYU_RECOMP_COVERAGE_PATH=str(coverage))
             engine_log = case/'data/kartrecomp/log/suyu_log.txt'
-            argv = [str(engine),'--module-dir',str(bundles[fast]),str(image)]
+            argv = [str(engine),'--module-dir',str(module_dir if module_dir is not None else bundles[fast]),str(image)]
             process_error = None
             with log.open('wb') as f:
                 if missing_target:
@@ -261,6 +280,25 @@ def main():
         for label,offset in (('unaligned',9),('no-native-entry',16)):
             boot(label,True,data_variant(label,offset),target_offset=offset,missing_target=True)
         boot('corrupt',True,corrupt/'main',True)
+
+        # No acceptance stamp is published by build_bundle. Only this test's
+        # own synthetic modules get a manifest in its temporary boot directory.
+        builder = Path(__file__).resolve().parents[1]/'recompiler/build_bundle.py'
+        for label, expected_low, target_offset in (
+                ('candidate-cg1-match', 0xc004, 8),
+                ('candidate-cg1-mismatch', 0xc005, 0)):
+            fixture = root/(label+'-exefs')
+            shutil.copytree(exefs,fixture)
+            (fixture/'rtld').write_bytes(nso('rtld',cache_type_fixture(expected_low))[0])
+            candidate = root/(label+'-modules')
+            run([sys.executable,builder,'--exefs',fixture,'--out',candidate,
+                 '--candidate','--engine-version',args.version,'--update','4.0.1',
+                 '--expected-module','rtld','--expected-module','main',
+                 '--guest-cpu','cortex-a57','--profile','n100'],env)
+            report = json.loads((candidate/'bundle.candidate.json').read_text())
+            assert report['required_features'] == 67 and not report['engine_compatible']
+            shutil.copyfile(candidate/'module.candidate.json',candidate/'module.json')
+            boot(label,False,fixture/'main',target_offset=target_offset,module_dir=candidate)
 
 
 if __name__=='__main__':
