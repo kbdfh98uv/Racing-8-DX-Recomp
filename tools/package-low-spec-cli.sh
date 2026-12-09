@@ -17,12 +17,12 @@ for name in kartrecomp-setup kartrecomp-build; do
   [[ "$report" != *"not found"* ]] || { echo "$report" >&2; exit 1; }
   printf '%s\n' "$report" > "$stage/$name-build-host-dependencies.txt"
 done
-install -m 755 "$here/tools/low-spec-use-release.sh" "$here/tools/low-spec-metrics.py" "$here/tools/n100-anv-profile.py" "$here/tools/ultimate-n100.sh" "$here/tools/n100-graphics-preset.py" "$stage/tools/"
-cp "$here/docs/LOW_SPEC_EXPERIMENTS.md" "$here/docs/LOW_SPEC_BACKLOG.md" "$here/docs/LOW_SPEC_CLI.md" "$here/docs/ULTIMATE_N100.md" "$stage/docs/"
+install -m 755 "$here/tools/low-spec-use-release.sh" "$here/tools/low-spec-metrics.py" "$stage/tools/"
+cp "$here/docs/LOW_SPEC_CLI.md" "$here/docs/LOW_END_BENCHMARK_PLAN.md" "$here/docs/DEVELOPMENT_ROADMAP.md" "$stage/docs/"
 cp "$here/LICENSE" "$here/LEGAL.md" "$stage/"
 {
   printf 'commit=%s\n' "$commit"
-  printf 'source=https://github.com/kbdfh98uv/Racing-8-DX-Recomp/tree/%s\n' "$commit"
+  printf 'source=https://github.com/kbdfh98uv/mk8dx-lite/tree/%s\n' "$commit"
   printf 'build_arch=%s\n' "$(uname -m)"
   printf 'build_host_glibc=%s\n' "$(getconf GNU_LIBC_VERSION)"
   bash "$here/packaging/glibc-floor.sh" "$stage"
@@ -54,6 +54,6 @@ set -e
 [[ "$setup_rc" == 1 && "$build_rc" == 2 ]]
 grep -q 'usage: kartrecomp-setup' "$tmp/setup-help"
 grep -q 'usage: kartrecomp-build' "$tmp/build-help"
-bash tools/ultimate-n100.sh --help > "$tmp/ultimate-help"
-grep -q "NOT a rebuilt engine" "$tmp/ultimate-help"
+python3 tools/low-spec-metrics.py --help > "$tmp/metrics-help"
+grep -q 'preflight' "$tmp/metrics-help"
 echo "CLI archive smoke PASS"
