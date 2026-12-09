@@ -15,6 +15,58 @@ def fixture(words, kind='ELF64'):
                          Segment('data',0x100,bytes(16),16,'r')])
 
 class Phase9TargetTests(unittest.TestCase):
+    def test_masked_switch_and_unproven_abi_candidate_roots(self):
+        # The table pointer lives in X19 across a call. AAPCS64 makes
+        # the old base plausible but the actual callee may change it.
+        words=[0x90000013,0x91040273,0x9400000e,0x7100081f,0x54000168,
+               0x92407c04,0xb8a47a63,0x8b030263,0xd61f0060,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+               0xd2800060,0xd65f03c0,0xd65f03c0,0xd65f03c0]
+        targets=[36,44,52]
+        def make(ws=words,flags='r'):
+            raw=struct.pack('<'+'I'*len(ws),*ws)
+            table=struct.pack('<iii',*(pc-256 for pc in targets))
+            return Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                  Segment('table',256,table,len(table),flags)])
+        for mask in (0x92407c04,0xd3407c04): # AND low 32, UXTW alias
+            direct=words.copy();direct[2]=0xd503201f;direct[5]=mask
+            self.assertEqual(discover(make(direct))['recovered_switches'],[dict(pc=32,targets=targets)])
+        g=discover(make())
+        self.assertFalse(g['recovered_switches'])
+        self.assertFalse(any(i['pc'] in targets for i in g['instructions']))
+        g=discover(make(),abi_switch_roots=True)
+        self.assertEqual(g['abi_switch_candidates']['sites'],[dict(pc=32,targets=targets)])
+        self.assertEqual(g['abi_switch_candidates']['added_roots'],targets)
+        self.assertFalse(g['recovered_switches'])
+        self.assertIn(dict(pc=32,target=None,kind='indirect'),g['unresolved'])
+        self.assertTrue(all(pc in g['function_entries'] or pc in {i['pc'] for i in g['instructions']} for pc in targets))
+        self.assertFalse(discover(make(flags='rw'),abi_switch_roots=True)['abi_switch_candidates']['sites'])
+        self.assertFalse(discover(make(),extra_roots=(12,),abi_switch_roots=True)['abi_switch_candidates']['sites'])
+        im=make();im.relocations=[dict(target=256,type=1027,symbol_index=0,addend=0)]
+        self.assertFalse(discover(im,abi_switch_roots=True)['abi_switch_candidates']['sites'])
+        # The actual native BR uses X3, not the candidate table values.
+        # Feed it both a candidate and a different dynamic destination.
+        import ctypes as C, tempfile, shutil
+        from pathlib import Path
+        from test_emit_c import Context
+        from test_native_performance import compile_source
+        code,_=generate(make(),abi_switch_roots=True,local_chains=True)
+        for cc in ('gcc','clang'):
+            if not shutil.which(cc):continue
+            with tempfile.TemporaryDirectory() as tmp:
+                lib=compile_source(Path(tmp),cc,code,'switch.so')
+                base=0x10000;lib.recomp_image_set_base(base)
+                for target,offset,expected in ((44,256,True),(60,272,True),(80,272,False)):
+                    mem=C.create_string_buffer(32)
+                    struct.pack_into('<i',mem,offset-256+4,target-offset)
+                    c=Context();c.pc=base+12;c.x[0]=0xffff00000001;c.x[19]=base+offset
+                    c.mem=C.addressof(mem);c.mem_base_vaddr=base+256;c.mem_size=32
+                    c.pending_svc=(1<<64)-1;c.chain_budget=6
+                    lib.recomp_image_run_slice(C.byref(c))
+                    self.assertEqual(c.pc,base+target)
+                    self.assertFalse(c.halted)
+                    self.assertEqual(bool(lib.recomp_image_lookup(base+target)),expected)
+
     def test_new_fallthrough_classes_keep_lowering_blocked(self):
         for word,name in ((0x4c408fe0,'LD2_SP'),
                           (0x4c4083e0,'LD2_SP'),

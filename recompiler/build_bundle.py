@@ -41,10 +41,11 @@ def read_module(path):
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
-          embedded_roots=False):
+          embedded_roots=False, abi_switch_roots=False):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
+    require(not abi_switch_roots or embedded_roots,'ABI switch candidates require embedded roots')
     require(not embedded_roots or root_index is None,'embedded roots cannot be combined with an external index')
     if relocation_roots is not None:validate_relocations=True
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
@@ -145,7 +146,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             with c.open('w',encoding='utf-8',newline='\n') as stream:
                 _,graph=generate(im,seeds,production_candidate=candidate is not None,
                                  local_chains=profile=='n100',max_instructions=max_instructions,
-                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream)
+                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream,abi_switch_roots=abi_switch_roots)
             if candidate is not None:candidate_features|=graph['candidate_required_features']
             translated,blocks=len(graph['instructions']),len(graph['blocks'])
             entry=im.entry
@@ -153,6 +154,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             metadata.update(dict(translated=translated,blocks=blocks,
                                  unresolved=graph['unresolved'],complete=False,
                                  coverage=coverage_summary(im,graph)))
+            if abi_switch_roots:metadata['abi_switch_candidates']=graph['abi_switch_candidates']
             del im,graph
             if root_index is not None:metadata['root_index']=index_reports[name]
             if embedded_roots:metadata['embedded_roots']=embedded_reports[name]
@@ -175,6 +177,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                       compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)
         if guest_cpu is not None:manifest['guest_cpu']=guest_cpu
         if embedded_roots:manifest['embedded_roots']=True
+        if abi_switch_roots:manifest['abi_switch_roots']=True
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
@@ -213,6 +216,7 @@ def main():
     p.add_argument('--update')
     p.add_argument('--expected-module',action='append',default=[],help='ordered authoritative NSO inventory (repeat)')
     p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit guest cache type')
+    p.add_argument('--abi-switch-roots',action='store_true',help='include independent ABI-hypothesis switch entries in the native dispatcher; no edge proof')
     a=p.parse_args()
     try:
         roots={}
@@ -230,7 +234,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

@@ -284,7 +284,7 @@ def _dense_predecessors(edges, base, slots):
     return _DensePredecessorIndex(base,single,joins)
 
 
-def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False):
+def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False, abi_switch_roots=False):
     require(max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
@@ -350,7 +350,11 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
         if kind=='call':functions.add(dst)
     # Repeat reachability as new proven indirect destinations appear.
     recovered={}; recovered_tables={}; recovered_sets={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
-    def switch_targets(pc, predecessors):
+    abi_candidates={}; abi_added_roots=set(); abi_rounds=0
+    def switch_targets(pc, predecessors, *, abi_candidate=False):
+        def address_at(at, reg):
+            return prove_address_before(at,reg,seen,predecessors,roots,relocations=relocations,
+                                        abi_call_hints=abi_candidate)
         # ADR or ADRP+ADD may materialize either address.
         for count in range(5,17):
             # All supported guarded switches start at the compare. Avoid
@@ -370,12 +374,12 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 if targets is not None:return targets
             if count in (5,6):
                 targets=recover_hoisted_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
-                    lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
+                    lambda reg:address_at(pcs[0],reg))
             else:
                 targets=recover_bounded_switch(image,[seen[p] for p in pcs],executable_pc,relocations)
             if targets is not None:return targets
             targets=recover_interleaved_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
-                lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations),
+                lambda reg:address_at(pcs[0],reg),
                 lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             if targets is not None:return targets
         # Long scheduled or nonadjacent switch paths. Screen the local tail
@@ -409,7 +413,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             if op=='SUBS':
                 ordered=[seen[p] for p in reversed(trace)]
                 targets=recover_interleaved_switch(image,ordered,executable_pc,relocations,
-                    lambda reg:prove_address_before(cur,reg,seen,predecessors,roots,relocations=relocations),
+                    lambda reg:address_at(cur,reg),
                     lambda reg:prove_zero_extended_before(cur,reg,seen,predecessors,roots,relocations=relocations))
                 if targets is not None:return targets
         return None
@@ -503,6 +507,29 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                     recovered_tables[pc]=targets
                     for target in targets:add(pc,target,'branch')
                     added=True
+        if not added and abi_switch_roots and abi_rounds<4:
+            # Separate speculative discovery from certified edges. Candidates
+            # become independent entry roots (not incoming register facts).
+            # Every transfer still executes the original computed target;
+            # ordinary proof/revalidation never enables the ABI hypothesis.
+            pending_roots=set()
+            for pc in sorted(indirect_pcs):
+                if (pc in recovered or pc in recovered_tables or pc in recovered_sets or
+                        pc in abi_candidates or seen[pc]['flow']!='indirect'):continue
+                targets=switch_targets(pc,predecessors,abi_candidate=True)
+                if targets is not None:
+                    abi_candidates[pc]=targets
+                    pending_roots.update(targets)
+            pending_roots.difference_update(roots)
+            if pending_roots:
+                abi_rounds+=1
+                require(len(roots)+len(pending_roots)<=max_instructions,'CFG root budget exhausted')
+                roots.update(pending_roots); leaders.update(pending_roots)
+                abi_added_roots.update(pending_roots)
+                for target in sorted(pending_roots):
+                    if target not in seen and target not in queued:
+                        queue.append(target);queued.add(target)
+                added=True
         if not added:break
     # Preserve code discovered through a withdrawn edge, but treat its
     # destination as an independent possible entry. Other proofs must not
@@ -618,6 +645,11 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 indirect_origin_counts=dict(sorted(origins.items())),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=unsupported_count)
+    if abi_switch_roots:
+        graph['abi_switch_candidates']=dict(sites=[dict(pc=pc,targets=targets)
+                    for pc,targets in sorted(abi_candidates.items())],
+                    added_roots=sorted(abi_added_roots),rounds=abi_rounds,
+                    provenance='AAPCS64-call-preservation-hypothesis-not-edge-proof')
     if diagnostics:
         require(sum(double_read_base_origins.values())==double_read_storage['unproven-base'],
                 'double-read base provenance accounting mismatch')

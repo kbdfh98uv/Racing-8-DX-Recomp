@@ -332,13 +332,13 @@ def _bounded_pointer_count(pc, load, seen, predecessors, roots, relocations):
     return count if 1<=count<=16 else None
 
 
-def prove_address_before(pc, reg, seen, predecessors, roots, budget=256, *, relocations=None, image=None):
+def prove_address_before(pc, reg, seen, predecessors, roots, budget=256, *, relocations=None, image=None, abi_call_hints=False):
     answers=prove_address_set_before(pc,reg,seen,predecessors,roots,budget,max_targets=1,
-                                     relocations=relocations,image=image)
+                                     relocations=relocations,image=image,abi_call_hints=abi_call_hints)
     return answers[0] if answers is not None else None
 
 def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
-                             max_targets=16, relocations=None, image=None, _load_depth=2):
+                             max_targets=16, relocations=None, image=None, _load_depth=2, abi_call_hints=False):
     """Bounded conservative set over every known predecessor path.
 
     All paths must reach an image-relative definition. CSEL may choose either
@@ -365,6 +365,12 @@ def prove_address_set_before(pc, reg, seen, predecessors, roots, budget=256, *,
             if work>budget:return None
             if relocations is not None and relocations.overlap(prev,4):return None
             i=seen[prev]; op=i['op']; o=i['operands']
+            # Optional candidate-only AAPCS64 hypothesis: calls returning to
+            # their next instruction conventionally preserve X19-X28. This
+            # is not a proof about an arbitrary actual guest callee. Never
+            # enable this in certified edge recovery.
+            if abi_call_hints and op in ('BL','BLR') and 19<=r<=28 and at==((prev+4)&MASK):
+                pending.append((prev,r,delta));continue
             if _writes_rd(op,o):
                 if o['rd']!=r:
                     pending.append((prev,r,delta));continue
@@ -932,6 +938,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
             if source in bounded:
                 is_bounded=True;wide=True if o['width']==32 else bounded[source]
             if o['width']==64 and source in bases:addr=bases[source]
+        elif (op=='AND_IMM' and o['rn'] in bounded and
+              (o['width']==32 or o['imm']<=0xffffffff or bounded[o['rn']] is True)):
+            # Bit masking cannot increase a nonnegative bounded index.
+            # A W write or low-32 mask also establishes full-width bounds.
+            is_bounded=True;wide=True
+        elif (op=='UBFM' and o['rn'] in bounded and o['r']==0 and
+              (o['width']==32 or o['s']<=31 or bounded[o['rn']] is True)):
+            # UBFX/UXTW with lsb=0 is a low-bit mask, not a rotation.
+            is_bounded=True;wide=True
         bases.pop(rd,None);bounded.pop(rd,None);clobbered.add(rd)
         if addr is not None:bases[rd]=addr
         if is_bounded:bounded[rd]=wide

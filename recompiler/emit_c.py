@@ -581,14 +581,14 @@ def native_regions(blocks, instruction_at, enabled):
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
-             compact_graph=False, source_stream=None):
+             compact_graph=False, source_stream=None, abi_switch_roots=False):
     """Return native source and graph, or write source to a supplied text stream.
 
     The caller owns and closes the stream. Bundle builds can discard partial
     output on error; guards and dispatch tables are identical in both modes.
     """
     graph=discover(image,max_instructions=max_instructions,extra_roots=roots,
-                   guest_cpu=guest_cpu,compact_records=compact_graph)
+                   guest_cpu=guest_cpu,compact_records=compact_graph,abi_switch_roots=abi_switch_roots)
     instructions=graph['instructions']
     if graph['unsupported']:
         bad=(i for i in instructions if i['op']=='UNSUPPORTED')
