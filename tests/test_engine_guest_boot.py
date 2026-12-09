@@ -132,12 +132,14 @@ def main():
         changed[0xa0:0xc0] = hashlib.sha256(changed[0x100:0x110]).digest()
         (corrupt/'main').write_bytes(changed)
 
-        retargeted = root/'retargeted-exefs'
-        shutil.copytree(exefs, retargeted)
-        rtld_file = retargeted/'rtld'
-        rtld_file.write_bytes(retarget_fixture(rtld_file.read_bytes(), 8))
+        def data_variant(label, target_offset):
+            variant = root/(label+'-exefs')
+            shutil.copytree(exefs, variant)
+            rtld_file = variant/'rtld'
+            rtld_file.write_bytes(retarget_fixture(rtld_file.read_bytes(), target_offset))
+            return variant/'main'
 
-        def boot(label, fast, image, bad=False, target_offset=0):
+        def boot(label, fast, image, bad=False, target_offset=0, missing_target=False):
             case = root/label; case.mkdir()
             for name in ('home','data','config','cache'):
                 (case/name).mkdir()
@@ -149,8 +151,9 @@ def main():
                             KARTRECOMP_NATIVE_GPU='off', KARTRECOMP_NO_MODS='1',
                             SDL_VIDEODRIVER='dummy', SDL_AUDIODRIVER='dummy',
                             SUYU_RECOMP_COVERAGE_PATH=str(coverage))
+            negative = bad or missing_target
             with log.open('wb') as f:
-                result = subprocess.run(['timeout','-k','2' if bad else '30','5' if bad else '10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
+                result = subprocess.run(['timeout','-k','2' if negative else '30','5' if negative else '10',str(engine),'--module-dir',str(bundles[fast]),str(image)],
                                         env=boot_env,cwd=case,stdout=f,stderr=subprocess.STDOUT,timeout=50)
             text = log.read_text(errors='replace')
             engine_log = case/'data/kartrecomp/log/suyu_log.txt'
@@ -169,9 +172,9 @@ def main():
                 print('PASS GW1 rejected modified NSO before native dispatch',flush=True)
                 return
             assert result.returncode==124, (label,result.returncode,text[-4000:])
-            blocks=validate(coverage.read_text())
-            assert blocks>0 and 'system.Load returned: 0' in text
-            modules=re.findall(r'^\s*(0x[0-9a-fA-F]+)\s+(rtld|main)\s*$',coverage.read_text(),re.M)
+            report = coverage.read_text()
+            assert 'system.Load returned: 0' in text
+            modules=re.findall(r'^\s*(0x[0-9a-fA-F]+)\s+(rtld|main)\s*$',report,re.M)
             assert [name for _,name in modules]==['rtld','main']
             rtld,main_base=(int(addr,16) for addr,_ in modules)
             assert main_base-rtld==0x3000
@@ -184,11 +187,29 @@ def main():
                 direct=text.index('direct memory: 2 module(s) read')
                 dispatch=text.index('Early static dispatch #0:')
                 assert guard<direct<dispatch
+            if missing_target:
+                # The legacy static -> JIT counter records a lookup miss
+                # even when strict mode refuses the fallback. Require the
+                # terminal diagnostic and never use this report as success
+                # evidence for the normal zero-miss coverage validator.
+                assert f'no JIT fallback available at PC {target:#x}; thread cannot continue' in text
+                assert 'strict mode - refusing to fall back to the JIT' in text
+                assert 'Early static dispatch #2:' not in text
+                assert re.findall(r'^ *static -> JIT *: *(.*)$',report,re.M)==[
+                    '1 (1 lookup miss, 0 unimplemented opcode)']
+                assert re.findall(r'^ *JIT -> static *: *(.*)$',report,re.M)==['0']
+                assert re.findall(r'^ *threads killed with no JIT fallback *: *(.*)$',report,re.M)==['1']
+                assert re.findall(r'^ *unresolved import traps *: *(.*)$',report,re.M)==['0']
+                print(f'PASS real engine {label}: refused main+{target_offset} without JIT fallback',flush=True)
+                return
+            blocks=validate(report)
             print(f'PASS real engine {label}: {blocks} observed native blocks; rtld -> main+{target_offset}; zero transitions',flush=True)
 
         boot('baseline',False,exefs/'main')
         boot('fast',True,exefs/'main')
-        boot('retargeted',True,retargeted/'main',target_offset=8)
+        boot('retargeted',True,data_variant('retargeted',8),target_offset=8)
+        for label,offset in (('unaligned',9),('no-native-entry',16)):
+            boot(label,True,data_variant(label,offset),target_offset=offset,missing_target=True)
         boot('corrupt',True,corrupt/'main',True)
 
 

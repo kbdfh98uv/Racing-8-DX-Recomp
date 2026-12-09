@@ -87,9 +87,14 @@ that test with a cross-module BR through three linked writable slots.
 It reuses the same compiled modules for both target selections, changing
 only the source NSO's data selector and its data digest. Baseline and
 DM1/GW1 runs must observe the selected native entry, with zero lookup
-misses and zero transitions; changed executable bytes must still fail
-before dispatch. This is synthetic evidence for the mechanism, not coverage
-of every private-title destination or a retail-title boot.
+misses and zero transitions. [Engine CI at c059f0a](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48239406259)
+passed the positive and corrupt-text checks. Two data-only negative cases
+exercise a misaligned target and an aligned address with no native entry.
+Both must terminate the guest thread after exactly one lookup miss and
+explicitly refuse fallback. The legacy transition counter counts this
+rejected attempt; it is not proof a JIT ran. Changed executable bytes must
+still fail before dispatch. This is synthetic evidence for the mechanism,
+not coverage of every private-title destination or a retail-title boot.
 
 #### Remaining system contracts
 
