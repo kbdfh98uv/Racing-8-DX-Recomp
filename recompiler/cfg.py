@@ -17,6 +17,7 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
                              recover_interleaved_switch)
 
 DEFAULT_MAX_INSTRUCTIONS=2_000_000
+_INSTRUCTION_WORD=struct.Struct('<I')
 
 
 class _PredecessorIndex:
@@ -62,10 +63,26 @@ def _predecessors(edges):
 
 def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False):
     require(max_instructions>0,'invalid instruction budget')
-    executable=[s for s in image.segments if 'x' in s.flags]
+    executable=[(s.va,s.va+len(s.data)-4,s.data) for s in image.segments
+                if 'x' in s.flags and len(s.data)>=4]
     relocations=RelocationIndex(image.relocations)
-    def executable_pc(pc):
-        return pc%4==0 and any(s.va<=pc and pc+4<=s.va+len(s.data) for s in executable)
+    if len(executable)==1:
+        # A single file-backed text segment is the normal NSO layout.
+        text_start,text_last,text_data=executable[0]
+        def executable_pc(pc):
+            return text_start<=pc<=text_last and (pc&3)==0
+        def fetch_word(pc):
+            return _INSTRUCTION_WORD.unpack_from(text_data,pc-text_start)[0]
+    else:
+        def executable_pc(pc):
+            if pc&3:return False
+            for start,last,_ in executable:
+                if start<=pc<=last:return True
+            return False
+        def fetch_word(pc):
+            for start,last,data in executable:
+                if start<=pc<=last:return _INSTRUCTION_WORD.unpack_from(data,pc-start)[0]
+            raise AssertionError('validated executable PC has no backing segment')
     roots=set(extra_roots)
     if seed_entry:roots.add(image.entry)
     roots.update(s['value'] for s in image.symbols if s['defined'] and s['type']==2
@@ -74,6 +91,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     require(all(executable_pc(pc) for pc in roots),'invalid executable root')
     queue=deque(sorted(roots)); queued=set(roots)
     functions=set(roots); leaders=set(roots); seen={}; edges={}; unresolved=[]; indirect_pcs=[]
+    unknown_pcs=[];unsupported_count=0
     # Use a (target, kind) pair directly for one exit and allocate a list
     # only at fan-out. Empty entries retain source order for later recovery.
     def add(src,dst,kind):
@@ -166,13 +184,17 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             pc=queue.popleft();queued.remove(pc)
             if pc in seen:continue
             require(len(seen)<max_instructions,'CFG instruction budget exhausted')
-            require(executable_pc(pc),f'invalid executable root {pc:#x}')
-            word,=struct.unpack('<I',image.read(pc,4))
+            # Only the validated roots and add() can enqueue a PC. Read
+            # directly from the same file-backed span without a bytes slice.
+            word=fetch_word(pc)
             ins=decode(word,pc)
             seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
                           flow=ins.flow,target=ins.target)
             edges[pc]=None
             if ins.flow in ('indirect','indirect_call'):indirect_pcs.append(pc)
+            if ins.op=='UNSUPPORTED':
+                unsupported_count+=1
+                if diagnostics and 'encoding_class' not in ins.operands:unknown_pcs.append(pc)
             after=(pc+4)&MASK
             inline=None
             if ins.op=='BL' and ins.target==pc+8:
@@ -277,8 +299,8 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
         if diagnostics:indirect_sites.append(dict(pc=pc,kind=u['kind'],origin=label,register=seen[pc]['operands']['rn']))
     unknown_evidence=[]
     if diagnostics:
-        for pc,i in seen.items():
-            if i['op']!='UNSUPPORTED' or 'encoding_class' in i['operands']:continue
+        for pc in unknown_pcs:
+            i=seen[pc]
             parents=predecessors.get(pc,())
             inbound=[dict(pc=p,kind=kind) for p in parents for dst,kind in _outgoing(edges[p]) if dst==pc]
             prefix=inline_link_prefix(image,pc-4,pc+4,executable_pc,relocations) if pc>=4 else None
@@ -323,7 +345,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 branch_to_entry_candidates=entry_branches,
                 indirect_origin_counts=dict(sorted(origins.items())),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
-                unsupported=sum(i['op']=='UNSUPPORTED' for i in seen.values()))
+                unsupported=unsupported_count)
     if diagnostics:
         graph['double_read_first_storage']=dict(sorted(double_read_storage.items()))
         graph['indirect_sites']=sorted(indirect_sites,key=lambda v:v['pc'])

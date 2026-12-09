@@ -49,6 +49,39 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(decode_for_cfg(0x14000001,0).flow,'branch')
         self.assertEqual(decode_for_cfg(0xd65f03c0,0).flow,'return')
 
+    def test_cfg_fetch_is_limited_to_aligned_file_backed_text(self):
+        # B from the first text segment to the second, then NOP followed
+        # by only two backed bytes. Both segments include non-executable
+        # file gaps or zero-filled tails, which are not instruction words.
+        code=struct.pack('<I',0x14000008)
+        other=struct.pack('<I',0xd503201f)+b'\x00\x00'
+        image=Image('ELF64',0x100,[
+            Segment('first',0x100,code,0x10,'rx'),
+            Segment('data',0x110,bytes(16),16,'r'),
+            Segment('second',0x120,other,0x10,'rx'),
+        ])
+        graph=discover(image,diagnostics=True)
+        self.assertEqual([i['pc'] for i in graph['instructions']],[0x100,0x120])
+        self.assertEqual(graph['unresolved'],[dict(pc=0x120,target=0x124,kind='fallthrough')])
+        for pc in (0x101,0x104,0x110,0x124):
+            with self.subTest(pc=pc), self.assertRaisesRegex(ImageError,'invalid executable root'):
+                discover(image,extra_roots=(pc,))
+        # The same backed-byte cutoff holds on the single-segment path.
+        single=Image('ELF64',0x120,[Segment('second',0x120,other,0x10,'rx')])
+        self.assertEqual(discover(single)['unresolved'],graph['unresolved'])
+
+    def test_diagnostics_preserve_unknown_and_unlowered_distinction(self):
+        code=struct.pack('<III',0xd5033f9f,0xffffffff,0)
+        image=Image('ELF64',0,[Segment('text',0,code,len(code),'rx')])
+        graph=discover(image,extra_roots=(8,),diagnostics=True)
+        self.assertEqual(graph['unsupported'],3)
+        self.assertEqual([(u['pc'],u['category']) for u in graph['unknown_evidence']],
+                         [(4,'unknown-or-data'),(8,'udf-or-data')])
+        self.assertEqual(graph['unknown_evidence'][0]['incoming'],[dict(pc=0,kind='fallthrough')])
+        summary=coverage_summary(image,graph)
+        self.assertEqual(summary['recognized_unlowered_slots'],1)
+        self.assertEqual(summary['unknown_encoding_slots'],2)
+
     def test_inline_literal_without_losing_real_entry(self):
         # Synthetic BL+8 PC acquisition: LDR W0,[LR]; SXTW X0,W0;
         # ADD X0,X0,LR; BL a separate leaf (overwrites LR).
