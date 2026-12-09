@@ -16,6 +16,7 @@ class DossierTests(unittest.TestCase):
         with ZipFile(data,'w') as z:
             z.writestr('original_validation.json',json.dumps({'main':{'sha256':'test','fde':2}}))
             z.writestr('main/input/text.bin',raw)
+            z.writestr('main/input/plt.tsv','address\tsymbol\n')
             z.writestr('main/input/functions.tsv','start\tend_exclusive\tsize\tfde\tsymbol\n0x0\t0x8\t8\t0x10\t\n0xc\t0x10\t4\t0x20\t\n')
             z.writestr('main/input/calls.tsv','function\tinstruction\ttarget\tsymbol_or_register\tkind\n'
                        f'{owner}\t0x0\t{target}\t\tother\n0x0\t0x4\tindirect\t{reg}\tindirect\n')
@@ -26,7 +27,7 @@ class DossierTests(unittest.TestCase):
     def test_verify_and_compare(self):
         data,im=self.fixture()
         with ZipFile(data) as z:
-            sites,info=inventory(z,'main','test',im,[(0,8),(12,16)])
+            sites,info=inventory(z,'main','test',im,[(0,8),(12,16)],set())
         self.assertEqual(info['records'],3)
         self.assertEqual(info['other_call_targets'],1)
         graph=dict(instructions=[dict(pc=0,op='BL'),dict(pc=4,op='BLR'),dict(pc=8,op='RET')],
@@ -42,10 +43,10 @@ class DossierTests(unittest.TestCase):
         for kwargs in (dict(target='0xc'),dict(reg='x9'),dict(owner='0xc')):
             data,im=self.fixture(**kwargs)
             with ZipFile(data) as z,self.assertRaises(ImageError):
-                inventory(z,'main','test',im,[(0,8),(12,16)])
+                inventory(z,'main','test',im,[(0,8),(12,16)],set())
         data,im=self.fixture()
         with ZipFile(data) as z:
-            for digest,ranges in [('wrong',[(0,8),(12,16)]),('test',[(0,12),(12,16)])]:
-                with self.assertRaises(ImageError):inventory(z,'main',digest,im,ranges)
+            for digest,ranges in [('wrong',[(0,8),(12,16)],set()),('test',[(0,12),(12,16)])]:
+                with self.assertRaises(ImageError):inventory(z,'main',digest,im,ranges,set())
 
 if __name__=='__main__':unittest.main()

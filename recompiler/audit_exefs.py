@@ -455,7 +455,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             missing=[e for e in graph['unresolved'] if e['kind'] in
                      ('branch','call','indirect','indirect_call','fallthrough')]
             status='blocked' if graph['unsupported'] or bad_fallthrough or (strict_cfg and missing) else 'analyzed'
-            catalog=(audit_catalog(dossier,name,digest,im,fde_ranges,graph) if dossier is not None else None)
+            catalog=(audit_catalog(dossier,name,digest,im,fde_ranges,embedded_plt,graph) if dossier is not None else None)
             modules.append(dict(name=name,status=status,
                                 missing_static_targets=len(missing),
                                 missing_target_locations=missing,

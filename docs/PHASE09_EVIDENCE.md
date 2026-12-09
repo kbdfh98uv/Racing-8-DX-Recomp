@@ -206,3 +206,25 @@ Legacy renderer work formerly called Phase 18/18B belongs to phases 15–17 as e
 ## Historical evidence
 
 Historical plans and pending CI are not active tasks. See the [documentation index](README.md) and [repository audit](REPOSITORY_AUDIT.md).
+
+## Four-module reverse-engineering catalog cross-check (2026-12-09)
+
+The new private full archive and compact knowledge archive have identical common member CRCs, including their 87,808-function SQLite and TSV catalog. SQLite integrity_check passed locally. Against the four original NSOs supplied earlier, locally re-extracted all twelve segments and independently parsed FDE starts/ends from the embedded unwind headers; all twelve segments and all 87,808 FDE ranges matched exactly.
+
+| Module | FDE | BL/BLR records | External direct B records | PLT entries in dossier |
+|---|---:|---:|---:|---:|
+| main | 56,238 | 210,136 | 14,796 | 775 |
+| sdk | 21,743 | 66,236 | 3,894 | 9,486 |
+| subsdk0 | 9,806 | 56,774 | 2,907 | 6,538 |
+| rtld | 21 | 62 | 3 | 2 |
+| Total | 87,808 | 333,208 | 21,600 | 16,801 |
+
+All 354,808 branch/call records matched the original instruction encodings and claimed FDE ownership in a local independent check. The 46,123 BLR records specify a register, not its target. There are 61 distinct module-qualified direct-call destinations labeled other (57 SDK, 4 RTLD); they are not new roots automatically. The supplied pseudocode has 11,639 bodies with warnings and 61,816 containing undefined types. These counts certify neither reachability nor semantic equivalence.
+
+The new `--dossier` option requires embedded roots, checks the original hash and text, exact FDE range equality, PLT stub/symbol/relocation identities, branch encodings and catalog ownership, then compares all catalog sites with the discovered graph. It reports missing sites, mismatched instruction classes, missing direct targets, and recovered/unresolved/unaccounted indirect sites separately. It does not modify roots, proof decisions or strict build readiness. The compact ZIP is useful for local search but lacks the original text/edge tables required by this option.
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip > /private/catalog-cfg.json
+```
+
+The actual full strict graph with the new catalog comparison has not yet been rerun here: the container cannot clone the repository (DNS unavailable); connector changes are committed and CI provides synthetic regression checks. No private bytes, raw reports, maps or pseudocode are committed. Phase 09 stays open: indirect targets and remaining code/data classifications require independent proof.

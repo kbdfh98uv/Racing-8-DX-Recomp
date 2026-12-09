@@ -11,6 +11,7 @@ import struct
 from collections import Counter
 from zipfile import ZipFile, BadZipFile
 from inspect_image import ImageError, require
+from recover_targets import recognize_plt, RelocationIndex
 
 MAX_MEMBER=32<<20
 MAX_ROWS=500_000
@@ -35,7 +36,7 @@ def address(s):
     return int(s,16)
 
 
-def inventory(z,module,digest,image,fde_ranges):
+def inventory(z,module,digest,image,fde_ranges,plt_roots):
     require(len(z.infolist())<=2000 and len(set(z.namelist()))==len(z.infolist()),
             'duplicate or excessive dossier members')
     prefix=module+'/input/'
@@ -58,6 +59,16 @@ def inventory(z,module,digest,image,fde_ranges):
         ranges[lo]=hi
     require(len(ranges)==len(fde_ranges) and set(ranges.items())==set(fde_ranges)
             and identity[module].get('fde')==len(ranges),'dossier FDE mismatch')
+    plt={}
+    relocations=RelocationIndex(image.relocations)
+    for r in rows(z,prefix+'plt.tsv',['address','symbol']):
+        pc=address(r['address'])
+        entry=recognize_plt(image,pc,relocations)
+        require(pc not in plt and entry is not None and
+                image.symbols[entry['symbol_index']]['name']==r['symbol'],
+                'dossier PLT symbol or relocation mismatch')
+        plt[pc]=r['symbol']
+    require(set(plt)==set(plt_roots),'dossier PLT root inventory mismatch')
     sites={}; other=set()
     def check(row,external=False):
         owner,pc=address(row['function']),address(row['instruction'])
@@ -80,13 +91,19 @@ def inventory(z,module,digest,image,fde_ranges):
             if external:
                 require(not owner<=target<ranges[owner],'dossier branch is not external to FDE')
             if kind=='fde':require(target in ranges,'dossier FDE call target mismatch')
-            if kind=='other':other.add(target)
+            if kind=='plt':
+                require(target in plt and row['symbol_or_register']==plt[target],
+                        'dossier PLT call mismatch')
+            if kind=='other':
+                require(target not in ranges and target not in plt,
+                        'dossier other call aliases indexed entry')
+                other.add(target)
         sites[pc]=(kind,target)
     for r in rows(z,prefix+'calls.tsv',['function','instruction','target','symbol_or_register','kind']):
         check(r)
     for r in rows(z,prefix+'external_branches.tsv',['function','instruction','target','symbol']):
         check(r,True)
-    return sites,dict(fde=len(ranges),records=len(sites),
+    return sites,dict(fde=len(ranges),plt=len(plt),records=len(sites),
                       kinds=dict(sorted(Counter(k for k,_ in sites.values()).items())),
                       other_call_targets=len(other))
 
@@ -125,10 +142,10 @@ def compare_graph(sites,graph):
     return dict(counts=dict(sorted(counts.items())),missing_site_kinds=dict(sorted(missing.items())))
 
 
-def audit_catalog(path,module,digest,image,fde_ranges,graph):
+def audit_catalog(path,module,digest,image,fde_ranges,plt_roots,graph):
     try:
         with ZipFile(path) as z:
-            sites,report=inventory(z,module,digest,image,fde_ranges)
+            sites,report=inventory(z,module,digest,image,fde_ranges,plt_roots)
         report.update(compare_graph(sites,graph))
         report['provenance']='byte-validated-catalog-not-dynamic-target-proof'
         return report
