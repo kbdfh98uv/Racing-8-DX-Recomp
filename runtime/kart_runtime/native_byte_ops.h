@@ -4,7 +4,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#if defined(__SSE2__) || defined(_M_X64)
+#if !defined(KART_NATIVE_BYTES_SCALAR) && (defined(__SSE2__) || defined(_M_X64))
 #include <emmintrin.h>
 #endif
 
@@ -19,14 +19,13 @@ template <bool stop_at_zero>
                                             const std::uint8_t* b,
                                             std::size_t n) noexcept {
     std::size_t i = 0;
-#if defined(__SSE2__) || defined(_M_X64)
-    const __m128i zero = _mm_setzero_si128();
+#if !defined(KART_NATIVE_BYTES_SCALAR) && (defined(__SSE2__) || defined(_M_X64))
     for (; n - i >= 16; i += 16) {
         const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
         const auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
         unsigned events = static_cast<unsigned>(~_mm_movemask_epi8(_mm_cmpeq_epi8(x, y))) & 0xffffu;
         if constexpr (stop_at_zero)
-            events |= static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(x, zero)));
+            events |= static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_setzero_si128())));
         if (events) return i + std::countr_zero(events);
     }
 #endif
