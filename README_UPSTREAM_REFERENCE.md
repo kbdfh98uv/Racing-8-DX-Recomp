@@ -9,11 +9,6 @@
 Not affiliated with or endorsed by Nintendo. You supply your own legally obtained game dump, keys and firmware; this project ships none of them,
 and no recompiled game code either (see [LEGAL.md](LEGAL.md)). (*KartRecomp* is the launcher's name inside the project.)
 
-## Experimental Intel N100 fork profile
-
-**Single active N100 development branch: `low-spec-optimization`.** All completed and in-progress phase work belongs here; no separate phase branches are needed. The upstream mirror (`main`) and unrelated platform ports are not part of this build. Linux x86-64, Intel N100/Gracemont, Intel UHD/Mesa ANV and a 4 GB RAM budget are the primary target. Keep AOT-only execution and original game speed; do not claim commercial playability or target FPS before measurement. The independent recompiler remains experimental alongside the existing engine/exporter, not a second release build.
-
-**Current development: phase 09 only — CFG and native entry coverage.** See the [canonical 20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md), [contribution rules](CONTRIBUTING.md) and [documentation index](docs/README.md). See [ULTIMATE N100](docs/ULTIMATE_N100.md) for the 4 GB Linux optimization source/CLI kit, matching release bridge and validation limits. The full fork engine is not built or certified on N100 hardware.
 
 ## Why it looks and runs better
 
