@@ -1,13 +1,13 @@
 # Development policy — mk8dx-lite
 
-The [20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md) is the sole source of truth for phase numbering, status and exit gates. The only active implementation branch is `low-spec-optimization`. Main is a preserved upstream reference; platform and A/B branches are historical.
+The [20-phase roadmap](docs/DEVELOPMENT_ROADMAP.md) is the sole source of truth for phase numbering, status and exit gates. The only active implementation branch is `low-spec-optimization`. Main is a preserved upstream reference; platform and A/B branches are historical.
 
 ## Work order
 
 1. Read the canonical roadmap and current HEAD before choosing work.
 2. Work only on its single active implementation phase. Existing later-phase code stays but does not authorize parallel later milestones.
 3. Prior certification may remain explicitly deferred for private inputs/hardware (phase 07). Never count it as closed. Narrow fixes for broken CI, safety or actual prerequisites are allowed with recorded justification.
-4. Close a phase only with documented scoped exit evidence. Update canonical status and next phase together; keep dated evidence in [history](docs/ULTIMATE_N100_HISTORY.md).
+4. Close a phase only with documented scoped exit evidence. Update canonical status and next phase together; keep dated evidence in [historical repository audit](docs/REPOSITORY_AUDIT.md).
 5. Separate synthetic tests, offline title audits, engine compilation, actual title boot and physical low-end PC acceptance. Never infer FPS, independence or full AOT coverage from a synthetic test or compile.
 
 ## Source boundaries
