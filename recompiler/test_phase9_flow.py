@@ -272,6 +272,9 @@ class FlowTests(unittest.TestCase):
         self.assertIsNone(idx.get(base+24))
         public=discover(im,diagnostics=True)
         fields=('pc','word','op','operands','flow','target')
+        row_pcs={row['pc']:row['pc'] for row in compact['instructions']}
+        for block in compact['blocks']:
+            for pc in block['pcs']:self.assertIs(pc,row_pcs[pc])
         compact['instructions']=[{k:row[k] for k in fields} for row in compact['instructions']]
         self.assertEqual(compact,public)
 

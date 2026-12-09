@@ -5,6 +5,7 @@ Experimental ABI6 context layout only; not a strict-engine module yet.
 No runtime opcode decoding, interpreter or JIT.
 """
 import argparse
+from array import array
 import hashlib
 import json
 from itertools import islice
@@ -579,6 +580,36 @@ def native_regions(blocks, instruction_at, enabled):
             region=[block];count=len(pcs);starts={pcs[0]};outgoing=set(edges)
     if region:yield region
 
+def _guard_index(instructions):
+    """Resolve a discovered PC to its ordinal without changing guard layout."""
+    n=len(instructions)
+    if n:
+        # Discovery returns sorted, unique, four-byte-aligned PCs.
+        base=instructions[0]['pc']
+        slots=((instructions[-1]['pc']-base)>>2)+1
+        if slots==n:
+            def index(pc):
+                delta=pc-base
+                slot=delta>>2
+                if delta&3 or not 0<=slot<n:raise KeyError(pc)
+                return slot
+            return index
+        if n<0xffffffff and slots<=4*n and array('I').itemsize==4:
+            missing=0xffffffff
+            ids=array('I',[missing])*slots
+            for i,row in enumerate(instructions):ids[(row['pc']-base)>>2]=i
+            def index(pc):
+                delta=pc-base
+                slot=delta>>2
+                if delta&3 or not 0<=slot<slots:raise KeyError(pc)
+                i=ids[slot]
+                if i==missing:raise KeyError(pc)
+                return i
+            return index
+    # A large gap between executable segments must not inflate the array.
+    return {ins['pc']:i for i,ins in enumerate(instructions)}.__getitem__
+
+
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
              compact_graph=False, source_stream=None, abi_switch_roots=False, full_text_candidates=False):
@@ -634,8 +665,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     # Emit a compiled native function per basic block. An entry selector
     # admits every discovered PC without duplicating suffixes or decoding guest
     # instructions at runtime. The direct labels are ordinary native branches.
-    guard_indices={i['pc']:n for n,i in enumerate(instructions)}
-    def instruction_at(pc):return instructions[guard_indices[pc]]
+    guard_index=_guard_index(instructions)
+    def instruction_at(pc):return instructions[guard_index(pc)]
     for region in native_regions(graph['blocks'],instruction_at,local_chains):
         pcs=[pc for block in region for pc in block['pcs']]
         starts={block['start'] for block in region}
@@ -650,7 +681,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
             for pc in block['pcs']:
                 if len(pcs)>1:body_line(f'L_{pc:x}:')
                 body_line(body_guard)
-                index=guard_indices[pc]
+                index=guard_index(pc)
                 ins=instructions[index]
                 body_line(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],guard_host_v2))return;')
                 body_line('      --c->chain_budget;')
@@ -671,7 +702,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         body_line('}')
         for j,pc in enumerate(pcs):
             body_line(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')
-    del guard_indices
+    del guard_index
     # Only the dispatch/ABI footer is rewritten. Body guards were emitted
     # with their final gates before any source left the process.
     code=['API unsigned kart_aot_experimental_abi(void){return 6;}',

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from inspect_image import Image, Segment, ImageError
-from emit_c import generate
+from emit_c import generate, _guard_index
 
 U64=C.c_uint64
 class Context(C.Structure):
@@ -19,6 +19,17 @@ def image(words):
     return Image('ELF64',0,[Segment('text',0,data,len(data),'rx')])
 
 class NativeTests(unittest.TestCase):
+    def test_guard_index_preserves_ordinals_for_dense_holes_and_far_ranges(self):
+        for base in (0,0x100000004,0xffffffffffffffe0):
+            for offsets in ((),(0,),(0,4,8),(0,8,20),(0,4,28),(0,4,0x40000000)):
+                with self.subTest(base=base,offsets=offsets):
+                    if offsets and base+offsets[-1]>=1<<64:continue
+                    pcs=[base+offset for offset in offsets]
+                    index=_guard_index([dict(pc=pc) for pc in pcs])
+                    self.assertEqual([index(pc) for pc in pcs],list(range(len(pcs))))
+                    for pc in (base-4,base+1,base+16,base+32):
+                        with self.assertRaises(KeyError):index(pc)
+
     def test_unsupported(self):
         with self.assertRaises(ImageError):generate(image([0xffffffff]))
     def test_streamed_source_matches_memory_with_candidate_gates(self):

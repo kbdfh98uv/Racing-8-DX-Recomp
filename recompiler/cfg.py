@@ -643,20 +643,36 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     blocks=[]
     if build_blocks:
         leaders.update(pc for pc in seen if predecessors.only(pc) is None)
-        blocks=[];assigned=set()
+        # The dense index already bounds the reached, aligned text span.
+        # Mark its slots in one byte each rather than keeping a hash table
+        # entry per reached PC until every block has been assembled.
+        dense=isinstance(seen,_DenseInstructions)
+        marks=bytearray(len(seen._rows)) if dense else None
+        base=seen._base if dense else 0
+        assigned=set() if not dense else None
+        assigned_count=0
         for start in sorted(leaders):
-            if start not in seen or start in assigned:continue
             pcs=[];pc=start
-            while pc in seen and pc not in assigned:
-                assigned.add(pc);pcs.append(pc)
+            while (row:=seen.get(pc)) is not None:
+                pc=row['pc']
+                if marks is not None:
+                    slot=(pc-base)>>2
+                    if marks[slot]:break
+                    marks[slot]=1
+                else:
+                    if pc in assigned:break
+                    assigned.add(pc)
+                pcs.append(pc)
                 nxt=(pc+4)&MASK
-                if seen[pc]['flow']!='next' or nxt in leaders or nxt not in seen:break
+                if row['flow']!='next' or nxt in leaders:break
                 pc=nxt
+            if not pcs:continue
+            assigned_count+=len(pcs)
             # Each exit is emitted once; release its internal representation
             # rather than retaining both forms until discovery returns.
             successors=[dict(target=dst,kind=kind) for dst,kind in _outgoing(edges.pop(pcs[-1]))]
             blocks.append(dict(start=start,pcs=pcs,successors=successors))
-        require(len(assigned)==len(seen),'unassigned reachable instruction')
+        require(assigned_count==len(seen),'unassigned reachable instruction')
     graph=dict(entry=image.entry,function_entries=sorted(functions),blocks=blocks,
                 instructions=(list(seen.values()) if isinstance(seen,_DenseInstructions)
                               else [seen[pc] for pc in sorted(seen)]),
