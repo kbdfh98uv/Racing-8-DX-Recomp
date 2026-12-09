@@ -4,7 +4,7 @@ The CI artifact contains our **compiled Setup and Build tools**, not a complete 
 
 ## Download and verify
 
-Open a successful Linux low-spec tests run for this branch; download the artifact named low-spec-cli-linux-x86_64. Unzip the GitHub artifact wrapper, then from that folder:
+Open a successful Linux low-spec tests run for this branch; download the artifact named `ultimate-n100-experimental-linux-x86_64` (the archive inside is `low-spec-cli-linux-x86_64.tar.gz`). Unzip the GitHub artifact wrapper, then from that folder:
 
 ~~~sh
 sha256sum -c SHA256SUMS
@@ -66,3 +66,8 @@ bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" play
 ~~~
 
 The play route delegates to the official AppRun play, with the selected XDG profile. It is not a direct Qt-free engine invocation. Configure FG off, normal game speed, and low graphics in the original launcher before comparisons. Use the [benchmark protocol](LOW_END_BENCHMARK_PLAN.md) for matched A/B comparisons. The optional official library route and actual game boot remain untested on all target configurations; a dependency check alone does not certify M1.
+
+
+## Optional matching fork engine
+
+The combined bundle assembler (`tools/assemble-n100-bundle.py` in the source tree) takes an extracted CLI kit, an extracted **matching** validated fork-engine artifact, and a new output directory. It verifies both manifests and requires the engine source identity and ABI stamp recorded by the kit. Verify the combined bundle's `SHA256SUMS` before using `./run.sh --help`. Use a separate private profile; `play-direct` selects the verified fork engine, not the official AppRun. A successful assembly or dependency check does not verify game boot or performance.

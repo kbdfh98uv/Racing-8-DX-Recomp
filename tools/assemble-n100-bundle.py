@@ -42,12 +42,33 @@ def field(p,k):
     if len(values)!=1:raise ValueError('missing or duplicate '+k)
     return values[0]
 
+LEGACY_WRAPPER = 'tools/ultimate-n100.sh'
+RELEASE_BRIDGE = 'tools/low-spec-use-release.sh'
+
+RUN_HEADER = """#!/usr/bin/env bash
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+export KARTRECOMP_VALIDATED_ENGINE_DIR="$here/engine"
+"""
+BRIDGE_RUN = r"""usage() { printf '%s\n' 'Usage: ./run.sh {check|setup|verify|play-direct} APPDIR PROFILE [setup options]'; }
+if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+if [[ $# -lt 3 ]]; then usage >&2; exit 2; fi
+mode="$1"; app="$2"; profile="$3"; shift 3
+case "$mode" in
+    check|setup|verify|play-direct) ;;
+    *) usage >&2; exit 2 ;;
+esac
+exec bash "$here/cli/tools/low-spec-use-release.sh" "$app" "$here/cli" "$profile" "$mode" "$@"
+"""
+
 def assemble(cli,engine,out):
     cli=cli.resolve(strict=True);engine=engine.resolve(strict=True);out=out.absolute()
     if out.exists() or out.is_symlink():raise ValueError('output must not exist')
     if any(root==out.resolve() or root in out.resolve().parents for root in (cli,engine)):
         raise ValueError('output must be outside inputs')
-    c=manifest_entries(cli,{'app/kartrecomp-setup','app/kartrecomp-build','tools/ultimate-n100.sh','ENGINE_PATCHSET.txt','BUILD_INFO.txt'})
+    c=manifest_entries(cli,{'app/kartrecomp-setup','app/kartrecomp-build','ENGINE_PATCHSET.txt','BUILD_INFO.txt'})
+    if not {LEGACY_WRAPPER, RELEASE_BRIDGE} & c.keys():
+        raise ValueError('missing checksummed CLI launch script')
     e=manifest_entries(engine,{'mk8d-engine','kartrecomp-export','ENGINE_VERSION','ENGINE_SOURCE_SHA256','SOURCE_COMMIT'})
     if {p.relative_to(cli).as_posix() for p in cli.rglob('*') if p.is_file()} != c.keys()|{'SHA256SUMS'}:
         raise ValueError('unexpected CLI files')
@@ -90,10 +111,16 @@ def assemble(cli,engine,out):
             raise ValueError('invalid commit')
         for p in (stage/'cli/app/kartrecomp-setup',stage/'cli/app/kartrecomp-build',stage/'engine/mk8d-engine',stage/'engine/kartrecomp-export'):
             p.chmod(p.stat().st_mode|0o111)
-        (stage/'run.sh').write_text('#!/usr/bin/env bash\nset -euo pipefail\nhere="$(cd "$(dirname "$0")" && pwd)"\nexport KARTRECOMP_VALIDATED_ENGINE_DIR="$here/engine"\nexec bash "$here/cli/tools/ultimate-n100.sh" "$@"\n')
+        legacy = LEGACY_WRAPPER in c
+        launch = 'exec bash "$here/cli/tools/ultimate-n100.sh" "$@"\n' if legacy else BRIDGE_RUN
+        (stage/'run.sh').write_text(RUN_HEADER+launch)
         (stage/'run.sh').chmod(0o755)
         (stage/'BUNDLE_INFO.txt').write_text(f'cli_commit={commit}\nengine_commit={engine_commit}\nengine_source={identity}\nengine_stamp={stamp}\n')
-        (stage/'README.txt').write_text('Requires trusted matching official extracted AppDir for compiler and data; no game or toolchain bundled.\nUse ./run.sh check APPDIR PROFILE, then setup, verify, and play-direct. See cli/docs/ULTIMATE_N100.md.\nVerify SHA256SUMS before running. Synthetic validation does not certify game or N100 performance.\n')
+        guide = 'cli/docs/ULTIMATE_N100.md' if legacy and 'docs/ULTIMATE_N100.md' in c else 'cli/docs/LOW_SPEC_CLI.md'
+        guide_note = f' See {guide} for setup requirements.' if guide.removeprefix('cli/') in c else ''
+        (stage/'README.txt').write_text('Requires trusted matching official extracted AppDir for compiler and data; no game or toolchain bundled.\n'
+                                        f'Use ./run.sh check APPDIR PROFILE, then setup, verify, and play-direct.{guide_note}\n'
+                                        'Verify SHA256SUMS before running. Synthetic validation does not certify gameplay or performance.\n')
         for name in ('run.sh','BUNDLE_INFO.txt','README.txt'):
             hashes[name]=digest(stage/name)
         (stage/'SHA256SUMS').write_text(''.join(f'{hashes[name]}  {name}\n' for name in sorted(hashes)))
