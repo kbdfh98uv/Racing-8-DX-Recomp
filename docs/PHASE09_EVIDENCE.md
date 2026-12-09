@@ -559,3 +559,103 @@ with the stated per-module budgets. The dispatcher source remains under
 4.4 KiB per module and the separate MAIN assembler table is about 130 MB;
 its actual assembly/link resource requirements are not yet certified.
 The independent recompiler and Linux low-spec tests at [bbb23c5](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48430040446) passed; the full engine workflow was cancelled. Split-compiler CI at [846d0b9](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48430901615) was still running at recording time.
+
+
+## Phase 09 scoped exit: actual native binary and registry coverage
+
+2026-12-09. Implementation `d19b00a`, `d4d1601`, `3ab01bf`.
+All four private original NSOs were compiled and linked into actual
+experimental native x86-64 shared libraries; the original C sources were
+the exact previously generated hosted-system sources. The private
+certification bundle was assembled locally from those sources, matching
+ABI headers, entry maps and compiled libraries, with all artifact and
+original NSO hashes checked by Bundle. It was not a single invocation
+of the final builder. RTLD used Clang -O2; MAIN, SDK and SubSDK0 used
+Clang -O0 for binary verification only. SDK/MAIN used relative ELF
+entry tables and LLD, SubSDK0 the absolute pointer table and LLD.
+RTLD also passed the relative-table variant. Default optimized builds
+remain -O2. No production manifest was emitted.
+
+| Module | Actual compiled entries | Unresolved indirect sites checked | BR/BLR/RET single-step cases | Native file bytes |
+|---|---:|---:|---:|---:|
+| RTLD | 1,528 | 9 | 540 | 576,360 |
+| MAIN | 2,971,324 | 36,643 | 1,263,900 | 1,325,747,696 |
+| SubSDK0 | 796,682 | 10,977 | 308,280 | 380,015,608 |
+| SDK | 1,063,208 | 19,136 | 606,015 | 479,241,216 |
+| Total | 4,832,742 | 66,765 | 2,178,735 | 2,185,580,880 |
+
+All modules independently passed original-word, ABI layout and exhaustive
+native lookup verification at load biases 0x10000 and 0x100000000.
+MAIN completed 785 body units plus dispatcher/assembler, linked and
+verified locally. No OOM kills occurred. The relative-table option stores
+signed ELF PC-relative 32-bit entries instead of 64-bit dynamically
+relocated pointers; link overflow is fatal. Synthetic GCC/Clang tests
+verify rebasing, hidden symbol visibility, cross-unit execution and the
+exact reduction of one dynamic relocation per entry. This is not a
+game FPS measurement.
+
+The actual four-module bundle passed the strict native-coverage
+certifier `recompiler/certify_indirect.py` on `3ab01bf`, exit 0,
+`cfg_native_coverage_certified: true`, `production_ready: false`.
+It checked 4,832,758 aligned lookup/boundary probes, 19,330,978 real
+C++ AotDispatch registry checks including every misaligned byte
+offset, 32 valid and 24 invalid computed transfers through the real
+runner, 417,763 direct B/BL single steps, all 145,249 raw BR/BLR/RET
+sites with 15 target cases each, and all 78 terminal undefined entries.
+All 20 hosted ordinary-RAM system instructions also executed with the
+negotiated callback in the local bundle; three invalid cache addresses
+stopped at their original PC. These are controlled single-step/two-step
+tests, not a continuous title boot. 207,399 relocation writes and
+55,806 unique initial executable destinations are accounted for;
+16,800 initial PLT entries decode and one is null. All 354,808 dossier
+sites and all 4,763,748 FDE-aligned slots are covered, with zero FDE
+gaps, zero unresolved direct/fallthrough edges and zero unsupported
+or unclassified slots under the hosted model.
+
+The static-only strict CFG audit still exits 1 and retains 66,765
+unresolved indirect sites; their dynamic finite target sets are not
+claimed. The existing exit gate explicitly permits strict native-only
+dispatch coverage instead of finite target sets. Actual compiled
+lookup membership covers every aligned executable position; original
+computed targets and LR are preserved and missing/misaligned targets
+are rejected without interpreter/JIT. Tail-call candidates, non-returning
+paths and switch targets need not assume a specific return or indirect
+edge: the conservative native entry envelope covers every continuation,
+and the static report retains its recovered edges and uncertainty.
+All residual data/exception conflicts are retained; the hosted terminal
+fault is explicit and is not Horizon exception delivery. Production
+cache/device semantics, real guest exception delivery, native
+production ABI integration, full game boot and performance remain
+open in phases 07/10/11/12/13 and later acceptance gates.
+
+Regression: independent full workflow passed on [d19b00a](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48432886321)
+and [d4d1601](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48433077706).
+The exact strengthened certificate revision [3ab01bf](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48434042435)
+passed the repository policy and entire independent unittest step;
+informational performance A/B steps were still running at recording.
+The broad Linux Qt suite on d4d1601 exposed an unrelated fake exporter
+fixture matching the random parent directory instead of the filename.
+`8dc4325` fixes only the fixture and makes its good-run regression
+explicitly use a misleading parent path. Its broad Linux and Windows
+launcher CI were still in progress. The phase-09 scoped closure uses
+the passed exact independent regression step and real binary
+certificate, not a claim that all engine/launcher CI or production
+acceptance is complete.
+
+Reproduce the experimental certificate locally with legal private
+inputs (never publish the bundle, generated sources or raw reports):
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --relocation-roots all --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip --abi-switch-roots --full-text-candidates --hosted-system > /private/phase09-hosted.json
+# Static-only audit returns 1 for retained indirect uncertainty.
+python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/native-bundle --cc clang --embedded-roots --relocation-roots all --guest-cpu cortex-a57 --abi-switch-roots --full-text-candidates --hosted-system --unit-source-bytes 2097152 --compile-jobs 1 --certification-build --relative-entries --split-linker lld
+c++ -std=c++20 -O2 -shared -fPIC runtime/kart_runtime/experimental_runner.cpp -o /private/runner.so
+python3 recompiler/certify_indirect.py --exefs /private/exefs --audit /private/phase09-hosted.json --bundle /private/native-bundle --runner /private/runner.so
+```
+
+The combined all-relative builder command is the reproducible proposed
+path; the measured private certificate used the mixed compiled variants
+listed above, not an assertion that this exact all-relative command was
+run end to end. Phase 09 is closed as the scoped CFG/native-address
+coverage milestone for the four inventoried original NSOs. No claim
+of production game compatibility or semantic equivalence is made.
