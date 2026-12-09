@@ -119,6 +119,58 @@ class _DenseInstructions:
         return (row for row in self._rows if row is not None)
 
 
+_MISSING_EDGE=object()
+_FALLTHROUGH_EDGE=object()
+
+
+class _DenseEdges:
+    """Compact outgoing edges in original discovery order."""
+    __slots__=('_base','_rows','_order','_count')
+
+    def __init__(self, base, slots, initial):
+        self._base=base
+        self._rows=[_MISSING_EDGE]*slots
+        self._order=array('I')
+        self._count=0
+        for pc,row in initial.items():self[pc]=row
+
+    def __len__(self):
+        return self._count
+
+    def __setitem__(self, pc, row):
+        # The only bare integer is the next, aligned PC from add().
+        slot=(pc-self._base)>>2
+        if self._rows[slot] is _MISSING_EDGE:
+            self._order.append(slot)
+            self._count+=1
+        self._rows[slot]=_FALLTHROUGH_EDGE if isinstance(row,int) else row
+
+    def __getitem__(self, pc):
+        offset=pc-self._base
+        slot=offset>>2
+        if offset&3 or not 0<=slot<len(self._rows):raise KeyError(pc)
+        row=self._rows[slot]
+        if row is _MISSING_EDGE:raise KeyError(pc)
+        return (pc+4)&MASK if row is _FALLTHROUGH_EDGE else row
+
+    def pop(self, pc):
+        row=self[pc]
+        # Popping is confined to final block construction, after the last
+        # predecessor index. No source can be reinserted after this point.
+        self._rows[(pc-self._base)>>2]=_MISSING_EDGE
+        self._count-=1
+        return row
+
+    def items(self):
+        base=self._base
+        rows=self._rows
+        for slot in self._order:
+            row=rows[slot]
+            if row is _MISSING_EDGE:continue
+            pc=base+(slot<<2)
+            yield pc,((pc+4)&MASK if row is _FALLTHROUGH_EDGE else row)
+
+
 class _PredecessorIndex:
     __slots__=('_parents',)
 
@@ -392,6 +444,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 seen[pc]=_CompactInstruction(pc,word,ins)
                 if instruction_promotion==len(seen):
                     seen=_DenseInstructions(*dense_span,seen)
+                    if dense_predecessors:edges=_DenseEdges(*dense_span,edges)
                     instruction_promotion=None
             else:
                 seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,

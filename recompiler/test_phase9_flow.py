@@ -189,7 +189,7 @@ class FlowTests(unittest.TestCase):
                 with self.assertRaises(KeyError):dense[at(6)]
 
     def test_dense_predecessors_fall_back_when_span_is_sparse_or_split(self):
-        from cfg import _DenseInstructions,_DensePredecessorIndex
+        from cfg import _DenseEdges,_DenseInstructions,_DensePredecessorIndex
         ret=struct.pack('<I',0xd65f03c0)
         wide=Image('ELF64',0,[Segment('text',0,ret*16,len(ret)*16,'rx')])
         split=Image('ELF64',0,[Segment('first',0,ret,len(ret),'rx'),
@@ -197,10 +197,36 @@ class FlowTests(unittest.TestCase):
         with (patch.object(_DensePredecessorIndex,'__init__',
                            side_effect=AssertionError('allocated dense predecessor table')),
               patch.object(_DenseInstructions,'__init__',
-                           side_effect=AssertionError('allocated dense instruction table'))):
+                           side_effect=AssertionError('allocated dense instruction table')),
+              patch.object(_DenseEdges,'__init__',
+                           side_effect=AssertionError('allocated dense edge table'))):
             for im in (wide,split):
                 self.assertEqual(coverage_summary(im,discover(im,compact_records=True)),
                                  coverage_summary(im,discover(im)))
+
+    def test_dense_edges_keep_branch_order_and_pop_semantics(self):
+        from cfg import _DenseEdges,_dense_predecessors,_predecessors
+        base=0x100000004
+        a,b,c,d,e,f=(base+i*4 for i in range(6))
+        sparse={e:f,b:[(a,'branch'),(c,'fallthrough')],d:(a,'call'),a:None,c:d}
+        dense=_DenseEdges(base,6,sparse)
+        self.assertEqual(list(dense.items()),list(sparse.items()))
+        self.assertEqual(dense[b],sparse[b])
+        dense[f]=sparse[f]=(a,'branch')
+        dense[b]=sparse[b]=[(a,'branch'),(c,'fallthrough'),(c,'branch')]
+        self.assertEqual(list(dense.items()),list(sparse.items()))
+        self.assertEqual(len(dense),len(sparse))
+        original=_predecessors(sparse)
+        packed=_dense_predecessors(dense,base,6)
+        for pc in (a,b,c,d,e,f):
+            self.assertEqual(original.get(pc),packed.get(pc))
+        self.assertEqual(packed[a],[b,d,f])
+        for pc in (b,a,e):
+            self.assertEqual(dense.pop(pc),sparse.pop(pc))
+        self.assertEqual(list(dense.items()),list(sparse.items()))
+        self.assertEqual(len(dense),len(sparse))
+        for pc in (a,b,e,base-4,base+1,base+24):
+            with self.assertRaises(KeyError):dense[pc]
 
     def test_dense_instruction_index_rebases_and_keeps_pc_order(self):
         from cfg import _DenseInstructions
