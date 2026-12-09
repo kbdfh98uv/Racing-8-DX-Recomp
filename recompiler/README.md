@@ -34,10 +34,10 @@ The portable profile is the default cross-hardware starting point; `--profile n1
 
 ## Status and reference
 
-- [Active phase and exit gates](../docs/ULTIMATE_N100_ROADMAP.md)
+- [Active phase and exit gates](../docs/DEVELOPMENT_ROADMAP.md)
 - [Detailed toolchain reference](REFERENCE.md) — preserved implementation history, supported forms, flags, ABI contracts and command examples.
 - [Phase 09 evidence](../docs/PHASE09_EVIDENCE.md)
-- [Native optimization results](../docs/N100_NATIVE_FAST_PATHS_2026_12_09.md)
+- [Native optimization results](../docs/NATIVE_FAST_PATHS_2026_12_09.md)
 - [Independent runtime](../runtime/kart_runtime/README.md)
 
 Do not infer title playability, independent engine certification or low-end PC frame rates from offline audits, synthetic tests or isolated native microbenchmarks.
