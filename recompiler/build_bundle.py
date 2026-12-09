@@ -140,9 +140,12 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             if root_index is not None or embedded_roots or relocation_roots is not None:
                 seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
             del raw
-            code,graph=generate(im,seeds,production_candidate=candidate is not None,
-                                local_chains=profile=='n100',max_instructions=max_instructions,
-                                guest_cpu=guest_cpu,compact_graph=True)
+            dest=output/name;dest.mkdir()
+            c=dest/'image.c'
+            with c.open('w',encoding='utf-8',newline='\n') as stream:
+                _,graph=generate(im,seeds,production_candidate=candidate is not None,
+                                 local_chains=profile=='n100',max_instructions=max_instructions,
+                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream)
             if candidate is not None:candidate_features|=graph['candidate_required_features']
             translated,blocks=len(graph['instructions']),len(graph['blocks'])
             entry=im.entry
@@ -154,15 +157,13 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             if root_index is not None:metadata['root_index']=index_reports[name]
             if embedded_roots:metadata['embedded_roots']=embedded_reports[name]
             if relocation_roots is not None:metadata['relocation_root_count']=len(initial_roots[name])
-            dest=output/name;dest.mkdir()
-            c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'
             shutil.copyfile(Path(__file__).with_name('aot_context.h'),header)
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
             # Do not retain the graph, generated C, or metadata JSON while
             # the system compiler is allocating its own working set.
-            del code,metadata
+            del metadata
             native=output/('recompiled_'+('image' if name=='main' else name)+suffix)
             subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
             entries.append(dict(name=name,filename=native.name,entry=entry,

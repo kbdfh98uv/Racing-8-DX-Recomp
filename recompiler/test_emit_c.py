@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes as C
+from io import StringIO
 from pathlib import Path
 import shutil
 import struct
@@ -20,6 +21,24 @@ def image(words):
 class NativeTests(unittest.TestCase):
     def test_unsupported(self):
         with self.assertRaises(ImageError):generate(image([0xffffffff]))
+    def test_streamed_source_matches_memory_with_candidate_gates(self):
+        # Both optional guest CPU gates, dense instructions, and an
+        # experimental/noncompact fallback all use the same source bytes.
+        im=image([0xd53be020,0xd53b0021]+[0xd503201f]*10+[0xd65f03c0])
+        for candidate in (False,True):
+            for compact in (False,True):
+                with self.subTest(candidate=candidate,compact=compact):
+                    kwargs=dict(production_candidate=candidate,compact_dispatch=compact,
+                                guest_cpu='cortex-a57',local_chains=True)
+                    source,expected=generate(im,**kwargs)
+                    sink=StringIO()
+                    retained,graph=generate(im,source_stream=sink,**kwargs)
+                    self.assertIsNone(retained)
+                    self.assertEqual(sink.getvalue(),source)
+                    self.assertEqual(graph,expected)
+                    if candidate:
+                        self.assertIn('!candidate_cntpct||!candidate_ctr||!candidate_gg',source)
+
     def test_native_execution(self):
         # movz x0,42; adds x0,x0,1; str x0,[x2]; ldr x3,[x2]; ret
         im=image([0xd2800540,0xb1000400,0xf9000040,0xf9400043,0xd65f03c0])

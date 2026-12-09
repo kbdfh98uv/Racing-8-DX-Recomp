@@ -54,6 +54,19 @@ class BundleTest(unittest.TestCase):
             self.assertFalse((candidate/'module.json').exists())
             self.assertFalse((candidate/'module.pending.json').exists())
 
+    def test_stream_write_failure_removes_partial_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();out=root/'partial'
+            (src/'main').write_bytes(nso())
+            def interrupted(*_args, source_stream, **_kwargs):
+                source_stream.write('partial generated source')
+                raise OSError('synthetic stream failure')
+            with patch('build_bundle.generate',side_effect=interrupted):
+                with self.assertRaisesRegex(OSError,'synthetic stream failure'):
+                    build(src,out)
+            self.assertFalse(out.exists())
+            self.assertTrue((src/'main').exists())
+
     def test_embedded_root_preflight_checks_all_modules_before_compiler(self):
         from test_audit_exefs import nso_with_exception_landing_pad
         with tempfile.TemporaryDirectory() as tmp:

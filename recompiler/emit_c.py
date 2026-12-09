@@ -571,7 +571,12 @@ def native_regions(blocks, instruction_at, enabled):
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
-             compact_graph=False):
+             compact_graph=False, source_stream=None):
+    """Return native source and graph, or write source to a supplied text stream.
+
+    The caller owns and closes the stream. Bundle builds can discard partial
+    output on error; guards and dispatch tables are identical in both modes.
+    """
     graph=discover(image,max_instructions=max_instructions,extra_roots=roots,
                    guest_cpu=guest_cpu,compact_records=compact_graph)
     instructions=graph['instructions']
@@ -602,6 +607,20 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         code.append('static unsigned pair_host_ready='+str(int(production_candidate))+';')
     if production_candidate:
         code.append('static unsigned candidate_gg, candidate_fm, candidate_base;')
+    profile_gates=('!candidate_cntpct||' if has_cntpct else '')+('!candidate_ctr||' if has_ctr else '')
+    body_guard='    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;'
+    if production_candidate:
+        body_guard=('    { if('+profile_gates+
+                    '!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;} '+
+                    body_guard.removeprefix('    { '))
+    if source_stream is None:
+        body=code
+        body_line=body.append
+    else:
+        source_stream.write('\n'.join(code)+'\n')
+        code.clear()
+        def body_line(line):
+            source_stream.write(line+'\n')
     # Emit a compiled native function per basic block. An entry selector
     # admits every discovered PC without duplicating suffixes or decoding guest
     # instructions at runtime. The direct labels are ordinary native branches.
@@ -611,21 +630,21 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         pcs=[pc for block in region for pc in block['pcs']]
         starts={block['start'] for block in region}
         name=f'body_{region[0]["start"]:016x}'
-        code.append(f'static void {name}(GuestContext*c,unsigned entry) {{')
+        body_line(f'static void {name}(GuestContext*c,unsigned entry) {{')
         if len(pcs)>1:
-            code.append('    switch(entry){')
-            for j,pc in enumerate(pcs):code.append(f'    case {j}:goto L_{pc:x};')
-            code.append('    default:abort();}')
-        else:code.append('    (void)entry;')
+            body_line('    switch(entry){')
+            for j,pc in enumerate(pcs):body_line(f'    case {j}:goto L_{pc:x};')
+            body_line('    default:abort();}')
+        else:body_line('    (void)entry;')
         for block in region:
             for pc in block['pcs']:
-                if len(pcs)>1:code.append(f'L_{pc:x}:')
-                code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
+                if len(pcs)>1:body_line(f'L_{pc:x}:')
+                body_line(body_guard)
                 index=guard_indices[pc]
                 ins=instructions[index]
-                code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],guard_host_v2))return;')
-                code.append('      --c->chain_budget;')
-                code.append('      '+lower(ins,production_candidate,guest_cpu=guest_cpu)+' }')
+                body_line(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],guard_host_v2))return;')
+                body_line('      --c->chain_budget;')
+                body_line('      '+lower(ins,production_candidate,guest_cpu=guest_cpu)+' }')
             if local_chains and len(pcs)>1:
                 ins=instruction_at(block['pcs'][-1])
                 if ins['flow'] in ('branch','conditional','next'):
@@ -634,16 +653,18 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                     if targets:
                         # A retained entry can be called after an experimental
                         # rebase. Enforce the same alignment/range as lookup.
-                        code.append('    if(c->pc>=load_bias&&!(c->pc&3)){')
+                        body_line('    if(c->pc>=load_bias&&!(c->pc&3)){')
                         for target in targets:
-                            code.append(f'      if(c->pc=={pc_expr(target)})goto L_{target:x};')
-                        code.append('    }')
-            if len(region)>1:code.append('    return;')
-        code.append('}')
+                            body_line(f'      if(c->pc=={pc_expr(target)})goto L_{target:x};')
+                        body_line('    }')
+            if len(region)>1:body_line('    return;')
+        body_line('}')
         for j,pc in enumerate(pcs):
-            code.append(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')
+            body_line(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')
     del guard_indices
-    code+=['typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;',
+    # Only the dispatch/ABI footer is rewritten. Body guards were emitted
+    # with their final gates before any source left the process.
+    code=['typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;',
            'static const Entry entries[]={']
     for i in graph['instructions']:code.append(f'    {{{u(i["pc"])},{function(i["pc"])},UINT32_C({i["word"]})}},')
     code+=['};','API unsigned kart_aot_experimental_abi(void){return 6;}',
@@ -729,16 +750,11 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         }
         require(all(line in code for line in replacements),'internal candidate ABI emission mismatch')
         code=[replacements.get(line,line) for line in code]
-        # Previously obtained entry pointers also refuse execution if a later
-        # quiescent negotiation revokes readiness.
-        code=[line.replace('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;',
-                          '    { if(!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;} if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;') for line in code]
         # Prevent ELF symbol interposition when several candidates are linked
         # into the same process. The internal dispatcher never calls a public
         # name that could be resolved to another module.
         code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block candidate_lookup(uint64_t pc){')
               .replace('Block b=recomp_image_lookup(c->pc);','Block b=candidate_lookup(c->pc);') for line in code]
-        profile_gates=('!candidate_cntpct||' if has_cntpct else '')+('!candidate_ctr||' if has_ctr else '')
         if profile_gates:
             # Gate lookup, slice and all entry labels, including pointers
             # retained by the host before quiescent revocation.
@@ -752,7 +768,11 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         code.append('API Block recomp_image_lookup(uint64_t pc){return image_lookup(pc);}')
     if compact_dispatch:
         code=compact_entries(code,graph['instructions'])
-    return '\n'.join(code)+'\n',graph
+    if source_stream is None:
+        body.extend(code)
+        return '\n'.join(body)+'\n',graph
+    for line in code:source_stream.write(line+'\n')
+    return None,graph
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('image',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--root',type=lambda s:int(s,0),action='append',default=[])
