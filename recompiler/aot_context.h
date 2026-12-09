@@ -1894,7 +1894,18 @@ typedef struct {
     PairLoad load_pair;
     PairStore store_pair;
 } HostMemoryPairPrefix;
+_Static_assert(offsetof(HostMemoryPairPrefix,read_cntpct)==48,"ABI6 counter callback");
 _Static_assert(offsetof(HostMemoryPairPrefix,load_pair)==56,"ABI6 pair load");
+static inline unsigned aot_cntpct_layout(uint32_t version,uint32_t offset,uint32_t bytes){
+    return version==1&&offset==offsetof(HostMemoryPairPrefix,read_cntpct)&&
+           bytes==offsetof(HostMemoryPairPrefix,load_pair);
+}
+static inline int aot_read_bound_cntpct(GuestContext*c,unsigned ready,uint64_t*out){
+    if(!ready||!c->host_mem){c->halted=2;return 0;}
+    AotCntpctCallback read;
+    memcpy(&read,(const uint8_t*)c->host_mem+offsetof(HostMemoryPairPrefix,read_cntpct),sizeof read);
+    return aot_read_cntpct(c,read,out);
+}
 _Static_assert(offsetof(HostMemoryPairPrefix,store_pair)==64,"ABI6 pair store");
 _Static_assert(sizeof(HostMemoryPairPrefix)==72,"ABI6 pair prefix size");
 static inline unsigned aot_pair_layout(uint32_t load,uint32_t store,uint32_t bytes) {

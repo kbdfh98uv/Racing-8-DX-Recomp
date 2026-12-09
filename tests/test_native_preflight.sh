@@ -47,6 +47,12 @@ build "$tmp/missing-dm1" image -DFEATURES=9
 check 4 "$tmp/missing-dm1" LU
 build "$tmp/missing-gw1" image -DFEATURES=17
 check 4 "$tmp/missing-gw1" LU
+build "$tmp/missing-counter" image -DFEATURES=33
+check 4 "$tmp/missing-counter" LU
+build "$tmp/refused-counter" image -DFEATURES=33 -DEXPORT_COUNTER=2
+check 4 "$tmp/refused-counter" LCU
+build "$tmp/bound-counter" image -DFEATURES=33 -DEXPORT_COUNTER=1
+check 0 "$tmp/bound-counter" LCU
 build "$tmp/rollback" rtld
 build "$tmp/rollback" image -DABI=5
 printf '{"engineVersion":"%s","update":"4.0.1","modules":["rtld","image"]}\n' "$version" > "$tmp/rollback/module.json"
@@ -65,4 +71,4 @@ check 4 "$tmp/missing-library" ''
 build "$tmp/extra-library" sdk
 build "$tmp/extra-library" image
 check 4 "$tmp/extra-library" ''
-echo 'PASS: 15 real-engine preflight scenarios (no game execution)'
+echo 'PASS: 18 real-engine preflight scenarios (no game execution)'

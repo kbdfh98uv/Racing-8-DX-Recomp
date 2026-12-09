@@ -1,0 +1,91 @@
+diff --git a/src/core/arm/recomp/recomp_image_features.h b/src/core/arm/recomp/recomp_image_features.h
+index 07999c8..78d2c57 100644
+--- a/src/core/arm/recomp/recomp_image_features.h
++++ b/src/core/arm/recomp/recomp_image_features.h
+@@ -20,7 +20,8 @@
+ //   bit 3 (0x8)  DM1   direct memory: guest address A is read at arena + A (RECOMP_FEATURE_DIRECT_MEM1, kart-recomp)
+ //   bit 4 (0x10) GW1   whole-image code guard: blocks do not verify themselves, the host has the image verify all of
+ //                      its code once before guest code runs (RECOMP_FEATURE_GUARD_WHOLE1, kart-recomp)
+-//   bits 5-31          free
++//   bit 5 (0x20) CT1   negotiated guest system counter (dynamic loader only)
++//   bits 6-31          free
+ //
+ // Deliberately dependency-free so tests/recompiler_smoke can include it.
+ namespace Core::RecompImageFeature {
+@@ -30,6 +31,7 @@ inline constexpr std::uint32_t GuardGen1 = 1u << 1;
+ inline constexpr std::uint32_t ExactFpX1 = 1u << 2;
+ inline constexpr std::uint32_t DirectMem1 = 1u << 3;
+ inline constexpr std::uint32_t GuardWhole1 = 1u << 4;
++inline constexpr std::uint32_t Counter1 = 1u << 5;
+ 
+ /// Features this host implements.
+ inline constexpr std::uint32_t kHostSupported = FastmemPT1 | GuardGen1 | ExactFpX1 | GuardWhole1
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+index e1c0548..d045815 100644
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -170,12 +170,24 @@ bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>&
+         if (abi == 6) {
+             auto features = h.Symbol<unsigned (*)()>("recomp_image_features");
+             auto fastmem_v1 = h.Symbol<unsigned (*)(u32, u32, u64, u32, u32)>("recomp_image_fastmem_v1");
+-            if (const u32 unknown = features ? Core::RecompImageFeature::Unsupported(features()) : 0) {
++            const u32 required = features ? features() : 0;
++            constexpr u32 supported = Core::RecompImageFeature::kHostSupported |
++                                      Core::RecompImageFeature::Counter1;
++            if (const u32 unknown = Core::RecompImageFeature::Unsupported(required, supported)) {
+                 LOG_CRITICAL(Frontend, "{} requires image features {:#x} that this engine does not implement; rebuild the game",
+                              file.string(), unknown);
+                 return false;
+             }
+-            if (features && (features() & Core::RecompImageFeature::GuardGen1)) {
++            if (required & Core::RecompImageFeature::Counter1) {
++                using Host = KartRuntime::RecompHostMem;
++                auto cntpct = h.Symbol<unsigned (*)(u32, u32, u32)>("recomp_image_cntpct_v1");
++                if (!cntpct || cntpct(1, offsetof(Host, read_cntpct), offsetof(Host, excl_load_pair)) != 1) {
++                    LOG_CRITICAL(Frontend, "{} refused the guest counter layout; rebuild the game",
++                                 file.string());
++                    return false;
++                }
++            }
++            if (required & Core::RecompImageFeature::GuardGen1) {
+                 using GuardGenFn = u32* (*)(u32, u64*, u64*, const u64**);
+                 auto guard_gen_v1 = h.Symbol<GuardGenFn>("recomp_image_guard_gen_v1");
+                 Core::RecompGuardGen::Module gg{};
+@@ -190,13 +202,13 @@ bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>&
+                 candidate.guard_end = gg.code_end;
+                 guard_gen_modules.push_back(gg);
+             }
+-            if (!features || !(features() & 1u) || !fastmem_v1 ||
++            if (!features || !(required & 1u) || !fastmem_v1 ||
+                 fastmem_v1(fastmem_layout.page_bits, fastmem_layout.stride_log2, fastmem_layout.pointer_mask,
+                            fastmem_layout.off_table, fastmem_layout.off_limit) != 1) {
+                 LOG_CRITICAL(Frontend, "{} does not match this engine's fastmem layout; rebuild the game", file.string());
+                 return false;
+             }
+-            if (features() & Core::RecompImageFeature::DirectMem1) {
++            if (required & Core::RecompImageFeature::DirectMem1) {
+                 auto direct_v1 = h.Symbol<Core::RecompDirectMemSetter>("recomp_image_direct_v1");
+                 if (!direct_v1) {
+                     LOG_CRITICAL(Frontend, "{} reports direct memory but has no recomp_image_direct_v1; rebuild the game", file.string());
+@@ -204,10 +216,10 @@ bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>&
+                 }
+                 candidate.direct = direct_v1;
+             }
+-            if (features() & Core::RecompImageFeature::GuardWhole1) {
++            if (required & Core::RecompImageFeature::GuardWhole1) {
+                 auto verify_v1 = h.Symbol<Core::RecompVerifyCodeFn>("recomp_image_verify_code_v1");
+                 // The generation-guard handshake just above recorded where this module keeps its load base.
+-                if (!verify_v1 || !(features() & Core::RecompImageFeature::GuardGen1) || guard_gen_modules.empty()) {
++                if (!verify_v1 || !(required & Core::RecompImageFeature::GuardGen1) || guard_gen_modules.empty()) {
+                     LOG_CRITICAL(Frontend, "{} leaves the per-block code check out but cannot verify its code; rebuild the game", file.string());
+                     return false;
+                 }
+@@ -216,7 +228,7 @@ bool LoadModuleDir(const std::filesystem::path& dir, std::vector<RecompModule>&
+             }
+             // Tuning points (common/kart_tune_sites.h): optional; a game built before them simply has none.
+             candidate.tune = h.Symbol<decltype(candidate.tune)>("recomp_image_tune_v1");
+-            const bool has_fpx = (features() & Core::RecompImageFeature::ExactFpX1) != 0;
++            const bool has_fpx = (required & Core::RecompImageFeature::ExactFpX1) != 0;
+             unsigned fpx_answer = 0;
+             if (has_fpx) {
+                 auto fpx_v1 = h.Symbol<unsigned (*)(u32, u32, u64)>("recomp_image_fpx_v1");

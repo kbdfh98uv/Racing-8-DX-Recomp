@@ -36,3 +36,12 @@ static void record(char c) { const char *p=getenv("KART_PREFLIGHT_EVENTS"); if(p
 __attribute__((constructor)) static void load(void) { record('L'); }
 __attribute__((destructor)) static void unload(void) { record('U'); }
 #endif
+
+#ifdef EXPORT_COUNTER
+API unsigned recomp_image_cntpct_v1(uint32_t version,uint32_t off,uint32_t bytes) {
+#ifndef _WIN32
+    record('C');
+#endif
+    return EXPORT_COUNTER==1 && version==1 && off==48 && bytes==56;
+}
+#endif

@@ -24,8 +24,6 @@ class CntpctNativeTests(unittest.TestCase):
         for word in (0xd53be000,0xd53be040,0xd51be020,0xd53b0020):
             self.assertEqual(decode(word,0).op,'UNSUPPORTED')
         im=image([0xd53be021,0xd53be03f,0xd65f03c0])
-        with self.assertRaisesRegex(ImageError,'CNTPCT .* no production binding'):
-            generate(im,production_candidate=True)
         code,_=generate(im)
         self.assertNotIn('kart_aot_experimental_cntpct_v1',generate(image([0xd65f03c0]))[0])
         for cc in CCS:
@@ -73,6 +71,69 @@ class CntpctNativeTests(unittest.TestCase):
                 host.value=C.addressof(host)  # force provider to reject this context
                 lib.recomp_image_run_slice(C.byref(c))
                 self.assertEqual((c.pc,c.halted,c.x[1]),(BASE,2,12))
+
+    def test_production_candidate_refuses_use_until_exact_layout_handshake(self):
+        code,_=generate(image([0xd53be021,0xd53be03f,0xd65f03c0]),production_candidate=True)
+        self.assertNotIn('kart_aot_experimental_cntpct_v1',code)
+        host=r'''
+#include "aot_context.h"
+#include <assert.h>
+extern unsigned recomp_image_features(void);
+extern unsigned recomp_image_cntpct_v1(uint32_t,uint32_t,uint32_t);
+extern unsigned recomp_image_fastmem_v1(uint32_t,uint32_t,uint64_t,uint32_t,uint32_t);
+extern unsigned recomp_image_guard_v2(unsigned);
+extern uint32_t* recomp_image_guard_gen_v1(uint32_t,uint64_t*,uint64_t*,const uint64_t**);
+extern void recomp_image_set_base(uint64_t);
+extern Block recomp_image_lookup(uint64_t);
+extern void recomp_image_run_slice(void*);
+static uint64_t read_code(void* user,uint64_t va,uint32_t size){
+    (void)user;assert(size==0);
+    if(va==0x10000)return UINT64_C(0x1d53be021);
+    if(va==0x10004)return UINT64_C(0x1d53be03f);
+    if(va==0x10008)return UINT64_C(0x1d65f03c0);
+    return 0;
+}
+static uint64_t read_ticks(void* user){uint64_t* t=user;return ++*t;}
+int main(void){
+    assert(recomp_image_features()==35);
+    uint64_t lo,end;const uint64_t* base;
+    assert(recomp_image_guard_gen_v1(2,&lo,&end,&base));
+    assert(recomp_image_fastmem_v1(12,5,UINT64_MAX-3,872,880));
+    assert(recomp_image_guard_v2(2)==2);
+    recomp_image_set_base(0x10000);
+    uint64_t ticks=UINT64_C(1)<<50;
+    HostMemoryPrefix short_host={.user=&ticks,.load=read_code};
+    HostMemoryPairPrefix full_host={.prefix=short_host,.read_cntpct=read_ticks};
+    GuestContext c={.pc=0x10000,.chain_budget=2,.host_mem=&short_host,.pending_svc=UINT64_MAX};
+    c.x[31]=77;c.x[1]=13;c.n=1;c.fpsr=17;
+    assert(!recomp_image_cntpct_v1(2,48,56));
+    assert(!recomp_image_cntpct_v1(1,40,56));
+    assert(!recomp_image_cntpct_v1(1,48,48));
+    assert(!recomp_image_lookup(c.pc));
+    recomp_image_run_slice(&c);
+    assert(c.halted==2&&c.pc==0x10000&&c.x[1]==13&&c.chain_budget==2);
+    assert(recomp_image_cntpct_v1(1,48,56));
+    Block entry=recomp_image_lookup(c.pc);assert(entry);
+    c.host_mem=&full_host;c.halted=0;
+    recomp_image_run_slice(&c);
+    assert(!c.halted&&c.pc==0x10008&&c.chain_budget==0&&c.x[31]==77&&
+           c.x[1]==(UINT64_C(1)<<50)+1&&ticks==(UINT64_C(1)<<50)+2&&c.n==1&&c.fpsr==17);
+    full_host.read_cntpct=0;c.pc=0x10000;c.chain_budget=1;c.x[1]=13;
+    recomp_image_run_slice(&c);assert(c.halted==2&&c.pc==0x10000&&c.x[1]==13);
+    c.halted=0;c.chain_budget=2;c.host_mem=&short_host;
+    assert(!recomp_image_cntpct_v1(0,48,56));
+    entry(&c);assert(c.halted==2&&c.chain_budget==2&&c.x[1]==13);
+}
+'''
+        for cc in CCS:
+            with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
+                p=Path(tmp)
+                (p/'image.c').write_text(code)
+                (p/'host.c').write_text(host)
+                (p/'aot_context.h').write_bytes(Path(__file__).with_name('aot_context.h').read_bytes())
+                subprocess.run([cc,'-std=c11','-O2','-Wall','-Wextra','-Werror',
+                                str(p/'image.c'),str(p/'host.c'),'-o',str(p/'fixture')],check=True)
+                subprocess.run([str(p/'fixture')],check=True)
 
     def test_bundle_binds_counter_and_shares_epoch_with_guest_tick_svc(self):
         # MRS X1; SVC GetSystemTick; MRS X2; SVC ExitProcess.

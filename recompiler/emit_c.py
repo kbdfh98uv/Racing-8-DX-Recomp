@@ -20,7 +20,7 @@ def wr(r,value,width=64,sp=False): return f'aot_write(c,{r},{width},{int(sp)},{v
 def pc_expr(pc): return f'(load_bias+{u(pc)})'
 def function(pc): return f'blk_{pc:016x}'
 
-def lower(ins):
+def lower(ins, production_candidate=False):
     op,o,pc=ins['op'],ins['operands'],ins['pc']
     nextpc=pc_expr(pc+4)
     out=[]
@@ -362,7 +362,9 @@ def lower(ins):
     elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
     elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
     elif op=='MRS_CNTPCT':
-        out.append('uint64_t count;if(!aot_read_cntpct(c,cntpct_host,&count))return;')
+        read=('aot_read_bound_cntpct(c,candidate_cntpct,&count)' if production_candidate
+              else 'aot_read_cntpct(c,cntpct_host,&count)')
+        out.append(f'uint64_t count;if(!{read})return;')
         out.append(wr(o['rt'],'count'))
     elif op in ('MRS','MSR'):
         name=o['register']
@@ -538,8 +540,9 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
     if has_lse:code.append('static AotLseCallback lse_host;')
     has_cntpct=any(i['op']=='MRS_CNTPCT' for i in graph['instructions'])
-    require(not (production_candidate and has_cntpct),'CNTPCT requires a negotiated hosted clock; no production binding')
-    if has_cntpct:code.append('static AotCntpctCallback cntpct_host;')
+    if has_cntpct:
+        code.append('static unsigned candidate_cntpct;' if production_candidate
+                    else 'static AotCntpctCallback cntpct_host;')
     has_pair=any(i['op'] in ('LDXP','LDAXP','STXP','STLXP') for i in graph['instructions'])
     if has_pair:
         code.append('static unsigned pair_host_ready='+str(int(production_candidate))+';')
@@ -566,7 +569,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                 code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
                 code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({instructions[pc]["word"]}),&guard_generation,&guard_seen[{guard_indices[pc]}],guard_host_v2))return;')
                 code.append('      --c->chain_budget;')
-                code.append('      '+lower(instructions[pc])+' }')
+                code.append('      '+lower(instructions[pc],production_candidate)+' }')
             if local_chains and len(pcs)>1:
                 ins=instructions[block['pcs'][-1]]
                 if ins['flow'] in ('branch','conditional','next'):
@@ -635,14 +638,17 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         code.append('API unsigned kart_aot_experimental_lse_v1(unsigned version,AotLseCallback callback){lse_host=version==1?callback:NULL;return lse_host!=NULL;}')
     if has_cntpct:
         # Like base/guard configuration, bind only while execution is quiescent.
-        code.append('API unsigned kart_aot_experimental_cntpct_v1(unsigned version,AotCntpctCallback read){cntpct_host=version==1?read:NULL;return cntpct_host!=NULL;}')
+        if production_candidate:
+            code.append('API unsigned recomp_image_cntpct_v1(uint32_t version,uint32_t offset,uint32_t bytes){candidate_cntpct=aot_cntpct_layout(version,offset,bytes);return candidate_cntpct;}')
+        else:
+            code.append('API unsigned kart_aot_experimental_cntpct_v1(unsigned version,AotCntpctCallback read){cntpct_host=version==1?read:NULL;return cntpct_host!=NULL;}')
     if has_pair:
         code.append('API unsigned kart_aot_experimental_pair_v1(uint32_t load,uint32_t store,uint32_t bytes){pair_host_ready=aot_pair_layout(load,store,bytes);return pair_host_ready;}')
     if production_candidate:
         # No claim of complete FPX1/DM1 or GW1 no-per-block-check mode.
         # Candidate modules keep GG1 checks active, even with whole-image verification.
         code.extend(('API unsigned recomp_image_abi(void){return 6;}',
-                     'API unsigned recomp_image_features(void){return 3u;}'))
+                     f'API unsigned recomp_image_features(void){{return {35 if has_cntpct else 3}u;}}'))
         replacements={
             '    guard_enabled=1;return &guard_generation;':
                 '    guard_enabled=1;candidate_gg=1;candidate_fm=0;return &guard_generation;',
@@ -668,6 +674,12 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         # name that could be resolved to another module.
         code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block candidate_lookup(uint64_t pc){')
               .replace('Block b=recomp_image_lookup(c->pc);','Block b=candidate_lookup(c->pc);') for line in code]
+        if has_cntpct:
+            # The ordinary candidate readiness gate occurs in lookup, slice
+            # and all entry labels, including previously returned pointers.
+            code=[line.replace('!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2',
+                               '!candidate_cntpct||!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2')
+                  for line in code]
         code.append('API Block recomp_image_lookup(uint64_t pc){return candidate_lookup(pc);}')
     # Internal dispatch must not be ELF-interposed by another module.
     if not production_candidate:
