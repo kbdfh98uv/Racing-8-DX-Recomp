@@ -571,8 +571,14 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             # word is executed as an instruction. Preserve every conflict.
             category='udf-or-data' if i['word']&0xffff0000==0 else 'unknown-or-data'
             if prefix is not None:category='inline-literal-with-unproven-exclusion'
-            unknown_evidence.append(dict(pc=pc,word=i['word'],category=category,
-                root=pc in roots,incoming=inbound,inline_literal=prefix))
+            item=dict(pc=pc,word=i['word'],category=category,
+                      root=pc in roots,incoming=inbound,inline_literal=prefix)
+            if prefix is not None:
+                obstruction={}
+                prove_inline_link_literal(image,pc-4,pc+4,executable_pc,relocations,
+                                          obstruction=obstruction)
+                if obstruction:item['inline_link_obstruction']=obstruction
+            unknown_evidence.append(item)
     # A direct B to a distinct known entry is a tail-call candidate only.
     # Do not assume FDE bounds, function ownership or LR conventions here.
     entry_branches=sum(i['op']=='B' and i['target']!=i['pc'] and i['target'] in functions

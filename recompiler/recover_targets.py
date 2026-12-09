@@ -510,16 +510,23 @@ def inline_link_prefix(image, pc, target, executable, relocations):
     return dict(pc=pc,literal=literal,address=address)
 
 
-def prove_inline_link_literal(image, pc, target, executable, relocations):
+def prove_inline_link_literal(image, pc, target, executable, relocations, *, obstruction=None):
     """Recognize BL +8 as PC acquisition, not an ordinary call.
 
     Suppress only its synthetic return edge, and only when every path
     through a short, forward-only region overwrites LR before it escapes.
     Explicit and independently recovered entries still decode the literal.
-    This is not a proof against arbitrary computed entries.
+    This is not a proof against arbitrary computed entries. Optionally
+    record the first blocking witness; that observation never changes the
+    tested proof, roots, or emitted code.
     """
     evidence=inline_link_prefix(image,pc,target,executable,relocations)
     if evidence is None:return None
+    def reject(reason, addr, opcode=None):
+        if obstruction is not None:
+            obstruction.update(reason=reason,pc=addr)
+            if opcode is not None:obstruction['opcode']=opcode
+        return None
     literal=evidence['literal']
     start=target+12
     limit=start+12*4
@@ -527,31 +534,40 @@ def prove_inline_link_literal(image, pc, target, executable, relocations):
     while pending:
         addr=pending.pop()
         if addr in visited:continue
-        if not start<=addr<limit or not executable(addr) or relocations.overlap(addr,4):
-            return None
+        if not start<=addr<limit or not executable(addr):
+            return reject('outside-proof-window-or-text',addr)
+        if relocations.overlap(addr,4):
+            return reject('relocated-instruction',addr)
         visited.add(addr)
         i=decode(struct.unpack('<I',image.read(addr,4))[0],addr)
         o=i.operands
         if i.op=='BL':
-            if i.target==literal or not executable(i.target):return None
+            if i.target==literal or not executable(i.target):
+                return reject('invalid-overwrite-target',addr,i.op)
             overwrites.add(addr)
             continue
         if i.op=='BLR':
             # The indirect target remains unresolved in the real graph.
-            if o['rn'] in (30,31):return None
+            if o['rn'] in (30,31):return reject('link-or-zero-register-call-target',addr,i.op)
             overwrites.add(addr)
             continue
         if i.op=='B' or i.op in ('B.cond','CBZ','CBNZ','TBZ','TBNZ'):
-            if i.target<=addr or o.get('rt')==30:return None
+            if i.target<=addr or o.get('rt')==30:
+                return reject('back-edge-or-link-dependent-branch',addr,i.op)
             pending.append(i.target)
             if i.op!='B':pending.append(addr+4)
             continue
-        if i.flow!='next':return None
+        if i.flow!='next':
+            reason={'indirect':'indirect-tail-with-old-link',
+                    'return':'return-before-link-overwrite'}.get(i.flow,'unproved-terminator')
+            return reject(reason,addr,i.op)
         if i.op in _ADDRESS_RD_OPS:
-            if any(o.get(k)==30 for k in ('rd','rn','rm','ra')):return None
+            if any(o.get(k)==30 for k in ('rd','rn','rm','ra')):
+                return reject('link-used-before-overwrite',addr,i.op)
         elif i.op in ('LDR','STR','LDP','STP'):
-            if any(o.get(k)==30 for k in ('rt','rt2','rn','rm')):return None
-        elif i.op!='NOP':return None
+            if any(o.get(k)==30 for k in ('rt','rt2','rn','rm')):
+                return reject('link-used-before-overwrite',addr,i.op)
+        elif i.op!='NOP':return reject('unproved-register-effects',addr,i.op)
         pending.append(addr+4)
     if not overwrites:return None
     if len(overwrites)==1:return dict(evidence,link_overwritten_at=next(iter(overwrites)))

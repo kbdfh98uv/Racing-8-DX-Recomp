@@ -109,6 +109,28 @@ class FlowTests(unittest.TestCase):
         image.relocations=[dict(target=8,type=1027,symbol_index=0,addend=0)]
         self.assertFalse(discover(image)['inline_link_literals'])
 
+    def test_inline_literal_reports_old_link_escape_without_changing_cfg(self):
+        # Fallthrough BR does not overwrite the old link, even though the
+        # other arm reaches a BL. The candidate literal remains unsupported.
+        words=[0x94000002,0x100,0xb94003c0,0x93407c00,0x8b1e0000,
+               0xb4000041,0xd61f0020,0x94000002,0xd65f03c0,0xd65f03c0]
+        for replacement,why,op in ((0xd61f0020,'indirect-tail-with-old-link','BR'),
+                                   (0xd65f03c0,'return-before-link-overwrite','RET'),
+                                   (0xf81f0ffe,'link-used-before-overwrite','STR')):
+            with self.subTest(why=why):
+                ws=words.copy();ws[6]=replacement
+                raw=struct.pack('<10I',*ws)
+                im=Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                     Segment('data',0x100,bytes(16),16,'r')])
+                graph=discover(im,diagnostics=True,compact_records=True)
+                u,=graph['unknown_evidence']
+                self.assertEqual(u['pc'],4)
+                self.assertEqual(u['inline_link_obstruction'],dict(pc=24,reason=why,opcode=op))
+                self.assertEqual(u['incoming'],[dict(pc=0,kind='fallthrough')])
+                self.assertFalse(graph['inline_link_literals'])
+                self.assertEqual(graph['unsupported'],1)
+                with self.assertRaises(ImageError):generate(im,production_candidate=True)
+
     @staticmethod
     def branched_inline_fixture(branch=0xb4000061,second_link=0xd63f0060,relocate=False):
         # Prefix consumes LR, then CBZ X1 selects one of two link writers.
