@@ -96,6 +96,10 @@ rejected attempt; it is not proof a JIT ran. Changed executable bytes must
 still fail before dispatch. This is synthetic evidence for the mechanism,
 not coverage of every private-title destination or a retail-title boot.
 
+#### Direct branches next to FDE gaps
+
+The audit now compares each direct branch bordering a gap against its original half-open FDE ranges, not their merged coverage union. In the private Cortex-A57 audit, 926 such gaps span 42,205 unclassified slots. Of them, 531 are skipped by a forward branch inside the same FDE (28,985 slots), 192 have another same-FDE target (10,870), 151 target an address not covered by an FDE (1,424), and 52 target the start of a different FDE (926). The last group is a narrower starting point for reviewing tail-call candidates, not proof of a tail call. Overlapping endpoint ranges remain explicitly ambiguous. No extra instructions, code/data classifications, entries, or edges changed; apart from the new fields, the previous audit report is identical.
+
 #### Remaining system contracts
 
 The strict audit at `0deab6b` found 64 recognized-but-unlowered slots. [Independent CI at 0deab6b](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48212912689) passed. The remaining work is distinct from ordinary arithmetic:

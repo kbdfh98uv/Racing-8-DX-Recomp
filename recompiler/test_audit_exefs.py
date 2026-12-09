@@ -214,6 +214,46 @@ class AuditTests(unittest.TestCase):
         self.assertNotIn('inline-link-literal',inv['slots_by_boundary_evidence'])
         self.assertEqual(inv['unclassified_slots'],6)
 
+    def test_fde_branch_endpoints_keep_touching_and_overlapping_ranges_distinct(self):
+        from audit_exefs import _AMBIGUOUS_FDE, _fde_owners
+        ranges=[(0,16),(8,12),(16,24),(20,24),(28,32),(28,32)]
+        q={-4,0,4,8,12,16,20,24,28,32}
+        owners=_fde_owners(ranges,q)
+        a=_AMBIGUOUS_FDE
+        self.assertEqual(owners,{-4:None,0:(0,16),4:(0,16),8:a,
+                                12:(0,16),16:(16,24),20:a,24:None,28:a,32:None})
+        # Cross-check against explicit membership over many interval shapes.
+        from random import Random
+        rng=Random(0x9fde)
+        for _ in range(100):
+            ranges=sorted((lo,lo+rng.randrange(1,13)) for lo in
+                          (rng.randrange(36) for _ in range(rng.randrange(36))))
+            expected={}
+            for pc in range(-1,50):
+                matches=[r for r in ranges if r[0]<=pc<r[1]]
+                expected[pc]=matches[0] if len(matches)==1 else a if matches else None
+            self.assertEqual(_fde_owners(ranges,expected),expected)
+
+
+    def test_fde_branch_evidence_does_not_reclassify_gap_slots(self):
+        from audit_exefs import fde_range_analysis
+        branches=[(0,8),(12,8),(20,32),(36,52),(48,88),(60,72),(68,4),(80,36),(88,104)]
+        graph={'instructions':sorted([dict(pc=a,op='B',target=b,flow='branch') for a,b in branches]+
+                [dict(pc=a,op='RET',flow='return') for a in (8,32,52,72)],key=lambda i:i['pc']),
+               'function_entries':[32]}
+        ranges=[(0,32),(32,44),(48,56),(48,60),(60,76),(80,96)]
+        coverage,inv=fde_range_analysis(graph,ranges)
+        evidence={g['start']:g.get('direct_branch_fde_evidence')
+                  for g in inv['ranges']}
+        self.assertEqual(evidence,{4:'same-fde-forward-skip',16:'same-fde-other',
+            24:'distinct-fde-start',40:'overlapping-fde-endpoints',
+            56:None,64:'same-fde-forward-skip',84:'distinct-fde-interior',92:'no-fde-at-target'})
+        self.assertEqual(inv['slots_by_direct_branch_fde_evidence'],
+            {'same-fde-forward-skip':2,'same-fde-other':1,'distinct-fde-start':2,
+             'overlapping-fde-endpoints':1,'distinct-fde-interior':1,'no-fde-at-target':1})
+        self.assertEqual(inv['slots_by_boundary_evidence']['branch-to-entry-candidate'],2)
+        self.assertEqual(inv['unclassified_slots'],coverage['unclassified_inside'])
+
     def test_strict_audit_keeps_fde_nonreturn_gaps_unclassified(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); raw=bytearray(nso())

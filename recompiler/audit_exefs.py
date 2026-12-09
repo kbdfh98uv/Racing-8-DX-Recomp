@@ -195,17 +195,64 @@ def candidate_coverage(graph, candidates):
     return dict(candidates=total,supported=supported,unlowered=unlowered,unknown=unknown,
                 not_decoded=total-supported-unlowered-unknown)
 
+_AMBIGUOUS_FDE=object()
+
+
+def _fde_owners(ranges, positions):
+    """Map each queried PC to zero, one, or ambiguous original half-open FDEs.
+
+    Only the two highest ends among intervals already started are needed:
+    if the smaller end still covers the PC, at least two FDEs cover it.
+    Touching ranges stay separate here even though coverage uses their union.
+    """
+    ranges=iter(ranges)
+    pending=next(ranges,None)
+    largest=None
+    second_end=-1
+    owners={}
+    for pc in sorted(positions):
+        while pending is not None and pending[0]<=pc:
+            end=pending[1]
+            if largest is None or end>largest[1]:
+                if largest is not None:second_end=largest[1]
+                largest=pending
+            else:second_end=max(second_end,end)
+            pending=next(ranges,None)
+        if largest is None or largest[1]<=pc:owners[pc]=None
+        elif second_end>pc:owners[pc]=_AMBIGUOUS_FDE
+        else:owners[pc]=largest
+    return owners
+
+
+def _fde_branch_evidence(ranges, bounds):
+    owners=_fde_owners(ranges,{pc for _,src,dst in bounds for pc in (src,dst)})
+    slots=Counter()
+    for gap,src,dst in bounds:
+        origin,target=owners[src],owners[dst]
+        if origin is _AMBIGUOUS_FDE or target is _AMBIGUOUS_FDE:
+            label='overlapping-fde-endpoints'
+        elif target is None:label='no-fde-at-target'
+        elif target==origin:
+            label='same-fde-forward-skip' if dst>=gap['end'] else 'same-fde-other'
+        else:label='distinct-fde-start' if dst==target[0] else 'distinct-fde-interior'
+        gap['direct_branch_fde_evidence']=label
+        slots[label]+=gap['slots']
+    return dict(sorted(slots.items()))
+
+
 def fde_range_analysis(graph, ranges):
     """Measure FDE coverage and gaps in one sweep of sorted instructions.
 
     FDE intervals provide bounds, not a claim that the uncovered bytes are code.
     """
+    ranges=sorted(ranges)
     merged=[]
-    for lo,hi in sorted(ranges):
+    for lo,hi in ranges:
         if merged and lo<=merged[-1][1]:
             merged[-1]=(merged[-1][0],max(hi,merged[-1][1]))
         else:merged.append((lo,hi))
     ins=graph['instructions'];idx=0;gaps=[];counts=Counter();evidence_counts=Counter()
+    direct_branch_bounds=[]
     nonreturn={site['pc'] for site in graph.get('proven_nonreturn_calls',())}
     literals={site['literal'] for site in graph.get('inline_link_literals',())}
     entries=graph.get('function_entries',()) # already sorted by discover()
@@ -225,8 +272,10 @@ def fde_range_analysis(graph, ranges):
                     at=bisect_left(entries,target)
                     if at<len(entries) and entries[at]==target:evidence='branch-to-entry-candidate'
         evidence_counts[evidence]+=count
-        gaps.append(dict(start=start,end=end,slots=count,previous_flow=boundary,
-                         boundary_evidence=evidence))
+        gap=dict(start=start,end=end,slots=count,previous_flow=boundary,boundary_evidence=evidence)
+        gaps.append(gap)
+        if previous is not None and previous.get('op')=='B':
+            direct_branch_bounds.append((gap,previous['pc'],previous['target']))
     for lo,hi in merged:
         slots+=(hi-lo)//4
         while idx<len(ins) and ins[idx]['pc']<lo:idx+=1
@@ -246,6 +295,7 @@ def fde_range_analysis(graph, ranges):
     inventory=dict(ranges=gaps,unclassified_slots=sum(counts.values()),
                    slots_by_previous_flow=dict(sorted(counts.items())),
                    slots_by_boundary_evidence=dict(sorted(evidence_counts.items())),
+                   slots_by_direct_branch_fde_evidence=_fde_branch_evidence(ranges,direct_branch_bounds),
                    provenance='fde-gap-boundaries-not-data-classification')
     return coverage,inventory
 
