@@ -79,13 +79,42 @@ def audit(main, exefs):
     imports = unique((int(r['index']), r) for r in rows(exefs, PREFIX + 'linked/imports.tsv') if r['module'] == 'main')
     reloc = unique((hx(r['rva']), r) for r in rows(exefs, PREFIX + 'linked/relocations.tsv') if r['module'] == 'main')
     plt = unique((hx(r['address']), r['symbol']) for r in rows(main, 'input/plt.tsv'))
+    report = json.loads(read(exefs, PREFIX + 'linked/link_report.json'))
+    modules = report['modules']
+    provider_entries = {}
+    provider_fdes = {}
+    provider_text_sizes = {}
+    for name in sorted({r['provider'] for r in imports.values() if r['provider']}):
+        need(name in ('rtld', 'main', 'subsdk0', 'sdk'), 'unexpected provider module')
+        module = modules[name]
+        original = read(exefs, PREFIX + 'original/' + name)
+        code = read(exefs, PREFIX + 'linked/' + name + '/text.bin')
+        need(len(original) >= 0x100 and original[:4] == b'NSO0'
+             and hashlib.sha256(original).hexdigest() == module['sha256']
+             and original[0x40:0x60].hex() == module['build_id']
+             and struct.unpack_from('<I', original, 12)[0] & 8
+             and struct.unpack_from('<II', original, 20) == (0, len(code))
+             and hashlib.sha256(code).digest() == original[0xa0:0xc0], 'provider identity or text mismatch')
+        provider_text_sizes[name] = len(code)
+        provider_entries[name] = {(r['name'], int(r['value']))
+                                  for r in rows(exefs, PREFIX + 'linked/' + name + '/symbols.tsv')
+                                  if int(r['section']) != 0 and int(r['info']) & 15 == 2}
+        provider_fdes[name] = {hx(r['rva']) for r in rows(exefs, PREFIX + 'linked/' + name + '/functions_fde.tsv')}
     providers = Counter()
+    provider_targets = Counter()
     for pc, symbol in plt.items():
         r = reloc[plt_got(text, pc)]
         imp = imports[int(r['index'])]
         need(int(r['type']) == 1026 and imp['symbol'] == symbol and r['status'] == imp['status']
              and hx(r['value']) == hx(imp['address']) + int(r['addend']), 'PLT relocation/import mismatch')
         providers[imp['status']] += 1
+        if imp['status'] == 'unique':
+            name = imp['provider']
+            target = hx(imp['address']) - hx(modules[name]['base'])
+            need((symbol, target) in provider_entries[name] and target % 4 == 0
+                 and 0 <= target <= provider_text_sizes[name] - 4, 'provider function evidence mismatch')
+            category = 'fde_start' if target in provider_fdes[name] else 'non_fde_function_symbol'
+            provider_targets[name + ':' + category] += 1
     counts = Counter()
     for r in rows(main, 'input/calls.tsv'):
         kind = r['kind']
@@ -100,7 +129,8 @@ def audit(main, exefs):
         need(direct_target(text, hx(r['instruction'])) == hx(r['target']), 'external branch target mismatch')
         counts['external_branches_verified'] += 1
     return dict(fde_ranges=len(fde), plt_entries=len(plt), plt_initial_provider_status=dict(providers),
-                call_evidence=dict(counts), cfg_complete=False, production_ready=False)
+                plt_provider_entry_evidence=dict(provider_targets), call_evidence=dict(counts),
+                cfg_complete=False, production_ready=False)
 
 
 def main():
