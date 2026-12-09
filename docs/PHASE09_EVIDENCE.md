@@ -544,8 +544,18 @@ system/exception contract has been certified. Phase 09 remains partial.
 
 ```sh
 python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --relocation-roots all --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip --abi-switch-roots --full-text-candidates --hosted-system > /private/phase09-hosted.json
-python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/native-bundle --cc clang --embedded-roots --relocation-roots all --guest-cpu cortex-a57 --abi-switch-roots --full-text-candidates --hosted-system --unit-source-bytes 1048576 --compile-jobs 1
+python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/native-bundle --cc clang --embedded-roots --relocation-roots all --guest-cpu cortex-a57 --abi-switch-roots --full-text-candidates --hosted-system --unit-source-bytes 2097152 --compile-jobs 1
 ```
 
 The second command is the experimental full-build path, not a claim
 that its complete retail invocation has succeeded.
+
+Private source partition validation: at 1 MiB body-unit budget, RTLD,
+SubSDK0 and SDK split successfully into 1, 418 and 560 units. MAIN has
+one generated native region of 1,353,167 bytes; the 1 MiB bound correctly
+rejected it. With a 2 MiB bound MAIN partitioned into 785 body units.
+All four modules' complete generated sources have thus passed partitioning
+with the stated per-module budgets. The dispatcher source remains under
+4.4 KiB per module and the separate MAIN assembler table is about 130 MB;
+its actual assembly/link resource requirements are not yet certified.
+The independent recompiler and Linux low-spec tests at [bbb23c5](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48430040446) passed; the full engine workflow was cancelled. Split-compiler CI at [846d0b9](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48430901615) was still running at recording time.

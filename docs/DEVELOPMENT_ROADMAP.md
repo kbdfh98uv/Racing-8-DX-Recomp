@@ -57,8 +57,8 @@ Phase 07 certification remains open (private-title boot and Windows engine), exp
 
 ### Phase 09 exit checklist
 
-- [x] Run a fresh strict four-module ExeFS audit on exact candidate source (`8ef8708`); exit 1, all four modules remain blocked. The optional conservative full-text candidate envelope accounts for every decoder-supported aligned text address, not runtime reachability.
-- [ ] Classify every remaining unknown word as code, data or exception with independently checkable evidence; never hide unknowns by dropping roots.
+- [x] Run a fresh strict four-module ExeFS audit on exact candidate source (`bbb23c5`); all four modules analyzed, zero analysis errors, strict exit 1. Explicit experimental hosted-system mode covers every aligned text word, including terminal undefined entries.
+- [x] Classify every remaining unknown word as code, data or exception with independently checkable encoding/structural evidence; all 78 residual words accounted for, no roots dropped. Guest exception delivery remains a separate open execution contract.
 - [ ] Account for required entry points and unresolved BR/BLR, including double-pointer and memory-loaded dispatch: prove finite targets or explicit strict native-only dispatch coverage, without interpreter/JIT.
 - [ ] Account for FDE interval gaps, tail calls, non-returning paths and switch recovery; preserve conservative roots and revalidate withdrawn edges.
 - [ ] Publish reproducible coverage counts, source revision, positive and negative tests and successful independent CI. Never publish private title bytes, addresses or raw reports.
@@ -68,7 +68,7 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 ### Current evidence and limitations
 
 - Phase 08: four private modules inventoried, 207,399 relocation writes validated; this is not production loader parity.
-- Phase 09: strict audit at `8ef8708` remains blocked. Full-text candidate mode covers 354,808/354,808 raw dossier sites; all 78 nonlowerable unknown/unclassified words have architectural encoding evidence. Compiled compact lookup geometry passed 77,323,904 checks on GCC/Clang using synthetic ordinals, but 20 known-unlowered positions, exception delivery and 66,765 unresolved indirect sites still prevent actual full native-bundle certification. See [detailed evidence](PHASE09_EVIDENCE.md); candidate coverage is not native runtime certification.
+- Phase 09: `bbb23c5` experimental hosted-system audit covers 4,832,742/4,832,742 aligned positions, 78 terminal undefined entries and 20 hosted system operations. All four modules generated native C; only RTLD has compiled binary lookup verification. The 66,765 unresolved indirect sites remain strict-blocking. See [detailed evidence](PHASE09_EVIDENCE.md). Production system/exception semantics and full native bundle certification remain open.
 - The dossier cross-check and native fast paths are implemented: [recompiler guide](../recompiler/README.md), [optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md). The independent recompiler CI at `4d3fa3f` passed ([run](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48381068320)); this does not certify subsequent engine changes.
 - Full patched-engine compilation, private-title boot, production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization or the broader hardware scope.
 
