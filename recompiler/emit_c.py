@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 from itertools import islice
+from dispatch_pages import page_windows
 from pathlib import Path
 import shutil
 from inspect_image import parse, require, ImageError, LIMIT
@@ -492,13 +493,28 @@ def compact_entries(code,instructions):
                 '    return lo<sizeof(entries)/sizeof(entries[0])&&entries[lo].pc==off?entries[lo].fn:NULL;']
     pos=code.index(old_lookup[0])
     require(code[pos:pos+3]==old_lookup,'compact lookup emission mismatch')
+    pages=page_windows(runs,run_bytes)
     if len(runs)==1:
         lookup=['    const PcRun*r=&pc_runs[0];']
     else:
-        lookup=['    size_t lo=0,hi=sizeof(pc_runs)/sizeof(pc_runs[0]);',
-                '    while(lo<hi){size_t m=lo+(hi-lo)/2;if(pc_runs[m].pc<=off)lo=m+1;else hi=m;}',
-                '    if(!lo){return NULL;}',
-                '    const PcRun*r=&pc_runs[lo-1];']
+        lookup=['    size_t lo=0,hi=sizeof(pc_runs)/sizeof(pc_runs[0]);']
+        if pages is not None:
+            first,windows=pages
+            # The window includes a predecessor even if it ends in a gap.
+            # Exact run membership below still rejects every missing PC.
+            declaration=['typedef struct {uint32_t lo,hi;} PcPage;',
+                         'static const PcPage pc_pages[]={']
+            declaration.extend(f'    {{{lo}u,{hi}u}},' for lo,hi in windows)
+            declaration.append('};')
+            code[start:start]=declaration
+            pos+=len(declaration)
+            lookup=[f'    const uint64_t page=(off>>12)-{u(first)};',
+                    '    if(page>=sizeof(pc_pages)/sizeof(pc_pages[0]))return NULL;',
+                    '    const PcPage*w=&pc_pages[page];',
+                    '    size_t lo=w->lo,hi=w->hi;']
+        lookup.extend(('    while(lo<hi){size_t m=lo+(hi-lo)/2;if(pc_runs[m].pc<=off)lo=m+1;else hi=m;}',
+                       '    if(!lo){return NULL;}',
+                       '    const PcRun*r=&pc_runs[lo-1];'))
     lookup.extend(('    if(off<r->pc||(off&3)){return NULL;}',
                    '    const uint64_t slot=(off-r->pc)>>2;',
                    '    return slot<r->count?entry_functions[r->first+slot]:NULL;'))
