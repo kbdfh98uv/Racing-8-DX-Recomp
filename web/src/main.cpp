@@ -1,4 +1,6 @@
 #include <cstdint>
+#include <cstdio>
+#include <dlfcn.h>
 
 #include <emscripten.h>
 
@@ -11,6 +13,8 @@ enum BrowserFeature : std::uint32_t {
     SharedMemoryFeature = 1u << 3,
     SecureContextFeature = 1u << 4,
 };
+
+void* g_side_module_handle = nullptr;
 
 EM_JS(std::uint32_t, detect_browser_features, (), {
     let features = 0;
@@ -82,6 +86,61 @@ EM_JS(void, report_browser_features, (std::uint32_t features), {
     })();
 });
 
+EM_JS(void, report_module_status, (const char* message), {
+    const node = document.getElementById("module-status");
+    if (node) {
+        node.textContent = UTF8ToString(message);
+    }
+});
+
+EM_JS(void, report_module_result, (int input, int output, int passed), {
+    const node = document.getElementById("module-status");
+    if (node) {
+        node.textContent = passed
+            ? "PASS: loaded a separate WebAssembly side module, resolved its exported ABI function, and executed " +
+              input + " -> " + output + "."
+            : "FAIL: side-module ABI returned " + output + " for input " + input + ".";
+    }
+});
+
+void on_side_module_loaded(void*, void* handle) {
+    g_side_module_handle = handle;
+    if (!g_side_module_handle) {
+        report_module_status("FAIL: asynchronous side-module callback returned an empty handle.");
+        return;
+    }
+
+    using TransformFunction = int (*)(int);
+    dlerror();
+    auto transform = reinterpret_cast<TransformFunction>(
+        dlsym(g_side_module_handle, "mk8dx_web_fixture_transform"));
+    const char* error = dlerror();
+
+    if (error || !transform) {
+        report_module_status(error ? error : "FAIL: exported side-module symbol was not found.");
+        return;
+    }
+
+    constexpr int input = 21;
+    const int output = transform(input);
+    report_module_result(input, output, output == 43);
+}
+
+void on_side_module_error(void*) {
+    const char* error = dlerror();
+    report_module_status(error ? error : "FAIL: Emscripten could not load the WebAssembly side module.");
+}
+
+void start_side_module_test() {
+    report_module_status("Loading separate WebAssembly side module asynchronously...");
+    emscripten_dlopen(
+        "/mk8dx_web_side_module.wasm",
+        RTLD_NOW,
+        nullptr,
+        on_side_module_loaded,
+        on_side_module_error);
+}
+
 } // namespace
 
 extern "C" {
@@ -100,5 +159,6 @@ std::uint32_t mk8dx_web_features() {
 
 int main() {
     report_browser_features(detect_browser_features());
+    start_side_module_test();
     return 0;
 }
