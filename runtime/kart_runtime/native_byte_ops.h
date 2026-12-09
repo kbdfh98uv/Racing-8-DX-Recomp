@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #if !defined(KART_NATIVE_BYTES_SCALAR) && (defined(__SSE2__) || defined(_M_X64))
 #include <emmintrin.h>
 #endif
@@ -32,6 +33,42 @@ template <bool stop_at_zero>
     for (; i < n; ++i)
         if (a[i] != b[i] || (stop_at_zero && a[i] == 0)) return i;
     return n;
+}
+
+// These helpers only handle operations contained within a single mapped
+// page per operand. The caller retains its ordinary fragmented/large path.
+enum class PageResult { Done, Fragmented, Invalid };
+constexpr std::uint64_t PageSize = 4096;
+constexpr std::uint64_t PageRemaining(std::uint64_t address) noexcept {
+    return PageSize - (address & (PageSize - 1));
+}
+constexpr bool ValidRange(std::uint64_t address, std::uint64_t length) noexcept {
+    return length <= ~std::uint64_t{0} - address;
+}
+
+template <class Page>
+[[nodiscard]] inline PageResult CopySinglePage(Page&& page, std::uint64_t dst,
+                                                std::uint64_t src, std::uint64_t n) {
+    if (!n) return PageResult::Done;
+    if (!ValidRange(dst,n) || !ValidRange(src,n)) return PageResult::Invalid;
+    if (n > PageRemaining(dst) || n > PageRemaining(src)) return PageResult::Fragmented;
+    auto* d = page(dst);
+    const auto* s = page(src);
+    if (!d || !s) return PageResult::Invalid;
+    std::memmove(d,s,static_cast<std::size_t>(n));
+    return PageResult::Done;
+}
+
+template <class Page>
+[[nodiscard]] inline PageResult FillSinglePage(Page&& page, std::uint64_t dst,
+                                                int value, std::uint64_t n) {
+    if (!n) return PageResult::Done;
+    if (!ValidRange(dst,n)) return PageResult::Invalid;
+    if (n > PageRemaining(dst)) return PageResult::Fragmented;
+    auto* d = page(dst);
+    if (!d) return PageResult::Invalid;
+    std::memset(d,value,static_cast<std::size_t>(n));
+    return PageResult::Done;
 }
 
 } // namespace KartRuntime::NativeBytes
