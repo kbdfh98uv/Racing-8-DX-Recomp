@@ -423,7 +423,8 @@ def lower(ins):
     elif op=='SVC':out.append(f'c->pending_svc={u(o["imm"])};')
     # Non-SP PRFM is a discardable Arm memory-system hint. Do not probe
     # the guest address or invoke memory/MMIO callbacks to implement it.
-    elif op not in ('NOP','PRFM'):raise ImageError(f'unsupported instruction {ins["word"]:#010x} at {pc:#x}')
+    # YIELD is an optional PE hint, not the guest's scheduler syscall.
+    elif op not in ('NOP','PRFM','YIELD'):raise ImageError(f'unsupported instruction {ins["word"]:#010x} at {pc:#x}')
     out.append(f'c->pc={nextpc};')
     return ' '.join(out)
 

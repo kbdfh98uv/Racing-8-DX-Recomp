@@ -17,14 +17,15 @@ def known_fallthrough(w):
             if op==8 and load:return 'LD2_SP'
             if op==0 and not load:return 'ST4_SP'
 
-    if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
+    if w&0xffffffe0==0xd53b0020:return 'MRS_CTR_EL0'
+    if w&0xffffffe0==0xd53be020:return 'MRS_CNTPCT_EL0'
     if w==0xd5033f9f:return 'DSB_SY'
     if w&0xffc003e0==0xf98003e0 and w&31 in (0,3,16,19):return 'PRFM_UNSIGNED'
-    if w&0xffffffe0 in (0xd50b7e20,0xd50b7b20):return 'DC_CACHE_MAINTENANCE'
+    if w&0xffffffe0==0xd50b7e20:return 'DC_CIVAC'
+    if w&0xffffffe0==0xd50b7b20:return 'DC_CVAU'
     if w==0xd5033b9f:return 'DSB_ISH'
     if w&0xffffffe0==0xd50b7520:return 'IC_IVAU'
     if w==0xd5033fdf:return 'ISB'
-    if w==0xd503203f:return 'YIELD'
     return None
 
 def decode_for_cfg(word,pc):

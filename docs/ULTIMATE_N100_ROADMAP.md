@@ -71,6 +71,14 @@ The strict audit first found no recognized-but-unlowered instructions in main at
 
 Initial relocation values referring to main's lone unknown word point to the NSO entry prefix, not to the MOD0 header itself. The audit records the parsed prefix-to-MOD0/dynamic-table link, available FDE overlap and the source modules of the initial relocations. It retains independent roots and does not assume there is no runtime control flow.
 
+#### Remaining system contracts
+
+The strict audit at `0deab6b` found 64 recognized-but-unlowered slots. [Independent CI at 0deab6b](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48212912689) passed. The remaining work is distinct from ordinary arithmetic:
+
+- **Counter versus cache geometry:** `CNTPCT_EL0` returns a guest system count, while `CTR_EL0` describes guest cache geometry and coherency. The ABI6 memory bridge reserves a counter callback; a field at the expected offset does not prove that a provider was installed or that a short experimental prefix can be read. Bind and test the counter against the same runtime tick domain as `GetSystemTick` before claiming executable support. The ARM [generic timer](https://support.arm.com/documentation/102379/0104/The-processor-timers/Count-and-frequency) distinguishes count from frequency. Do not substitute host TSC, host cache data or zero.
+- **Ordering and cache maintenance:** `DSB SY`, `DSB ISH`, `ISB`, `DC CIVAC`, `DC CVAU` and `IC IVAU` remain fail-closed. The [Arm system instruction definitions](https://support.arm.com/documentation/ddi0601/2023-09/AArch64-Instructions) distinguish their effects and scopes. Do not substitute a compiler fence or drop them until host ordering, memory completion and native-code invalidation are modeled.
+- **Optional scheduling hint:** `YIELD` is a [processor hint](https://support.arm.com/documentation/ddi0602/2026-06/Base-Instructions/YIELD--Yield-?lang=en), not a guest kernel yield or a synchronization fence. The native backend discards this hint and maintains the usual slice budget. Wait and event instructions are not included.
+
 Earlier checkpoint:
 
 The strict private audit at `1e795aa` found 4,718,366 decoded of 4,832,742 aligned executable slots. Of these, 783 were recognized but not lowered (493 in main, 278 in SDK, 12 in subsdk0); 10 words remained unknown and 114,376 slots unclassified. It validated 207,399 relocation writes and recovered 1,218 switch sites. There were 66,482 unresolved indirect or static destinations and all four module builds remained blocked. [Independent CI for this revision](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48170543554) passed. These are static-coverage and regression results, not a boot or frame-rate result.

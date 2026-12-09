@@ -661,5 +661,6 @@ def decode(w, pc):
     if w&0xfffff0ff==0xd503305f:return Instruction('CLREX')
     if w&0xfffff0ff==0xd50330bf and ((w>>8)&3)!=0:return Instruction('DMB')
     if w==0xd503201f:return Instruction('NOP')
+    if w==0xd503203f:return Instruction('YIELD')
     if w&0xffe0001f==0xd4000001:return Instruction('SVC',{'imm':(w>>5)&0xffff},'trap')
     return Instruction('UNSUPPORTED',{'word':w},'unsupported')
