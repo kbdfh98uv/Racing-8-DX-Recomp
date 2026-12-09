@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>mk8dx-lite · Browser Port</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: system-ui, sans-serif;
+      background: #10141c;
+      color: #edf2f7;
+    }
+    body {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 40px 24px;
+    }
+    h1 { margin-bottom: 8px; }
+    .muted { color: #aab6c7; }
+    .panel {
+      margin-top: 20px;
+      padding: 20px;
+      border: 1px solid #354154;
+      border-radius: 12px;
+      background: #171e29;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      line-height: 1.7;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      margin-top: 18px;
+      border: 1px solid #354154;
+      border-radius: 8px;
+      background: #080b10;
+    }
+    .notice {
+      border-left: 3px solid #d49b42;
+      padding-left: 12px;
+    }
+  </style>
+</head>
+<body>
+  <h1>mk8dx-lite · Browser Port</h1>
+  <p class="muted">WebAssembly and WebGPU host bootstrap</p>
+
+  <section class="panel">
+    <h2>Browser capabilities</h2>
+    <pre id="runtime-status">Loading WebAssembly module…</pre>
+    <h3>WebGPU initialization</h3>
+    <p id="gpu-status">Waiting for the browser runtime…</p>
+  </section>
+
+  <section class="panel">
+    <h2>Game surface</h2>
+    <p class="notice">
+      This is an empty rendering surface, not gameplay. The browser runtime,
+      AOT game bundle, game services and NVN-to-WebGPU renderer have not been
+      integrated yet.
+    </p>
+    <canvas id="game-canvas" width="1280" height="720"
+      aria-label="Future game rendering surface"></canvas>
+  </section>
+
+  <script type="module">
+    import createMk8dxWeb from "./mk8dx_web.js";
+
+    createMk8dxWeb({
+      print: (text) => console.log("[mk8dx-web]", text),
+      printErr: (text) => console.error("[mk8dx-web]", text)
+    }).catch((error) => {
+      const status = document.getElementById("runtime-status");
+      status.textContent = "WebAssembly startup failed: " +
+        (error && error.message ? error.message : String(error));
+    });
+  </script>
+</body>
+</html>
