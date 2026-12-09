@@ -477,3 +477,75 @@ geometry testing is not the missing title-native binary acceptance.
 Local regression suite: 145 tests passed with the user's `30c97cd`
 compact block/guard changes retained; seven additional focused tests
 passed after adding the encoding rules and geometry regression.
+
+
+## Experimental system model and complete native source generation
+
+`bbb23c5` adds the opt-in `--hosted-system` model (explicit
+Cortex-A57 profile required). Its six system operations use a separately
+negotiated v1 callback with the original guest address, rejecting
+unmapped/inaccessible addresses. The experimental runner models only
+coherent ordinary RAM, synchronous memory accesses, immutable native text
+and cooperative threads. Its cache/barrier service uses a conservative
+sequentially consistent host fence. This is not a Horizon device-memory,
+NVN, or guest cache-invalidation contract. UDF/reserved/unallocated words
+become explicit terminal undefined-instruction entries (halted=3,
+runner status 10, unchanged fault PC), not NOPs or guest exception
+delivery. Production-candidate generation rejects the option.
+
+The exact local four-module strict audit with this model, all embedded and
+relocation roots, ABI switch candidates, full-text candidates and the full
+private dossier analyzed 4/4 modules with zero analysis errors. All
+4,832,742 aligned text slots had native entry candidates, zero
+unsupported/unclassified slots. There are 78 terminal undefined entries
+and 20 hosted system operations (15 DSB SY and one each DSB ISH, ISB,
+DC CIVAC, DC CVAU, IC IVAU). 207,399 relocation writes validate.
+66,765 indirect sites remain unresolved and all four modules remain
+strict-blocked (exit 1); no finite-target or complete game-runtime proof
+is claimed. The report still sets production_ready false.
+
+Local deterministic C generation on the four original NSOs completed
+and the independently calculated native entry bitmap digest matched the
+audit for each module:
+
+| Module | Generated entry candidates | Generated C bytes |
+|---|---:|---:|
+| RTLD | 1,528 | 924,406 |
+| SubSDK0 | 796,682 | 483,183,896 |
+| SDK | 1,063,208 | 647,134,406 |
+| MAIN | 2,971,324 | 1,815,585,249 |
+| Total | 4,832,742 | 2,946,827,957 |
+
+Actual retail RTLD C compiled with GCC and Clang at portable x86-64
+-O2. Both real libraries passed ABI layout, original instruction word
+verification, and all 1,528 native lookup entries plus four boundary/
+alignment probes at each of two load bases. No title execution asserted.
+144 local focused regressions passed, including hosted system callback
+negotiation, invalid addresses, terminal fault PC, and writable-text
+rejection.
+
+The optional Linux experimental split compiler keeps whole native
+regions and their wrappers in bounded source units (64 KiB to 16 MiB),
+one hidden shared module state, and the unchanged run/page dispatcher.
+The large pointer and word arrays are emitted as ELF assembler data
+rather than millions of C AST nodes. One compiler job by default, up to
+eight explicitly requested. Link uses a response file and rejects
+undefined symbols. Sparse layouts and oversized individual regions
+fail closed. This bounds body-unit source size, not total peak RAM of
+the assembler/linker or full title build time.
+
+RTLD also compiled and linked through 14 body units with Clang, with
+the same exact lookup and original word checks at both bases. Two
+additional local split compiler tests passed (GCC/Clang cross-unit
+native execution, rebase, visibility and malformed-table rejection).
+The three larger real modules have generated source only; no complete
+retail bundle, actual runtime target coverage, or production
+system/exception contract has been certified. Phase 09 remains partial.
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --relocation-roots all --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip --abi-switch-roots --full-text-candidates --hosted-system > /private/phase09-hosted.json
+python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/native-bundle --cc clang --embedded-roots --relocation-roots all --guest-cpu cortex-a57 --abi-switch-roots --full-text-candidates --hosted-system --unit-source-bytes 1048576 --compile-jobs 1
+```
+
+The second command is the experimental full-build path, not a claim
+that its complete retail invocation has succeeded.

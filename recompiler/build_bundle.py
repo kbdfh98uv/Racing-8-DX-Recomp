@@ -20,6 +20,7 @@ from relocation_roots import roots_from_plan
 from root_index import read_root_index
 from unwind_roots import embedded_root_inventory
 from native_entry_map import entry_map
+from compile_units import compile_split, MIN_UNIT, MAX_UNIT
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
@@ -42,11 +43,14 @@ def read_module(path):
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
-          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
+          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
     require(not hosted_system or candidate is None,'hosted system is experimental only')
+    require(type(unit_source_bytes) is int and (unit_source_bytes==0 or MIN_UNIT<=unit_source_bytes<=MAX_UNIT),'invalid compile unit byte bound')
+    require(type(compile_jobs) is int and 1<=compile_jobs<=8,'invalid split compiler job count')
+    require(not unit_source_bytes or (candidate is None and full_text_candidates),'split compilation requires experimental full-text candidates')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
     require(not abi_switch_roots or embedded_roots,'ABI switch candidates require embedded roots')
     require(not full_text_candidates or embedded_roots,'full text candidates require embedded roots')
@@ -125,6 +129,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
     triple=subprocess.check_output([compiler,'-dumpmachine'],text=True,timeout=15).strip()
     require(triple.startswith('x86_64') and ('linux' in triple or 'mingw' in triple),
             f'unsupported compiler target: {triple}')
+    require(not unit_source_bytes or 'linux' in triple,'split compilation is Linux x86-64 only')
     suffix='.dll' if 'mingw' in triple else '.so'
     flags=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared']
     if profile=='n100':flags+=['-mtune=alderlake','-DKART_AOT_PACKED_FP32']
@@ -175,7 +180,10 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             # the system compiler is allocating its own working set.
             del metadata
             native=output/('recompiled_'+('image' if name=='main' else name)+suffix)
-            subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
+            if unit_source_bytes:
+                compile_split(c,native,compiler,flags,unit_source_bytes,compile_jobs)
+            else:
+                subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
             entries.append(dict(name=name,filename=native.name,entry=entry,
                 input_sha256=input_hash,source_sha256=digest(c),
                 context_sha256=digest(header),native_sha256=digest(native),metadata_sha256=digest(report),
@@ -188,6 +196,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         if abi_switch_roots:manifest['abi_switch_roots']=True
         if full_text_candidates:manifest['full_text_candidates']=True
         if hosted_system:manifest['hosted_system']=True
+        if unit_source_bytes:manifest['compile_units']=dict(source_bytes=unit_source_bytes,jobs=compile_jobs)
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
@@ -229,6 +238,8 @@ def main():
     p.add_argument('--abi-switch-roots',action='store_true',help='include independent ABI-hypothesis switch entries in the native dispatcher; no edge proof')
     p.add_argument('--full-text-candidates',action='store_true',help='compile all decoder-supported aligned text entries, without claiming runtime reachability')
     p.add_argument('--hosted-system',action='store_true',help='experimental coherent RAM and terminal undefined-instruction model; not production')
+    p.add_argument('--unit-source-bytes',type=int,default=0,help='opt-in bounded Linux experimental C units (0 = monolithic)')
+    p.add_argument('--compile-jobs',type=int,default=1,help='maximum simultaneous bounded unit compilations (1-8)')
     a=p.parse_args()
     try:
         roots={}
@@ -246,7 +257,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

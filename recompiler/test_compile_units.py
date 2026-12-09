@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import ctypes as C
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from compile_units import compile_split,split,MIN_UNIT
+from emit_c import generate
+from inspect_image import ImageError
+from native_entry_map import entry_map,verify_lookup
+from run_bundle import bind,validate_layout
+from test_emit_c import Context,image
+
+FLAGS=['-std=c11','-O2','-march=x86-64','-fno-fast-math','-ffp-contract=off','-shared','-fPIC','-fvisibility=hidden']
+
+class CompileUnitsTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('cc'),'requires C compiler')
+    def test_multiple_units_share_base_and_preserve_actual_dispatch(self):
+        # Each B creates an independent native region. The chain repeatedly
+        # crosses C translation units; no caller-facing ABI changes.
+        words=[0x91000421,0x14000001]*160;words[-1]=0xd65f03c0
+        im=image(words);source,g=generate(im,full_text_candidates=True)
+        record=entry_map(im,g);seg=im.segments[0]
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c=root/'image.c';c.write_text(source)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'),root/'aot_context.h')
+            for cc in ('gcc','clang'):
+                if not shutil.which(cc):continue
+                so=root/(cc+'.so')
+                count=compile_split(c,so,cc,FLAGS,MIN_UNIT,2)
+                self.assertGreater(count,1)
+                lib=C.CDLL(str(so));validate_layout(lib)
+                for bias in (0x10000,0x100000000):
+                    bind(lib,'recomp_image_set_base',None,[C.c_uint64])(bias)
+                    lookup=bind(lib,'recomp_image_lookup',C.c_void_p,[C.c_uint64])
+                    self.assertEqual(verify_lookup(im,record,len(words),bias,lookup)['supported'],len(words))
+                    buf=C.create_string_buffer(seg.data)
+                    self.assertTrue(bind(lib,'kart_aot_experimental_verify_v1',C.c_uint,[C.c_void_p,C.c_uint64,C.c_uint64])(buf,0,len(seg.data)))
+                    ctx=Context();ctx.pc=bias;ctx.x[30]=bias+4*len(words);ctx.chain_budget=len(words);ctx.pending_svc=(1<<64)-1
+                    bind(lib,'recomp_image_run_slice',None,[C.c_void_p])(C.byref(ctx))
+                    self.assertEqual((ctx.pc,ctx.x[1],ctx.chain_budget,ctx.halted),(bias+4*len(words),160,0,0))
+                if shutil.which('nm'):
+                    syms=subprocess.check_output(['nm','-D','--defined-only',str(so)],text=True)
+                    self.assertNotIn(' blk_',syms);self.assertNotIn(' load_bias',syms);self.assertNotIn(' entry_functions',syms)
+
+    def test_sparse_and_malformed_tables_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);c=root/'image.c';c.write_text(generate(image([0xd65f03c0]))[0])
+            with self.assertRaisesRegex(ImageError,'requires compact run tables'):split(c,root,MIN_UNIT)
+            code,_=generate(image([0xd503201f]*15+[0xd65f03c0]))
+            code=code.replace('    blk_0000000000000000,\n','',1);c.write_text(code)
+            with self.assertRaisesRegex(ImageError,'pointer table count mismatch'):split(c,root,MIN_UNIT)
+
+if __name__=='__main__':unittest.main()
