@@ -171,7 +171,7 @@ MainWindow::MainWindow(QWidget* parent, bool modern_ui) : QMainWindow(parent) {
             if (tabs->widget(i) != tabs->currentWidget()) tabs->setTabEnabled(i, !moving);
     });
     if (modern_ui) {
-        setStyleSheet(QStringLiteral(R"(
+        setStyleSheet(QString::fromUtf8(R"(
             QMainWindow, QWidget {
                 background: #0b1220;
                 color: #e6edf7;
@@ -344,7 +344,7 @@ MainWindow::MainWindow(QWidget* parent, bool modern_ui) : QMainWindow(parent) {
         edition->setObjectName(QStringLiteral("editionPill"));
         headerLayout->addWidget(edition);
 
-        auto* footer = new QLabel(tr("Your game files and settings stay on this PC · The engine validates native modules at launch"), shell);
+        auto* footer = new QLabel(tr("Game files stay in your selected storage location · The engine validates native modules at launch"), shell);
         footer->setObjectName(QStringLiteral("footerNote"));
         shellLayout->addWidget(header);
         shellLayout->addWidget(tabs, 1);
