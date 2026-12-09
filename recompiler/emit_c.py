@@ -502,7 +502,8 @@ def compact_entries(code,instructions):
             first,windows=pages
             # The window includes a predecessor even if it ends in a gap.
             # Exact run membership below still rejects every missing PC.
-            declaration=['typedef struct {uint32_t lo,hi;} PcPage;',
+            page_index_type='uint16_t' if len(runs)<=0xffff else 'uint32_t'
+            declaration=[f'typedef struct {{{page_index_type} lo,hi;}} PcPage;',
                          'static const PcPage pc_pages[]={']
             declaration.extend(f'    {{{lo}u,{hi}u}},' for lo,hi in windows)
             declaration.append('};')
