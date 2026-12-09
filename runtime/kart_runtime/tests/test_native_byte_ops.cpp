@@ -23,7 +23,48 @@ void Check(const uint8_t* a, const uint8_t* b, std::size_t n) {
     assert(FirstEvent<true>(a,b,n)==Reference<true>(a,b,n));
 }
 
+void TestSinglePage() {
+    using namespace KartRuntime::NativeBytes;
+    std::array<uint8_t,8192> a{}, expected{};
+    std::mt19937 rng(42);
+    unsigned maps=0;
+    auto page=[&](uint64_t va)->uint8_t* {
+        ++maps;
+        return va>=0x1000 && va<0x3000 ? a.data()+va-0x1000 : nullptr;
+    };
+    for (unsigned k=0; k<20000; ++k) {
+        for (auto& x:a) x=static_cast<uint8_t>(rng());
+        expected=a;
+        const uint64_t d=rng()%8192, s=rng()%8192, n=rng()%4097;
+        const bool fits=n<=PageRemaining(d) && n<=PageRemaining(s);
+        maps=0;
+        const auto r=CopySinglePage(page,0x1000+d,0x1000+s,n);
+        if (fits) {
+            std::memmove(expected.data()+d,expected.data()+s,n);
+            assert(r==PageResult::Done && maps==(n?2u:0u));
+        } else assert(r==PageResult::Fragmented && maps==0);
+        assert(a==expected);
+        maps=0;
+        const int value=rng()&255;
+        const auto f=FillSinglePage(page,0x1000+d,value,n);
+        if (n<=PageRemaining(d)) {
+            std::memset(expected.data()+d,value,n);
+            assert(f==PageResult::Done && maps==(n?1u:0u));
+        } else assert(f==PageResult::Fragmented && maps==0);
+        assert(a==expected);
+    }
+    expected=a; maps=0;
+    assert(CopySinglePage(page,0x1000,0x5000,16)==PageResult::Invalid);
+    assert(a==expected && maps==2);
+    maps=0;
+    assert(FillSinglePage(page,UINT64_MAX,0,2)==PageResult::Invalid && maps==0);
+    assert(CopySinglePage(page,UINT64_MAX,0,2)==PageResult::Invalid && maps==0);
+    assert(CopySinglePage(page,UINT64_MAX,UINT64_MAX,0)==PageResult::Done && maps==0);
+    std::puts("40000 randomized copy/fill cases plus invalid mappings/overflow passed");
+}
+
 int main() {
+    TestSinglePage();
     std::array<uint8_t,256> a{}, b{};
     std::mt19937 rng(73);
     size_t cases=0;
