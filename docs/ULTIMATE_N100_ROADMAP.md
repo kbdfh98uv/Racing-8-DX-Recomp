@@ -118,6 +118,15 @@ the same 4,663 exception destinations. Decoded coverage and unresolved
 transfers match the indexed exception-entry audit; the default remains
 unchanged. No ABI or native runtime behavior changed.
 
+The independent builder can opt into the same source with `--embedded-roots`.
+It preflights each input before selecting a compiler, then rechecks the original
+bytes before C emission. In the N100-profile synthetic bundle, the ordinary
+entry still returns the same result; calling a landing entry directly in the
+native harness succeeds only with the extra roots enabled. The ABI6 candidate
+variant emits a manifest preview only. This does not implement exception
+unwinding or establish a full title build.
+
+
 
 #### Remaining system contracts
 

@@ -18,8 +18,7 @@ from cfg import DEFAULT_MAX_INSTRUCTIONS, discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
-from unwind_roots import unwind_inventory
-from recover_targets import discover_plt_roots
+from unwind_roots import embedded_root_inventory, unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
 
 class _InitialTargetIndex:
@@ -358,13 +357,14 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             seed_entry=not (skip_metadata_entry and is_nso_metadata_entry(im,name))
             pad_candidates=set()
             if use_pads:
-                embedded=unwind_inventory(im)
                 if embedded_roots:
+                    embedded=embedded_root_inventory(im)
                     fde_ranges=embedded['fde_ranges']
-                    embedded_fde={lo for lo,_ in fde_ranges}
-                    embedded_plt=discover_plt_roots(im)
+                    embedded_fde=embedded['fde_roots']
+                    embedded_plt=embedded['plt_roots']
                     roots.update(embedded_fde|embedded_plt)
                 else:
+                    embedded=unwind_inventory(im)
                     require(set(embedded['fde_ranges'])==set(fde_ranges),
                             'embedded FDE ranges differ from external root index')
                 pad_candidates=set(embedded['landing_pads'])

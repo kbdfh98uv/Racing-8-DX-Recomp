@@ -7,7 +7,7 @@ entry candidates, not a runtime exception unwinder or proof of CFG closure.
 """
 import struct
 from inspect_image import require
-from recover_targets import RelocationIndex
+from recover_targets import RelocationIndex, discover_plt_roots
 
 MAX_FDES=500_000
 MAX_RECORD=1<<20
@@ -110,3 +110,11 @@ def unwind_inventory(image):
                 pads.add(lo+landing)
     return dict(fde_ranges=ranges,landing_pads=sorted(pads),fde_count=len(ranges),
                 cie_count=len(cies),lsda_count=lsda_count,call_site_count=calls)
+
+
+def embedded_root_inventory(image):
+    """One source of validated embedded entry candidates for audit and build."""
+    info=unwind_inventory(image)
+    info['fde_roots']={lo for lo,_ in info['fde_ranges']}
+    info['plt_roots']=discover_plt_roots(image)
+    return info

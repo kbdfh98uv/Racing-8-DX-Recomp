@@ -15,6 +15,74 @@ from inspect_image import ImageError
 from test_inspect_image import nso
 
 class BundleTest(unittest.TestCase):
+    def test_embedded_roots_compile_and_execute_synthetic_landing_entry(self):
+        from run_bundle import Bundle, compile_runner
+        from test_audit_exefs import nso_with_exception_landing_pad
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir()
+            (src/'main').write_bytes(nso_with_exception_landing_pad())
+            baseline=root/'baseline';native=root/'embedded';candidate=root/'candidate'
+            old=build(src,baseline,profile='n100')
+            cmd=[sys.executable,str(Path(__file__).with_name('build_bundle.py')),
+                 '--exefs',str(src),'--out',str(native),'--profile','n100','--embedded-roots']
+            run=subprocess.run(cmd,check=True,capture_output=True,text=True,timeout=45)
+            new=json.loads(run.stdout)
+            self.assertNotIn('embedded_roots',old)
+            self.assertTrue(new['embedded_roots'])
+            self.assertFalse(new['coverage_complete'])
+            self.assertFalse(new['engine_compatible'])
+            self.assertEqual((old['modules'][0]['translated'],new['modules'][0]['translated']),(3,5))
+            report=json.loads((native/'main'/'image.json').read_text())
+            self.assertEqual(report['embedded_roots'],dict(fde=1,plt=0,landing_pads=1,unique_roots=2,
+                provenance='embedded-entry-candidates-not-runtime-reachability'))
+            self.assertNotIn('root_index',report)
+            runner=root/'runner.so';compile_runner(runner)
+            for path in (baseline,native):
+                b=Bundle(src,path,runner)
+                c=b.context(budget=8)
+                self.assertEqual((b.run(c),c.x[0]),(1,42))
+                c=b.context(entry=b.maps[0].bias+16,budget=8)
+                # Invoke the candidate entry directly in the test harness:
+                # this does not simulate exception dispatch or unwinding.
+                self.assertEqual((b.run(c),c.x[0]),(1,44) if path==native else (4,0))
+            preview=build(src,candidate,profile='n100',embedded_roots=True,
+                          candidate=('dev-abi6','4.0.1',('main',)))
+            self.assertTrue(preview['embedded_roots'])
+            self.assertEqual(preview['modules'][0]['translated'],5)
+            self.assertFalse(preview['engine_compatible'])
+            self.assertTrue((candidate/'module.candidate.json').is_file())
+            self.assertFalse((candidate/'module.json').exists())
+            self.assertFalse((candidate/'module.pending.json').exists())
+
+    def test_embedded_root_preflight_checks_all_modules_before_compiler(self):
+        from test_audit_exefs import nso_with_exception_landing_pad
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();dest=root/'bad'
+            (src/'rtld').write_bytes(nso_with_exception_landing_pad())
+            (src/'main').write_bytes(nso_with_exception_landing_pad(16))
+            with self.assertRaisesRegex(ImageError,'cannot be combined'):
+                build(src,dest,root_index=root,embedded_roots=True)
+            with patch('build_bundle.shutil.which',side_effect=AssertionError('compiler checked too early')):
+                with self.assertRaisesRegex(ImageError,'invalid LSDA landing pad'):
+                    build(src,dest,embedded_roots=True)
+            self.assertFalse(dest.exists())
+
+    def test_embedded_root_preflight_pins_original_module_bytes(self):
+        import build_bundle
+        from test_audit_exefs import nso_with_exception_landing_pad
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();dest=root/'bad'
+            module=src/'main';raw=nso_with_exception_landing_pad();module.write_bytes(raw)
+            original=build_bundle.embedded_root_inventory
+            def swap_after_inventory(im):
+                result=original(im)
+                module.write_bytes(raw+b'X')
+                return result
+            with patch('build_bundle.embedded_root_inventory',side_effect=swap_after_inventory):
+                with self.assertRaisesRegex(ImageError,'input changed after embedded roots preflight'):
+                    build(src,dest,embedded_roots=True)
+            self.assertFalse(dest.exists())
+
     def test_digest_hashes_empty_and_partial_final_chunk(self):
         data=bytes(range(256))*1025+b'last'
         with tempfile.TemporaryDirectory() as tmp:

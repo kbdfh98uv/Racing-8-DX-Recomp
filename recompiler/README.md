@@ -254,6 +254,15 @@ or import inferred-only function hints. Unsupported unwind metadata is a module
 analysis error in this opt-in mode. Leave the option off for the existing
 default or use the external index for an independent cross-check.
 
+`build_bundle.py --embedded-roots` can seed the same validated entries before
+C emission, including with `--profile n100` or `--candidate`. The source
+bytes are hashed in preflight and checked again before emission. Do not combine
+it with `--root-index`; explicit `--root` and validated relocation-root
+options still compose. Unsupported instructions and invalid metadata remain
+build errors. Candidate output is still a preview, not a launchable bundle,
+and including an exception destination is not runtime exception handling.
+
+
 
 
 `build_bundle.py --root-index /private/archive/inputs` uses the same default

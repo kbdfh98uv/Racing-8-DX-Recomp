@@ -18,6 +18,7 @@ from cfg import DEFAULT_MAX_INSTRUCTIONS, coverage_summary
 from relocate import plan
 from relocation_roots import roots_from_plan
 from root_index import read_root_index
+from unwind_roots import embedded_root_inventory
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
@@ -39,10 +40,12 @@ def read_module(path):
 
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
-          max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None):
+          max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
+          embedded_roots=False):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
+    require(not embedded_roots or root_index is None,'embedded roots cannot be combined with an external index')
     if relocation_roots is not None:validate_relocations=True
     exefs=Path(exefs).resolve(strict=True); output=Path(output)
     require(not output.is_symlink(),'output is a symlink')
@@ -71,15 +74,15 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         candidate_payload=render_manifest(engine_version,update,expected,
                                           (n for n,_ in sources))
         validate_relocations=True
-    # Validate optional private hints and relocation inputs before selecting a
+    # Validate optional root sources and relocation inputs before selecting a
     # compiler or creating output. Pin the original bytes across both passes.
-    relocation_report=None; validated_hashes={}; indexed_roots={}; index_reports={}
+    relocation_report=None; validated_hashes={}; indexed_roots={}; index_reports={}; embedded_reports={}
     initial_roots={}; initial_root_report=None
     if root_index is not None:
         root_index=Path(root_index).resolve(strict=True)
         require(root_index.is_dir(),'expected root index directory')
         require(not output.is_relative_to(root_index),'output must be outside root index directory')
-    if validate_relocations or root_index is not None:
+    if validate_relocations or root_index is not None or embedded_roots:
         images=[];mapped=0
         for name,src in sources:
             raw=read_module(src)
@@ -88,6 +91,14 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
             if root_index is not None:
                 indexed_roots[name],index_reports[name]=read_root_index(root_index,name,raw,im,'fde')
+            if embedded_roots:
+                embedded=embedded_root_inventory(im)
+                fde,plt,pads=embedded['fde_roots'],embedded['plt_roots'],embedded['landing_pads']
+                indexed_roots[name]=fde.union(plt,pads)
+                embedded_reports[name]=dict(fde=len(fde),plt=len(plt),landing_pads=len(pads),
+                    unique_roots=len(indexed_roots[name]),
+                    provenance='embedded-entry-candidates-not-runtime-reachability')
+                del embedded,fde,plt,pads
             if validate_relocations:
                 mapped+=sum(seg.memsz for seg in im.segments)
                 require(mapped<=LIMIT,'combined mapped images exceed limit')
@@ -120,12 +131,13 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             raw=read_module(src)
             input_hash=hashlib.sha256(raw).hexdigest()
             if validated_hashes:
-                preflight='relocation' if validate_relocations else 'root index'
+                preflight=('relocation' if validate_relocations else
+                           'embedded roots' if embedded_roots else 'root index')
                 require(input_hash==validated_hashes[name],f'input changed after {preflight} preflight: {name}')
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
             seeds=roots.get(name,())
-            if root_index is not None or relocation_roots is not None:
+            if root_index is not None or embedded_roots or relocation_roots is not None:
                 seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
             code,graph=generate(im,seeds,production_candidate=candidate is not None,
                                 local_chains=profile=='n100',max_instructions=max_instructions,guest_cpu=guest_cpu)
@@ -141,6 +153,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                                  unresolved=graph['unresolved'],complete=False,
                                  coverage=coverage_summary(im,graph)))
             if root_index is not None:metadata['root_index']=index_reports[name]
+            if embedded_roots:metadata['embedded_roots']=embedded_reports[name]
             if relocation_roots is not None:metadata['relocation_root_count']=len(initial_roots[name])
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
@@ -153,6 +166,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)
         if guest_cpu is not None:manifest['guest_cpu']=guest_cpu
+        if embedded_roots:manifest['embedded_roots']=True
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
@@ -179,7 +193,10 @@ def main():
     p.add_argument('--root',action='append',default=[],help='module=address, e.g. main=0x100')
     p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS,
                    help='fail if any module exceeds this reachable instruction budget')
-    p.add_argument('--root-index',type=Path,help='private SHA-256-matched FDE/PLT hint directory for every supplied module')
+    root_sources=p.add_mutually_exclusive_group()
+    root_sources.add_argument('--root-index',type=Path,help='private SHA-256-matched FDE/PLT hint directory for every supplied module')
+    root_sources.add_argument('--embedded-roots',action='store_true',
+                              help='seed validated embedded FDE, LSDA and standard PLT entries')
     p.add_argument('--validate-relocations',action='store_true',help='require experimental relocation preflight before compiling')
     p.add_argument('--relocation-roots',choices=('plt','all'),
                    help='seed candidate entries from initial pointers in a validated relocation plan')
@@ -205,7 +222,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')
