@@ -29,7 +29,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     void showTab(const QString& title_part); ///< development: bring a tab to the front by (part of) its title
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, bool modern_ui = false);
     /// Starts the game with the saved settings without showing this window; the app quits with the game's exit code. False
     /// (after telling the user why) when the game cannot start.
     bool launchWithoutWindow();
