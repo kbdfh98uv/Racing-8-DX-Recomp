@@ -33,7 +33,7 @@ The original NSOs, generated C, private maps and raw reports remain local.
 
 ## Local evidence (isolated component measurements)
 
-Host AMD EPYC 9V74, not an N100. A private lightweight direct-edge scan of
+Host AMD EPYC 9V74. A private lightweight direct-edge scan of
 the original module text seeded from FDE starts (not the official strict
 CFG; unknown instructions conservatively treated as fallthrough) provided
 a run-table layout for lookup microbenchmarks. It selected 1,582 runs in
