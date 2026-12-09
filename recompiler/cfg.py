@@ -4,7 +4,7 @@
 import argparse
 from collections import deque
 from functools import partial
-from operator import itemgetter
+from operator import attrgetter, itemgetter
 import json
 import struct
 from pathlib import Path
@@ -19,6 +19,25 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
 
 DEFAULT_MAX_INSTRUCTIONS=2_000_000
 _INSTRUCTION_WORD=struct.Struct('<I')
+
+
+class _AuditInstruction:
+    # The offline audit does not serialize instruction rows. Avoid allocating
+    # a six-key dictionary for every reached PC while preserving read access
+    # for the shared CFG proof helpers. Normal CFG and emitter rows stay dicts.
+    __slots__=('pc','word','op','operands','flow','target')
+    __getitem__=object.__getattribute__
+
+    def __init__(self, pc, word, ins):
+        self.pc=pc
+        self.word=word
+        self.op=ins.op
+        self.operands=ins.operands
+        self.flow=ins.flow
+        self.target=ins.target
+
+    def get(self, key, default=None):
+        return getattr(self,key,default)
 
 
 class _PredecessorIndex:
@@ -68,7 +87,8 @@ def _predecessors(edges):
     return _PredecessorIndex(result)
 
 
-def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None):
+def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False):
+    require(not compact_records or not build_blocks,'compact instruction rows require summary-only graph')
     require(max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
@@ -198,8 +218,11 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             # directly from the same file-backed span without a bytes slice.
             word=fetch_word(pc)
             ins=decode_word(word,pc)
-            seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
-                          flow=ins.flow,target=ins.target)
+            if compact_records:
+                seen[pc]=_AuditInstruction(pc,word,ins)
+            else:
+                seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
+                              flow=ins.flow,target=ins.target)
             edges[pc]=None
             if ins.flow in ('indirect','indirect_call'):indirect_pcs.append(pc)
             if ins.op=='UNSUPPORTED':
@@ -378,7 +401,8 @@ def coverage_summary(image, graph):
     slots=sum(max(0,(s.va+len(s.data))//4-(s.va+3)//4)
               for s in image.segments if 'x' in s.flags)
     instructions=graph['instructions']
-    ops=Counter(map(itemgetter('op'),instructions))
+    getter=attrgetter if instructions and isinstance(instructions[0],_AuditInstruction) else itemgetter
+    ops=Counter(map(getter('op'),instructions))
     unresolved=Counter(e['kind'] for e in graph['unresolved'])
     unsupported=[];unlowered=Counter();unlowered_slots=0
     # Skip the detail pass entirely for fully supported modules and collect

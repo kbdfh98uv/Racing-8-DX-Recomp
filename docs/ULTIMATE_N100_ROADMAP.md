@@ -96,6 +96,17 @@ rejected attempt; it is not proof a JIT ran. Changed executable bytes must
 still fail before dispatch. This is synthetic evidence for the mechanism,
 not coverage of every private-title destination or a retail-title boot.
 
+#### Audit memory
+
+The offline audit now keeps reached instructions in fixed-field records
+rather than allocating a dictionary per PC. Public CFG and emitted-code paths
+retain the normal row representation. On the same Linux/Python 3.10 host,
+two serial comparisons in opposite orders of the strict four-module
+Cortex-A57 audit produced byte-identical reports. Median peak RSS dropped
+from 3,070,802 to 2,228,278 KiB (823 MiB, 27.4%); median wall time was
+70.4 → 61.6 seconds. This measures offline analysis only, not game memory,
+FPS, or native bundle compilation.
+
 #### Inline words and forward branches
 
 The bounded inline-word proof can now follow short forward conditional paths

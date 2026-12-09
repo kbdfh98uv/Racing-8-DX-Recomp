@@ -370,7 +370,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 pad_candidates=set(embedded['landing_pads'])
                 added_pad_roots=len(pad_candidates-roots-({im.entry} if seed_entry else set()))
                 roots.update(pad_candidates)
-            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu)
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu,compact_records=True)
             coverage=coverage_summary(im,graph)
             unknown=graph['unknown_evidence']
             for item in unknown:

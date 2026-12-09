@@ -143,6 +143,26 @@ class FlowTests(unittest.TestCase):
         self.assertIn(32,[i['pc'] for i in g['instructions']])
         self.assertNotIn(4,[i['pc'] for i in g['instructions']])
 
+    def test_audit_records_match_public_graph_and_unsupported_evidence(self):
+        im=self.branched_inline_fixture()
+        for roots in ((),(4,)):
+            with self.subTest(roots=roots):
+                options=dict(build_blocks=False,diagnostics=True,extra_roots=roots)
+                original=discover(im,**options)
+                compact=discover(im,compact_records=True,**options)
+                self.assertEqual(coverage_summary(im,compact),coverage_summary(im,original))
+                self.assertTrue(all(isinstance(row,dict) for row in original['instructions']))
+                self.assertTrue(all(not isinstance(row,dict) for row in compact['instructions']))
+                fields=('pc','word','op','operands','flow','target')
+                compact['instructions']=[{k:row[k] for k in fields} for row in compact['instructions']]
+                self.assertEqual(compact,original)
+        code,graph=generate(im)
+        self.assertTrue(code)
+        self.assertGreater(len(graph['blocks']),0)
+        self.assertTrue(all(isinstance(row,dict) for row in graph['instructions']))
+        with self.assertRaisesRegex(ImageError,'summary-only'):
+            discover(im,compact_records=True)
+
     def test_inline_literal_both_arms_execute_as_native_code(self):
         import ctypes as C
         import tempfile
