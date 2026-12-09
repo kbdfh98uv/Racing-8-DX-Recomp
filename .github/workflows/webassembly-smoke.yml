@@ -1,0 +1,52 @@
+name: Browser WebAssembly bootstrap
+
+on:
+  push:
+    branches:
+      - webassembly-port
+    paths:
+      - "web/**"
+      - ".github/workflows/webassembly-smoke.yml"
+  pull_request:
+    branches:
+      - webassembly-port
+    paths:
+      - "web/**"
+      - ".github/workflows/webassembly-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-webassembly:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          actions-cache-folder: "emsdk-cache"
+
+      - name: Configure browser target
+        run: emcmake cmake -S web -B build/web -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build WebAssembly module
+        run: cmake --build build/web --parallel 2
+
+      - name: Verify browser artifacts
+        run: |
+          test -s build/web/dist/index.html
+          test -s build/web/dist/mk8dx_web.js
+          test -s build/web/dist/mk8dx_web.wasm
+
+      - name: Upload browser bootstrap
+        uses: actions/upload-artifact@v4
+        with:
+          name: mk8dx-lite-webassembly-bootstrap
+          path: build/web/dist/
+          if-no-files-found: error
+          retention-days: 7
