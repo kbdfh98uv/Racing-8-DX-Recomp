@@ -777,6 +777,23 @@ def recover_shared_switch(image, trace, executable, relocations, zero_extended):
     return targets if all(executable(t) for t in targets) else None
 
 
+def _switch_value_survives(ins, *regs):
+    # The unsigned guard has already been consumed. Do not cross a control
+    # transfer or infer the effects of unknown or multiple destinations.
+    op=ins['op'];o=ins['operands']
+    return ins['flow']=='next' and (_preserves_gprs(op,o) or
+                                    (_writes_rd(op,o) and o['rd'] not in regs))
+
+
+def _switch_preceding_step(trace, end, earliest, name, regs):
+    # Search at most two scheduled instructions between the proof steps.
+    for pos in range(end-1,max(earliest-1,end-4),-1):
+        ins=trace[pos]
+        if ins['op']==name:return pos
+        if not _switch_value_survives(ins,*regs):return None
+    return None
+
+
 def recover_interleaved_switch(image, trace, executable, relocations, address_before, zero_extended):
     """Guarded signed-word offset table with interleaved register scheduling.
 
@@ -804,8 +821,14 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     if guard['cond'] not in (2,8):return None
     count=cmp['imm']+(guard['cond']==8)
     if not 1<=count<=256:return None
-    if [i['op'] for i in trace[-3:]]!=['LDR','ADD_REG','BR']:return None
-    load,add,branch=(i['operands'] for i in trace[-3:])
+    if trace[-1]['op']!='BR':return None
+    branch=trace[-1]['operands']
+    add_pos=_switch_preceding_step(trace,len(trace)-1,guard_pos+2,'ADD_REG',(branch['rn'],))
+    if add_pos is None:return None
+    add=trace[add_pos]['operands']
+    load_pos=_switch_preceding_step(trace,add_pos,guard_pos+1,'LDR',(add['rn'],add['rm']))
+    if load_pos is None:return None
+    load=trace[load_pos]['operands']
     base=load['rn'];dest=load['rt']
     if (base==31 or dest in (31,base) or load['bytes']!=4 or
             not load['signed'] or load['width']!=64 or load.get('amount')!=2 or
@@ -818,7 +841,7 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     # True = proven zero-extended/bounded in all 64 bits.
     bounded={index:True if cmp['width']==64 else None}
     bases={};clobbered=set()
-    for ins in trace[guard_pos+1:-3]:
+    for ins in trace[guard_pos+1:load_pos]:
         op=ins['op'];o=ins['operands']
         if op=='B' or (ins['flow']=='next' and _preserves_gprs(op,o)):continue
         if ins['flow']!='next':return None

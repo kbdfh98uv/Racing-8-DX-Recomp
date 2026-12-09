@@ -746,6 +746,37 @@ class Phase9TargetTests(unittest.TestCase):
         im=make(words);im.relocations=[dict(target=4,type=1027,symbol_index=0,addend=0)]
         self.assertEqual(discover(im)['recovered_switches'],[])
 
+    def test_guarded_switch_tail_preserves_live_values(self):
+        before_add=(0x1e212020,0x9ac20842) # FCMP S1,S1; UDIV X2,X2,X2
+        before_branch=(0x1e232843,0xd2800022) # FADD S3,S2,S3; MOVZ X2,#1
+        def make(first=before_add,second=before_branch,flags='r'):
+            words=[0x7100081f,0x1e232840,0,0x90000001,0x2a0003e4,
+                   0x91040021,0xb8a47823,*first,0x8b010063,*second,0xd61f0060]
+            switch_pc=4*(len(words)-1)
+            cases=[switch_pc+4,switch_pc+12,switch_pc+20]
+            default_pc=switch_pc+28
+            words[2]=0x54000008|(((default_pc-8)//4)<<5)
+            words.extend((0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+                          0xd2800060,0xd65f03c0,0xd65f03c0))
+            raw=struct.pack('<'+'I'*len(words),*words)
+            table=struct.pack('<iii',*(pc-256 for pc in cases))
+            return (Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                     Segment('table',256,table,len(table),flags)]),
+                    [dict(pc=switch_pc,targets=cases)])
+        im,expected=make()
+        self.assertEqual(discover(im)['recovered_switches'],expected)
+        self.assertEqual(discover(im,extra_roots=(28,))['recovered_switches'],[])
+        im.relocations=[dict(target=40,type=1027,symbol_index=0,addend=0)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+        for first,second,flags in (
+                ((0x9ac20843,),before_branch,'r'), # UDIV changes loaded X3
+                ((0x9ac20841,),before_branch,'r'), # UDIV changes base X1
+                (before_add,(0x9e660043,),'r'), # FMOV X3,D2 replaces target
+                (before_add,before_branch+(0xd503201f,),'r'), # gap too long
+                (before_add,before_branch,'rw')):
+            with self.subTest(first=first,second=second,flags=flags):
+                self.assertEqual(discover(make(first,second,flags)[0])['recovered_switches'],[])
+
     def test_noncontiguous_guarded_switch(self):
         # CMP W0,#2; B.HI case1; B table; two unrelated words;
         # ADRP X1,0; MOV W4,W0; ADD X1,X1,#256;

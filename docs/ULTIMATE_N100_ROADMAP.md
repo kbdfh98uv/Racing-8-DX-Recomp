@@ -129,6 +129,20 @@ unlowered counts and the four incomplete modules were unchanged. A native
 synthetic fixture followed all three legal table entries and took the
 default branch for two out-of-range unsigned indices.
 
+For a signed-word table, the final load, address addition and indirect
+branch can now have up to two intervening instructions between each
+pair. Only the registers still needed by the next step must survive.
+Unknown effects, clobbers of live values, alternate entries, writable
+tables and relocations remain disqualifying.
+
+The next identical-input audit proved 185 new tables and left one former
+SDK table unresolved, for a net 184 additional tables (57 main, 58 subsdk0,
+69 sdk). It reached 38,314 more supported instruction slots and exposed
+121 more unresolved static destinations (66,664 total). Unknown and
+unlowered counts and the four incomplete modules did not change. A native
+synthetic check exercised three table entries and two guard failures; the
+regression tests also reject live clobbers, excess gaps and alternate roots.
+
 #### Audit memory
 
 The offline audit now keeps reached instructions in fixed-field records

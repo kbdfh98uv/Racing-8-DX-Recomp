@@ -177,7 +177,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     recovered={}; recovered_tables={}; recovered_sets={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
-        for count in (5,6,7,8,9,10,11):
+        for count in range(5,17):
             pcs=list(range(pc-4*(count-1),pc+1,4))
             # All supported guarded switches start at the compare.
             if pcs[0] not in seen or seen[pcs[0]]['op']!='SUBS':continue
