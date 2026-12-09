@@ -16,6 +16,8 @@ target_link_libraries(kartrecomp_build PUBLIC Qt6::Core ZLIB::ZLIB)
 target_include_directories(kartrecomp_build PUBLIC src)
 
 # Keep both frontends on the same validated feature implementation. Only the presentation mode differs.
+set(KARTRECOMP_RELEASE_TAG "v0.2.5b" CACHE STRING "Release tag this build belongs to (v0.2.5b, BETA-0.2.5-7; the updater compares it with the release tags)")
+
 set(KARTRECOMP_LAUNCHER_SOURCES
     src/main.cpp
     src/ini_file.h
@@ -50,7 +52,7 @@ qt_add_executable(mk8dx-lite ${KARTRECOMP_LAUNCHER_SOURCES})
 
 foreach(frontend IN ITEMS kartrecomp mk8dx-lite)
     target_link_libraries(${frontend} PRIVATE Qt6::Widgets Qt6::Network ZLIB::ZLIB kartrecomp_build)
-    target_compile_definitions(${frontend} PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}" PROJECT_RELEASE_TAG="${KARTRECOMP_RELEASE_TAG}")
+    target_compile_definitions(${frontend} PRIVATE PROJECT_VERSION_STRING=\"${PROJECT_VERSION}\" PROJECT_RELEASE_TAG=\"${KARTRECOMP_RELEASE_TAG}\")
     set_target_properties(${frontend} PROPERTIES WIN32_EXECUTABLE ON)
     if(MSVC)
         target_compile_options(${frontend} PRIVATE /W4 /utf-8)
@@ -83,8 +85,6 @@ if(TARGET Qt6::lrelease)
     qt_add_resources(mk8dx-lite "mk8dx_lite_i18n" PREFIX "/i18n" BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES ${MK8DX_LITE_QM} ${KARTRECOMP_QT_QM})
 endif()
 
-# The launcher's own release tag, for the updater's order.
-set(KARTRECOMP_RELEASE_TAG "v0.2.5b" CACHE STRING "Release tag this build belongs to (v0.2.5b, BETA-0.2.5-7; the updater compares it with the release tags)")
 
 add_executable(kartrecomp-build src/build_cli.cpp)
 target_link_libraries(kartrecomp-build PRIVATE kartrecomp_build)
