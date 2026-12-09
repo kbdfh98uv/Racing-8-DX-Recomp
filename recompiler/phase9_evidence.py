@@ -153,12 +153,14 @@ def structural_text_evidence(image, graph, guest_cpu=None):
             op=ins['op'] if decoded else None
             enc=ins['operands'].get('encoding_class') if decoded and op=='UNSUPPORTED' else None
             if decoded:ins=next(instructions,None)
-            if decoded and op!='UNSUPPORTED' and pc not in structural:continue
+            if decoded and op not in ('UNSUPPORTED','HOSTED_UNDEFINED') and pc not in structural:continue
             state='not-decoded' if not decoded else 'unlowered' if enc else 'unknown' if op=='UNSUPPORTED' else 'supported'
             uncovered+=not decoded;unsupported+=op=='UNSUPPORTED'
             role=structural.get(pc)
             if role is None and not decoded and word==0:role='zero-fill-candidate'
             evidence=enc or exception_encoding(word,guest_cpu)
+            # Terminal hosted faults are native entries, not normal semantics.
+            # Keep their architectural evidence visible even without a data role.
             counts[(state,role or 'none',evidence or 'none')]+=1
             findings.append(dict(pc=pc,word=word,state=state,structural_role=role,
                                  encoding=evidence))

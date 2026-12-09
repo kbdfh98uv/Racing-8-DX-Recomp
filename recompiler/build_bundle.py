@@ -42,9 +42,11 @@ def read_module(path):
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
-          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False):
+          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
+    require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
+    require(not hosted_system or candidate is None,'hosted system is experimental only')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
     require(not abi_switch_roots or embedded_roots,'ABI switch candidates require embedded roots')
     require(not full_text_candidates or embedded_roots,'full text candidates require embedded roots')
@@ -148,7 +150,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             with c.open('w',encoding='utf-8',newline='\n') as stream:
                 _,graph=generate(im,seeds,production_candidate=candidate is not None,
                                  local_chains=profile=='n100',max_instructions=max_instructions,
-                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates)
+                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system)
             if candidate is not None:candidate_features|=graph['candidate_required_features']
             translated,blocks=len(graph['instructions']),len(graph['blocks'])
             entry=im.entry
@@ -185,6 +187,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         if embedded_roots:manifest['embedded_roots']=True
         if abi_switch_roots:manifest['abi_switch_roots']=True
         if full_text_candidates:manifest['full_text_candidates']=True
+        if hosted_system:manifest['hosted_system']=True
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
         if initial_root_report is not None:manifest['relocation_roots']=initial_root_report
         report_name='bundle.experimental.json'
@@ -225,6 +228,7 @@ def main():
     p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit guest cache type')
     p.add_argument('--abi-switch-roots',action='store_true',help='include independent ABI-hypothesis switch entries in the native dispatcher; no edge proof')
     p.add_argument('--full-text-candidates',action='store_true',help='compile all decoder-supported aligned text entries, without claiming runtime reachability')
+    p.add_argument('--hosted-system',action='store_true',help='experimental coherent RAM and terminal undefined-instruction model; not production')
     a=p.parse_args()
     try:
         roots={}
@@ -242,7 +246,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

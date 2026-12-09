@@ -87,6 +87,17 @@ struct Memory {
 API uint64_t kart_experimental_cntpct_v1(void* user){
     return static_cast<Memory*>(user)->guest_ticks();
 }
+// All guest memory operations complete synchronously in ordinary coherent
+// host RAM, with immutable text and no asynchronous devices or guest JIT.
+// Cache maintenance does not flush host code or invent an MMIO operation.
+API unsigned kart_experimental_system_v1(void* user,unsigned op,uint64_t addr){
+    if(!user||op<1||op>6)return 0;
+    auto& m=*static_cast<Memory*>(user);
+    if(op>=4&&!m.allowed(addr,1,1))return 0;
+    if(op<4&&addr)return 0;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return 1;
+}
 static uint64_t Load(void* user,uint64_t addr,uint32_t len){
     auto& m=*static_cast<Memory*>(user);uint64_t value=0;
     if(!m.allowed(addr,len,1)){m.ctx->halted=2;return 0;}
@@ -180,7 +191,7 @@ API unsigned kart_experimental_lse_v1(void* user,uint64_t addr,uint32_t len,
 }
 static void ClearExclusive(void* user){static_cast<Memory*>(user)->reservation_size=0;}
 // 0 budget consumed, 1 explicit return, 2 SVC, 3 guest fault,
-// 4 missing native target, 5 invalid setup, 6 no progress.
+// 4 missing native target, 5 invalid setup, 6 no progress, 10 undefined instruction.
 static bool Setup(AotDispatch& dispatch,const NativeModule* modules,size_t count,
     unsigned expected,const Region* regions,size_t region_count,
     uint8_t* bytes,uint64_t base,uint64_t size,uint64_t return_pc) {
@@ -199,6 +210,11 @@ static bool Setup(AotDispatch& dispatch,const NativeModule* modules,size_t count
         const auto& m=modules[i];
         if(m.begin<base||m.size>size||m.begin-base>size-m.size||
            (return_pc>=m.begin&&return_pc-m.begin<m.size))return false;
+        // A compiled entry must never be backed by guest-writable memory.
+        for(size_t j=0;j<region_count;++j){
+            const auto& r=regions[j];
+            if((r.permissions&2)&&m.begin<r.begin+r.size&&r.begin<m.begin+m.size)return false;
+        }
         entries[i]={m.slot,m.begin,m.size,m.lookup,m.slice};
     }
     return dispatch.Configure(static_cast<AotDispatch::ModuleMask>(expected),
@@ -220,7 +236,7 @@ API int kart_experimental_run(const NativeModule* modules,size_t count,
     ctx->host_mem=&host;
     int result=0;
     for(;;){
-        if(ctx->halted){result=3;break;}
+        if(ctx->halted){result=ctx->halted==3?10:3;break;}
         if(ctx->pending_svc!=UINT64_MAX){result=2;break;}
         if(ctx->pc==return_pc){result=1;break;}
         if(!ctx->chain_budget)break;
@@ -347,7 +363,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
         auto& t=scheduler.threads[i];auto& c=t.context;
         c.chain_budget=std::min(remaining,quantum);
         while(c.chain_budget>0&&t.state==S::State::Runnable){
-            if(c.halted)return finish(3);
+            if(c.halted)return finish(c.halted==3?10:3);
             if(c.pending_svc!=UINT64_MAX){
                 memory.reservation_size=0;
                 const auto service=handle_service(i);
@@ -364,7 +380,7 @@ API int kart_experimental_process(const NativeModule* modules,size_t count,
             target.slice(&c);c.host_mem=nullptr;
             if(c.chain_budget>=old||c.chain_budget<0)return finish(6);
             remaining-=old-c.chain_budget;
-            if(c.halted)return finish(3);
+            if(c.halted)return finish(c.halted==3?10:3);
             // Handle a trap even when it used the last instruction of a slice.
             if(c.pending_svc!=UINT64_MAX){
                 memory.reservation_size=0;

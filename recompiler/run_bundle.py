@@ -137,6 +137,12 @@ class Bundle:
                 callback=C.cast(self.runner.kart_experimental_cntpct_v1,P)
                 require(bind(lib,'kart_aot_experimental_cntpct_v1',C.c_uint,[C.c_uint,P])(1,callback)==1,
                         'CNTPCT callback negotiation failed')
+            if hasattr(lib,'kart_aot_experimental_system_v1'):
+                require(manifest.get('hosted_system') is True and hasattr(self.runner,'kart_experimental_system_v1'),
+                        'runner lacks negotiated hosted system support')
+                callback=C.cast(self.runner.kart_experimental_system_v1,P)
+                require(bind(lib,'kart_aot_experimental_system_v1',C.c_uint,[C.c_uint,P])(1,callback)==1,
+                        'hosted system callback negotiation failed')
             bind(lib,'recomp_image_set_base',None,[U64T])(m.bias)
             require(bind(lib,'recomp_image_entry',U64T,[])()==m.image.entry,'native entry mismatch')
             code=[s for s in m.image.segments if 'x' in s.flags]

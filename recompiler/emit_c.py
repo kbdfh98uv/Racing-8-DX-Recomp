@@ -15,7 +15,7 @@ import shutil
 from inspect_image import parse, require, ImageError, LIMIT
 from cfg import DEFAULT_MAX_INSTRUCTIONS, discover
 from aarch64 import MASK
-from flow_decode import GUEST_CTR_EL0
+from flow_decode import GUEST_CTR_EL0, HOSTED_SYSTEM_OPS
 
 CANDIDATE_BASE_FEATURES=3  # FM1 | GG1
 CANDIDATE_COUNTER1=1<<5
@@ -368,6 +368,13 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
                 out.append(wr(o['rs'],'status',32))
     elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
     elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
+    elif op in HOSTED_SYSTEM_OPS:
+        require(not production_candidate,'hosted system operations have no production contract')
+        address=reg(o['rt']) if 'rt' in o else '0'
+        out.append(f'if(!aot_hosted_system(c,system_host,{HOSTED_SYSTEM_OPS[op]},{address})){{return;}};')
+    elif op=='HOSTED_UNDEFINED':
+        require(not production_candidate,'hosted undefined stop has no production contract')
+        return 'c->halted=3;return;'
     elif op=='MRS_CTR_EL0':
         require(guest_cpu in GUEST_CTR_EL0,'CTR_EL0 requires an explicit guest CPU profile')
         out.append(wr(o['rt'],u(GUEST_CTR_EL0[guest_cpu])))
@@ -612,14 +619,15 @@ def _guard_index(instructions):
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
-             compact_graph=False, source_stream=None, abi_switch_roots=False, full_text_candidates=False):
+             compact_graph=False, source_stream=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
     """Return native source and graph, or write source to a supplied text stream.
 
     The caller owns and closes the stream. Bundle builds can discard partial
     output on error; guards and dispatch tables are identical in both modes.
     """
+    require(not (production_candidate and hosted_system),'hosted system is experimental only')
     graph=discover(image,max_instructions=max_instructions,extra_roots=roots,
-                   guest_cpu=guest_cpu,compact_records=compact_graph,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates)
+                   guest_cpu=guest_cpu,compact_records=compact_graph,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system)
     instructions=graph['instructions']
     if graph['unsupported']:
         bad=(i for i in instructions if i['op']=='UNSUPPORTED')
@@ -634,6 +642,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
           'static unsigned guard_enabled, guard_host_v2;',
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
     ops={ins['op'] for ins in instructions}
+    has_system=bool(ops&HOSTED_SYSTEM_OPS.keys())
+    if has_system:code.append('static AotSystemCallback system_host;')
     has_lse=bool(ops&{'LSE_RMW','LSE_CAS'})
     require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
     if has_lse:code.append('static AotLseCallback lse_host;')
@@ -750,6 +760,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
            '        Block b=recomp_image_lookup(c->pc);if(!b)return;',
            '        b(raw);',
            '    }','}']
+    if has_system:
+        code.append('API unsigned kart_aot_experimental_system_v1(unsigned version,AotSystemCallback callback){system_host=version==1?callback:NULL;return system_host!=NULL;}')
     if has_lse:
         code.append('API unsigned kart_aot_experimental_lse_v1(unsigned version,AotLseCallback callback){lse_host=version==1?callback:NULL;return lse_host!=NULL;}')
     if has_cntpct:

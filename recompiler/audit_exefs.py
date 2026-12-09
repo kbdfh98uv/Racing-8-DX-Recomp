@@ -361,8 +361,9 @@ def annotate_unknown_context(graph, ranges, relocations):
             if len(sample)<8:sample.append(dict(pc=pc,read_width=width,byte_offset=target-start))
 
 
-def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False, dossier=None, abi_switch_roots=False, full_text_candidates=False):
+def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False, dossier=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
+    require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
     require(not embedded_landing_pads or root_index is not None,
             'embedded landing pads require an external FDE index for comparison')
     require(not embedded_roots or (root_index is None and root_policy=='fde'),
@@ -421,7 +422,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 pad_candidates=set(embedded['landing_pads'])
                 added_pad_roots=len(pad_candidates-roots-({im.entry} if seed_entry else set()))
                 roots.update(pad_candidates)
-            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu,compact_records=True,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates)
+            graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu,compact_records=True,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system)
             coverage=coverage_summary(im,graph)
             unknown=graph['unknown_evidence']
             annotate_unknown_context(graph,
@@ -528,6 +529,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
     if embedded_roots:report['embedded_roots']=True
     if abi_switch_roots:report['abi_switch_roots']=True
     if full_text_candidates:report['full_text_candidates']=True
+    if hosted_system:report['hosted_system']=True
     if seed_counts is not None:
         report['relocation_roots']=dict(policy=relocation_roots,counts=seed_counts,
                                        provenance='initial-pointers-not-proven-dynamic-edges')
@@ -581,6 +583,7 @@ def main():
     p.add_argument('--dossier',type=Path,help='private full ExeFS dossier ZIP: compare byte-validated edges against strict graph')
     p.add_argument('--abi-switch-roots',action='store_true',help='seed independent candidate switch entries under an AAPCS64 hypothesis; never certify those edges')
     p.add_argument('--full-text-candidates',action='store_true',help='cover all decoder-supported aligned text addresses as independent candidates, not certified runtime edges')
+    p.add_argument('--hosted-system',action='store_true',help='experimental coherent RAM and terminal undefined-instruction model; not production')
     a=p.parse_args()
     if a.dossier and not a.embedded_roots:p.error('--dossier requires --embedded-roots')
     if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
@@ -588,7 +591,7 @@ def main():
     if a.embedded_landing_pads and a.root_index is None:p.error('--embedded-landing-pads requires --root-index')
     try:
         result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry,guest_cpu=a.guest_cpu,
-                     embedded_landing_pads=a.embedded_landing_pads,embedded_roots=a.embedded_roots,dossier=a.dossier,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates)
+                     embedded_landing_pads=a.embedded_landing_pads,embedded_roots=a.embedded_roots,dossier=a.dossier,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system)
         write_report(result,sys.stdout)
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')

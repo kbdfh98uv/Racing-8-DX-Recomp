@@ -40,6 +40,14 @@ _Static_assert(offsetof(GuestContext,host_mem)==832,"ABI6 host memory");
 _Static_assert(offsetof(GuestContext,chain_budget)==864,"ABI6 budget");
 typedef void (*Block)(void*);
 typedef uint64_t (*AotCntpctCallback)(void*);
+/* Experimental coherent ordinary RAM model only. No production ABI change. */
+typedef unsigned (*AotSystemCallback)(void*,unsigned,uint64_t);
+static inline int aot_hosted_system(GuestContext*c,AotSystemCallback callback,unsigned op,uint64_t addr){
+    if(!callback||!c->host_mem){c->halted=2;return 0;}
+    void* user;memcpy(&user,c->host_mem,sizeof user);
+    if(!callback(user,op,addr)||c->halted){if(!c->halted)c->halted=2;return 0;}
+    return 1;
+}
 static inline int aot_read_cntpct(GuestContext*c,AotCntpctCallback read,uint64_t*out) {
     if(!read||!c->host_mem){c->halted=2;return 0;}
     // Only the existing prefix is read. The separately negotiated function

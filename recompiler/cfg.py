@@ -285,10 +285,11 @@ def _dense_predecessors(edges, base, slots):
     return _DensePredecessorIndex(base,single,joins)
 
 
-def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False, abi_switch_roots=False, full_text_candidates=False):
+def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
     require(max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
-    decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
+    require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
+    decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu,hosted_system=hosted_system)
     if compact_records:decode_word=_AuditDecoder(decode_word)
     executable=[(s.va,s.va+len(s.data)-4,s.data) for s in image.segments
                 if 'x' in s.flags and len(s.data)>=4]
