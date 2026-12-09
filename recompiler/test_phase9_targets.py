@@ -67,6 +67,33 @@ class Phase9TargetTests(unittest.TestCase):
                     self.assertFalse(c.halted)
                     self.assertEqual(bool(lib.recomp_image_lookup(base+target)),expected)
 
+    def test_switch_index_alias_before_compare_and_scheduled_guard_writes(self):
+        # W4 is copied before CMP W0. Both incoming paths to the compare
+        # preserve it, but an inserted independent write can invalidate it.
+        words=[0x2a0003e4,0xb4000045,0xd503201f,0x90000001,0x91040021,
+               0x7100081f,0xd503201f,0x54000168,0xb8a47823,0x8b010063,
+               0xd61f0060,0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+               0xd2800060,0xd65f03c0,0xd503201f,0xd65f03c0]
+        # B.HI from 28 to 72; table targets 44,52,60.
+        targets=[44,52,60]
+        def make(ws=words,flags='r'):
+            raw=struct.pack('<'+'I'*len(ws),*ws)
+            table=struct.pack('<iii',*(pc-256 for pc in targets))
+            return Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                  Segment('table',256,table,len(table),flags)])
+        want=[dict(pc=40,targets=targets)]
+        self.assertEqual(discover(make())['recovered_switches'],want)
+        self.assertFalse(discover(make(),extra_roots=(8,))['recovered_switches'])
+        self.assertFalse(discover(make(flags='rw'))['recovered_switches'])
+        for pos,word in ((0,0xaa0003e4), # X copy does not prove zero-extension
+                         (2,0xd2800024), # one incoming arm clobbers alias
+                         (2,0xd2800020), # one arm changes compared value
+                         (6,0xd2800024), # pre-guard alias clobber
+                         (6,0xd2800021)): # pre-guard table base clobber
+            bad=words.copy();bad[pos]=word
+            with self.subTest(pos=pos,word=hex(word)):
+                self.assertFalse(discover(make(bad))['recovered_switches'])
+
     def test_new_fallthrough_classes_keep_lowering_blocked(self):
         for word,name in ((0x4c408fe0,'LD2_SP'),
                           (0x4c4083e0,'LD2_SP'),

@@ -18,7 +18,7 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
                              closed_branch_region, indirect_origin, inline_link_prefix,
                              prove_zero_extended_before, recover_shared_switch, prove_address_set_before,
                              recover_interleaved_switch, SWITCH_TRACE_LIMIT, SWITCH_SCHEDULE_LIMIT,
-                             _switch_value_survives)
+                             _switch_value_survives, prove_low_word_alias_before)
 
 # Per-module budget: the retail MAIN exceeds two million aligned words.
 DEFAULT_MAX_INSTRUCTIONS=4_000_000
@@ -380,7 +380,8 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             if targets is not None:return targets
             targets=recover_interleaved_switch(image,[seen[p] for p in pcs],executable_pc,relocations,
                 lambda reg:address_at(pcs[0],reg),
-                lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
+                lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations),
+                alias_before=lambda reg,index:prove_low_word_alias_before(pcs[0],reg,index,seen,predecessors,roots,relocations))
             if targets is not None:return targets
         # Long scheduled or nonadjacent switch paths. Screen the local tail
         # before walking the exact unique-predecessor chain. The screen does
@@ -414,7 +415,8 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 ordered=[seen[p] for p in reversed(trace)]
                 targets=recover_interleaved_switch(image,ordered,executable_pc,relocations,
                     lambda reg:address_at(cur,reg),
-                    lambda reg:prove_zero_extended_before(cur,reg,seen,predecessors,roots,relocations=relocations))
+                    lambda reg:prove_zero_extended_before(cur,reg,seen,predecessors,roots,relocations=relocations),
+                    alias_before=lambda reg,index:prove_low_word_alias_before(cur,reg,index,seen,predecessors,roots,relocations))
                 if targets is not None:return targets
         return None
     def indirect_target(pc, predecessors):

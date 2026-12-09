@@ -844,7 +844,43 @@ def _switch_preceding_step(trace, end, earliest, matches, survives):
     return None
 
 
-def recover_interleaved_switch(image, trace, executable, relocations, address_before, zero_extended):
+def prove_low_word_alias_before(pc, alias, index, seen, predecessors, roots,
+                                relocations, budget=128):
+    """Prove low-word equality at the comparison across every known path.
+
+    True means the alias is also zero-extended; False means only the low
+    word is proved; None means no proof. Do not cross calls, roots, writes
+    to the compared register, or an unknown register effect.
+    """
+    if alias==index or alias==31 or index==31:return None
+    pending=[pc];visited=set();wide=True;proved=False;work=0
+    while pending:
+        at=pending.pop()
+        if at in visited:continue
+        if at in roots or len(visited)>=budget:return None
+        visited.add(at);parents=predecessors.get(at,())
+        if not parents:return None
+        for prev in parents:
+            work+=1
+            if work>budget or relocations.overlap(prev,4):return None
+            ins=seen[prev];op=ins['op'];o=ins['operands']
+            if _writes_rd(op,o) and o['rd']==alias:
+                copy=(op=='ORR_REG' and o['rn']==31 and o['rm']==index and
+                      not o['invert'] and not o['shift'] and not o['amount'])
+                low_mask=(op=='AND_IMM' and o['rn']==index and o['imm']==0xffffffff)
+                low_extract=(op=='UBFM' and o['rn']==index and o['r']==0 and o['s']==31)
+                if not (copy or low_mask or low_extract):return None
+                wide=wide and (o['width']==32 or low_mask or low_extract)
+                proved=True;continue
+            if op in ('B','B.cond','CBZ','CBNZ','TBZ','TBNZ'):
+                pending.append(prev);continue
+            if not _switch_value_survives(ins,alias,index):return None
+            pending.append(prev)
+    return wide if proved else None
+
+
+def recover_interleaved_switch(image, trace, executable, relocations, address_before, zero_extended,
+                               *, alias_before=None):
     """Guarded signed-word or compact unsigned table with scheduled gaps.
 
     Model only image-relative bases and aliases of the compared index. No
@@ -912,7 +948,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     # True = proven zero-extended/bounded in all 64 bits.
     bounded={index:True if cmp['width']==64 else None}
     bases={};clobbered=set()
-    for ins in trace[guard_pos+1:load_pos]:
+    def inherited_bound(reg):
+        if reg not in bounded and reg not in clobbered and alias_before is not None:
+            wide=alias_before(reg,index)
+            if wide is not None:
+                bounded[reg]=True if wide or cmp['width']==64 else None
+        return reg in bounded
+    # Track writes between CMP and its guard too: a scheduled instruction
+    # can replace an inherited base or alias without touching NZCV.
+    for ins in trace[1:guard_pos]+trace[guard_pos+1:load_pos]:
         op=ins['op'];o=ins['operands']
         if op=='B' or (ins['flow']=='next' and _preserves_gprs(op,o)):continue
         if ins['flow']!='next':return None
@@ -935,15 +979,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
         elif (op=='ORR_REG' and o['rn']==31 and not o['invert'] and
               not o['amount'] and not o['shift']):
             source=o['rm']
-            if source in bounded:
+            if inherited_bound(source):
                 is_bounded=True;wide=True if o['width']==32 else bounded[source]
             if o['width']==64 and source in bases:addr=bases[source]
-        elif (op=='AND_IMM' and o['rn'] in bounded and
+        elif (op=='AND_IMM' and inherited_bound(o['rn']) and
               (o['width']==32 or o['imm']<=0xffffffff or bounded[o['rn']] is True)):
             # Bit masking cannot increase a nonnegative bounded index.
             # A W write or low-32 mask also establishes full-width bounds.
             is_bounded=True;wide=True
-        elif (op=='UBFM' and o['rn'] in bounded and o['r']==0 and
+        elif (op=='UBFM' and inherited_bound(o['rn']) and o['r']==0 and
               (o['width']==32 or o['s']<=31 or bounded[o['rn']] is True)):
             # UBFX/UXTW with lsb=0 is a low-bit mask, not a rotation.
             is_bounded=True;wide=True
@@ -951,7 +995,7 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
         if addr is not None:bases[rd]=addr
         if is_bounded:bounded[rd]=wide
     reg=load.get('rm')
-    if reg not in bounded:return None
+    if not inherited_bound(reg):return None
     if load['option'] in (3,7) and bounded[reg] is not True and not zero_extended(index):return None
     def known_base(reg):
         if reg in bases:return bases[reg]
