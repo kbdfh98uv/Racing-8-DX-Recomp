@@ -94,6 +94,42 @@ class Phase9TargetTests(unittest.TestCase):
             with self.subTest(pos=pos,word=hex(word)):
                 self.assertFalse(discover(make(bad))['recovered_switches'])
 
+    def test_full_text_native_entry_envelope(self):
+        # Indirect entry is not statically resolved. Both supported gap
+        # words get exact native entries, but unknown words remain absent.
+        im=fixture([0xd61f0000,0xd2800541,0xd65f03c0,0xffffffff,0])
+        ordinary=discover(im)
+        self.assertEqual(len(ordinary['instructions']),1)
+        g=discover(im,full_text_candidates=True)
+        self.assertFalse(g['complete'])
+        self.assertEqual(g['full_text_candidates'],dict(aligned_slots=5,added_roots=[4,8],
+            remaining_nonlowerable={'UDF':1,'unknown-or-data':1},missing_lowerable_slots=0,
+            provenance='decoder-supported-address-envelope-not-runtime-reachability'))
+        self.assertIn(dict(pc=0,kind='indirect',target=None),g['unresolved'])
+        self.assertEqual(coverage_summary(im,g)['unclassified_slots'],2)
+        with self.assertRaisesRegex(ImageError,'scan budget'):
+            discover(im,max_instructions=3,full_text_candidates=True)
+        # A candidate path that actually reaches unsupported bytes still
+        # blocks generation. No stubs, fallback, or silent instruction skip.
+        bad=fixture([0xd61f0000,0xd503201f,0xffffffff])
+        with self.assertRaises(ImageError):generate(bad,full_text_candidates=True)
+        import ctypes as C, tempfile, shutil
+        from pathlib import Path
+        from test_emit_c import Context
+        from test_native_performance import compile_source
+        code,_=generate(im,full_text_candidates=True,local_chains=True)
+        for cc in ('gcc','clang'):
+            if not shutil.which(cc):continue
+            with tempfile.TemporaryDirectory() as tmp:
+                lib=compile_source(Path(tmp),cc,code,'envelope.so')
+                base=0x10000;lib.recomp_image_set_base(base)
+                for off,valid in ((0,True),(4,True),(8,True),(12,False),(16,False),(20,False),(5,False)):
+                    self.assertEqual(bool(lib.recomp_image_lookup(base+off)),valid)
+                c=Context();c.pc=base;c.x[0]=base+4;c.x[30]=base+20
+                c.pending_svc=(1<<64)-1;c.chain_budget=3
+                lib.recomp_image_run_slice(C.byref(c))
+                self.assertEqual((c.x[1],c.pc,c.chain_budget,c.halted),(42,base+20,0,0))
+
     def test_new_fallthrough_classes_keep_lowering_blocked(self):
         for word,name in ((0x4c408fe0,'LD2_SP'),
                           (0x4c4083e0,'LD2_SP'),

@@ -54,6 +54,27 @@ class BundleTest(unittest.TestCase):
             self.assertFalse((candidate/'module.json').exists())
             self.assertFalse((candidate/'module.pending.json').exists())
 
+    def test_full_text_and_abi_candidate_options_preserve_manifest_guards(self):
+        from audit_exefs import audit
+        from test_audit_exefs import nso_with_exception_landing_pad
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);src=root/'exefs';src.mkdir();out=root/'native'
+            (src/'main').write_bytes(nso_with_exception_landing_pad())
+            with self.assertRaisesRegex(ImageError,'full text candidates require embedded roots'):
+                build(src,out,full_text_candidates=True)
+            with self.assertRaisesRegex(ImageError,'ABI switch candidates require embedded roots'):
+                build(src,out,abi_switch_roots=True)
+            manifest=build(src,out,embedded_roots=True,abi_switch_roots=True,full_text_candidates=True)
+            self.assertTrue(manifest['abi_switch_roots'] and manifest['full_text_candidates'])
+            self.assertFalse(manifest['engine_compatible'] or manifest['coverage_complete'])
+            report=json.loads((out/'main'/'image.json').read_text())
+            self.assertEqual(report['full_text_candidates']['missing_lowerable_slots'],0)
+            self.assertEqual(report['full_text_candidates']['remaining_nonlowerable'],{'UDF':1})
+            self.assertEqual(report['abi_switch_candidates']['sites'],[])
+            checked=audit(src,embedded_roots=True,abi_switch_roots=True,full_text_candidates=True,strict_cfg=True)
+            self.assertFalse(checked['production_ready'] or checked['coverage_complete'])
+            self.assertEqual(checked['modules'][0]['full_text_candidates'],report['full_text_candidates'])
+
     def test_stream_write_failure_removes_partial_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir();out=root/'partial'

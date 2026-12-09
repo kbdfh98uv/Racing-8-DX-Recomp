@@ -13,6 +13,7 @@ from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
 from aarch64 import Instruction, MASK
 from flow_decode import GUEST_CTR_EL0, decode_for_cfg as decode
+from phase9_evidence import exception_encoding
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
                              closed_branch_region, indirect_origin, inline_link_prefix,
@@ -284,7 +285,7 @@ def _dense_predecessors(edges, base, slots):
     return _DensePredecessorIndex(base,single,joins)
 
 
-def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False, abi_switch_roots=False):
+def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False, abi_switch_roots=False, full_text_candidates=False):
     require(max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
@@ -351,6 +352,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     # Repeat reachability as new proven indirect destinations appear.
     recovered={}; recovered_tables={}; recovered_sets={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
     abi_candidates={}; abi_added_roots=set(); abi_rounds=0
+    text_scanned=False; text_roots=set(); text_rejected={}
     def switch_targets(pc, predecessors, *, abi_candidate=False):
         def address_at(at, reg):
             return prove_address_before(at,reg,seen,predecessors,roots,relocations=relocations,
@@ -532,6 +534,30 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                     if target not in seen and target not in queued:
                         queue.append(target);queued.add(target)
                 added=True
+        if not added and full_text_candidates and not text_scanned:
+            # Finite native entry envelope for every aligned file-backed
+            # word the current decoder can lower. This is intentionally a
+            # superset of reachable code; do not infer code/data identity or
+            # add a certified indirect edge from an encoding alone.
+            slots=sum(max(0,(last-((start+3)&~3))//4+1)
+                      for start,last,_ in executable)
+            require(slots<=max_instructions,'full text candidate scan budget exhausted')
+            text_scanned=True
+            for start,last,_ in executable:
+                for target in range((start+3)&~3,last+1,4):
+                    if target in seen:continue
+                    word=fetch_word(target);ins=decode_word(word,target)
+                    if ins.op=='UNSUPPORTED':
+                        category=(ins.operands.get('encoding_class') or
+                                  exception_encoding(word,guest_cpu) or 'unknown-or-data')
+                        text_rejected[target]=category
+                    else:text_roots.add(target)
+            require(len(roots)+len(text_roots-roots)<=max_instructions,'CFG root budget exhausted')
+            roots.update(text_roots);leaders.update(text_roots)
+            for target in sorted(text_roots):
+                if target not in queued:
+                    queue.append(target);queued.add(target)
+            added=bool(text_roots)
         if not added:break
     # Preserve code discovered through a withdrawn edge, but treat its
     # destination as an independent possible entry. Other proofs must not
@@ -647,6 +673,16 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 indirect_origin_counts=dict(sorted(origins.items())),
                 complete=False, # Indirect targets and code/data classification not yet recovered.
                 unsupported=unsupported_count)
+    if full_text_candidates:
+        from collections import Counter
+        require(text_scanned and all(pc in seen for pc in text_roots),
+                'full text candidate entries missing')
+        remaining=Counter(kind for pc,kind in text_rejected.items() if pc not in seen)
+        slots=sum(max(0,(last-((start+3)&~3))//4+1) for start,last,_ in executable)
+        require(sum(remaining.values())==slots-len(seen),'full text envelope accounting mismatch')
+        graph['full_text_candidates']=dict(aligned_slots=slots,added_roots=sorted(text_roots),
+            remaining_nonlowerable=dict(sorted(remaining.items())),
+            missing_lowerable_slots=0,provenance='decoder-supported-address-envelope-not-runtime-reachability')
     if abi_switch_roots:
         graph['abi_switch_candidates']=dict(sites=[dict(pc=pc,targets=targets)
                     for pc,targets in sorted(abi_candidates.items())],
