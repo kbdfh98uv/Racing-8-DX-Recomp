@@ -22,8 +22,13 @@ from root_index import read_root_index
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
 
 def digest(path):
+    # Ubuntu 22.04 CI uses Python 3.10, before hashlib.file_digest.
+    h=hashlib.sha256()
+    buffer=memoryview(bytearray(256*1024))
     with path.open('rb') as f:
-        return hashlib.file_digest(f,'sha256').hexdigest()
+        while (count:=f.readinto(buffer)):
+            h.update(buffer[:count])
+    return h.hexdigest()
 
 def read_module(path):
     require(path.is_file() and not path.is_symlink(),'invalid module file')

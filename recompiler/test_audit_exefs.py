@@ -10,7 +10,76 @@ import unittest
 from audit_exefs import audit
 from test_inspect_image import nso
 
+def nso_with_exception_landing_pad(landing=8):
+    # Original synthetic image: normal entry returns without entering the
+    # second basic block, which is referenced only by its embedded LSDA.
+    raw=bytearray(nso())
+    text=struct.pack('<6I',0x14000002,0x1000,0xd2800540,0xd65f03c0,0xd2800580,0xd65f03c0)
+    raw[0x100:0x110]=text
+    for off,val in ((0x18,len(text)),(0x60,len(text)),(0x20,0x118),(0x30,0x218)):
+        struct.pack_into('<I',raw,off,val)
+    raw[0xa0:0xc0]=hashlib.sha256(text).digest()
+    ro=bytearray(raw[0x118:0x218])
+    struct.pack_into('<ii',ro,16,0x90,0xa4)
+    struct.pack_into('<4sIIii',ro,0x90,b'\x01\x1b\x03\x3b',0xa8-0x94,1,8-0x1090,0xc8-0x90)
+    struct.pack_into('<II',ro,0xa8,28,0)
+    ro[0xb0:0xbb]=b'\x01zPLR\0\x01\x7c\x1e\x0b\x9c'
+    ro[0xc3:0xc5]=b'\x1c\x1b'
+    struct.pack_into('<IIiiBq',ro,0xc8,21,0xcc-0xa8,8-0x10d0,16,8,0xe8-0xd9)
+    ro[0xe8:0xed]=b'\xff\x9c\x0f\x03\x0d'
+    struct.pack_into('<IIIB',ro,0xed,0,4,landing,0)
+    raw[0x118:0x218]=ro
+    raw[0xc0:0xe0]=hashlib.sha256(ro).digest()
+    return bytes(raw)
+
+
 class AuditTests(unittest.TestCase):
+    def test_opt_in_embedded_landing_pads_add_independent_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            raw=nso_with_exception_landing_pad()
+            (root/'main').write_bytes(raw)
+            idx=root/'index'/'main';idx.mkdir(parents=True)
+            (idx/'metadata.json').write_text(json.dumps(dict(module='main',
+                                                sha256_original=hashlib.sha256(raw).hexdigest())))
+            (idx/'functions.tsv').write_text('address\tend_inferred\tend_fde_verified\n8\t18\t18\n')
+            old=audit(root,root_index=idx.parent,strict_cfg=True)['modules'][0]
+            cmd=[sys.executable,str(Path(__file__).with_name('audit_exefs.py')),
+                 '--exefs',tmp,'--strict-cfg','--root-index',str(idx.parent),'--embedded-landing-pads']
+            proc=subprocess.run(cmd,check=True,capture_output=True,text=True,timeout=15)
+            report=json.loads(proc.stdout);new=report['modules'][0]
+            self.assertNotIn('embedded_landing_pads',old)
+            self.assertTrue(report['embedded_landing_pads'])
+            self.assertFalse(report['production_ready'])
+            self.assertEqual((old['coverage']['decoded_slots'],new['coverage']['decoded_slots']),(3,5))
+            self.assertEqual((old['fde_range_coverage']['unclassified_inside'],
+                              new['fde_range_coverage']['unclassified_inside']),(2,0))
+            self.assertEqual(old['candidate_coverage'],new['candidate_coverage'])
+            self.assertEqual(new['embedded_landing_pads'],dict(fde_ranges=1,added_roots=1,
+                provenance='embedded-lsda-metadata-not-runtime-exception-coverage',
+                coverage=dict(candidates=1,supported=1,unlowered=0,unknown=0,not_decoded=0)))
+
+    def test_landing_pad_option_rejects_invalid_or_mismatched_metadata(self):
+        from inspect_image import ImageError
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); idx=root/'index'/'main';idx.mkdir(parents=True)
+            with self.assertRaisesRegex(ImageError,'require an external FDE index'):
+                audit(root,embedded_landing_pads=True)
+            for landing,end,message in ((8,'14','embedded FDE ranges differ'),
+                                        (16,'18','invalid LSDA landing pad')):
+                with self.subTest(landing=landing,end=end):
+                    raw=nso_with_exception_landing_pad(landing)
+                    (root/'main').write_bytes(raw)
+                    (idx/'metadata.json').write_text(json.dumps(dict(module='main',
+                                                       sha256_original=hashlib.sha256(raw).hexdigest())))
+                    (idx/'functions.tsv').write_text('address\tend_inferred\tend_fde_verified\n'+
+                                                    f'8\t{end}\t{end}\n')
+                    r=audit(root,root_index=idx.parent,embedded_landing_pads=True)
+                    self.assertEqual(r['modules_error'],1)
+                    self.assertIn(message,r['modules'][0]['error'])
+                    self.assertEqual(r['totals'],{})
+                    self.assertEqual(audit(root,root_index=idx.parent)['modules_error'],0)
+
     def test_report_stream_preserves_exact_json_and_bounds_writes(self):
         from audit_exefs import write_report
         class Collector:

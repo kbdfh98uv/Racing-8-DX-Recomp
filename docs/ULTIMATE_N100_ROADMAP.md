@@ -100,6 +100,17 @@ not coverage of every private-title destination or a retail-title boot.
 
 The audit now compares each direct branch bordering a gap against its original half-open FDE ranges, not their merged coverage union. In the private Cortex-A57 audit, 926 such gaps span 42,205 unclassified slots. Of them, 531 are skipped by a forward branch inside the same FDE (28,985 slots), 192 have another same-FDE target (10,870), 151 target an address not covered by an FDE (1,424), and 52 target the start of a different FDE (926). The last group is a narrower starting point for reviewing tail-call candidates, not proof of a tail call. Overlapping endpoint ranges remain explicitly ambiguous. No extra instructions, code/data classifications, entries, or edges changed; apart from the new fields, the previous audit report is identical.
 
+#### Embedded exception entry candidates
+
+With `--embedded-landing-pads` and the pinned private root index, the
+embedded ranges match all 87,808 external FDE ranges across the four modules.
+The SDK contains 4,663 LSDA landing pads, of which 4,198 fell in previously
+unclassified gaps. The opt-in audit adds 15,640 supported decoded slots in
+the SDK (67,325 → 51,685 unclassified SDK slots), without introducing unknown
+or unlowered encodings. It exposes 43 additional unresolved indirect calls;
+the other modules' decoded coverage is unchanged. Default analysis, native
+candidate output and runtime unwinding semantics are unchanged.
+
 #### Remaining system contracts
 
 The strict audit at `0deab6b` found 64 recognized-but-unlowered slots. [Independent CI at 0deab6b](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48212912689) passed. The remaining work is distinct from ordinary arithmetic:

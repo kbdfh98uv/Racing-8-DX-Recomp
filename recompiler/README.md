@@ -239,6 +239,14 @@ rows against actual instructions and unique JUMP_SLOT relocation metadata.
 run. No private inputs are needed for the unit tests. The root metadata is not
 proof of actual function boundaries or exhaustive reachability.
 
+Add `--embedded-landing-pads` to that audit to read supported embedded
+`.eh_frame` and LSDA records, require an exact FDE range match against the
+external index, and seed exception destinations as a separate class of
+candidate roots. A malformed record or range mismatch fails that module's
+opt-in audit. The default is unchanged. This only audits reachability;
+it does not add an exception unwinder or enable these roots in native bundles.
+
+
 `build_bundle.py --root-index /private/archive/inputs` uses the same default
 FDE-marked function and validated PLT hints in the native build. It checks the
 index for each supplied NSO before starting the compiler, rechecks the pinned

@@ -15,6 +15,16 @@ from inspect_image import ImageError
 from test_inspect_image import nso
 
 class BundleTest(unittest.TestCase):
+    def test_digest_hashes_empty_and_partial_final_chunk(self):
+        data=bytes(range(256))*1025+b'last'
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'image.bin'
+            for payload in (b'',data):
+                path.write_bytes(payload)
+                # Independently require compatibility even on newer CI Python.
+                with patch.object(hashlib,'file_digest',side_effect=AttributeError,create=True):
+                    self.assertEqual(digest(path),hashlib.sha256(payload).hexdigest())
+
     def test_native_bundle(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);src=root/'exefs';src.mkdir()

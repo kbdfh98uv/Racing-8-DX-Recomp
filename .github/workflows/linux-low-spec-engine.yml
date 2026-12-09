@@ -20,6 +20,7 @@ on:
       - 'tests/test_exported_nso_pipeline.py'
       - 'tests/test_exported_fast_features.py'
       - 'tests/test_engine_guest_boot.py'
+      - 'recompiler/build_bundle.py'
       - 'tests/test_module_guard.ps1'
       - 'tests/test_fetch_fork_safety.sh'
 permissions:

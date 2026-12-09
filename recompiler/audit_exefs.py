@@ -18,6 +18,7 @@ from cfg import DEFAULT_MAX_INSTRUCTIONS, discover, coverage_summary
 from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
+from unwind_roots import unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
 
 class _InitialTargetIndex:
@@ -128,7 +129,8 @@ def initial_unknown_relocation_evidence(modules, mappings, exceptional):
             relative_only=set(kinds)=={'1027'}
             function_hint=u['external_candidate'] or u['pc'] in symbol_roots
             structural=u.get('nso_prefix')
-            if u['incoming'] or function_hint or (structural and structural['overlaps_fde_hint']):
+            landing_pad=u.get('embedded_landing_pad',False)
+            if u['incoming'] or function_hint or landing_pad or (structural and structural['overlaps_fde_hint']):
                 category='control-flow-or-function-evidence'
             elif relative_only and structural:
                 category='relative-reference-to-nso-prefix'
@@ -142,6 +144,7 @@ def initial_unknown_relocation_evidence(modules, mappings, exceptional):
                       same_module_references=sum(r['module']==name for r in refs),
                       incoming_edges=len(u['incoming']),function_hint=function_hint,
                       relocation_seeded=u['relocation_candidate'])
+            if landing_pad:item['embedded_landing_pad']=True
             if structural:
                 item['nso_prefix']=structural
                 item['reference_modules']=dict(sorted(Counter(r['module'] for r in refs).items()))
@@ -308,8 +311,10 @@ def fde_gap_inventory(graph, ranges):
     return fde_range_analysis(graph,ranges)[1]
 
 
-def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None):
+def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False):
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
+    require(not embedded_landing_pads or root_index is not None,
+            'embedded landing pads require an external FDE index for comparison')
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
     require(max_instructions>0,'invalid instruction budget')
@@ -345,6 +350,14 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
             relocation_candidates=seed_roots.get(name,set())
             roots=function_candidates|relocation_candidates
             seed_entry=not (skip_metadata_entry and is_nso_metadata_entry(im,name))
+            pad_candidates=set()
+            if embedded_landing_pads:
+                embedded=unwind_inventory(im)
+                require(set(embedded['fde_ranges'])==set(fde_ranges),
+                        'embedded FDE ranges differ from external root index')
+                pad_candidates=set(embedded['landing_pads'])
+                added_pad_roots=len(pad_candidates-roots-({im.entry} if seed_entry else set()))
+                roots.update(pad_candidates)
             graph=discover(im,max_instructions=max_instructions,extra_roots=roots,build_blocks=False,seed_entry=seed_entry,diagnostics=True,guest_cpu=guest_cpu)
             coverage=coverage_summary(im,graph)
             unknown=graph['unknown_evidence']
@@ -352,6 +365,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 pc=item['pc']
                 item['external_candidate']=pc in function_candidates
                 item['relocation_candidate']=pc in relocation_candidates
+                if embedded_landing_pads:item['embedded_landing_pad']=pc in pad_candidates
                 if pc==im.entry and im.nso_mod0_link and is_nso_metadata_entry(im,name):
                     # The candidate is the prefix, not the linked MOD0 magic.
                     # Record the parsed link and any independent FDE overlap,
@@ -400,6 +414,10 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                                 fde_range_coverage=fde,
                                 candidate_coverage=dict(external=candidate_coverage(graph,function_candidates),
                                                         relocation=candidate_coverage(graph,relocation_candidates))))
+            if embedded_landing_pads:
+                modules[-1]['embedded_landing_pads']=dict(fde_ranges=len(fde_ranges),
+                    added_roots=added_pad_roots,coverage=candidate_coverage(graph,pad_candidates),
+                    provenance='embedded-lsda-metadata-not-runtime-exception-coverage')
             for key in ('executable_aligned_slots','decoded_slots','supported_decoded_slots',
                         'unsupported_decoded_slots','unclassified_slots','recognized_unlowered_slots',
                         'unknown_encoding_slots'):
@@ -420,6 +438,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 production_ready=False,strict_cfg=strict_cfg,skip_metadata_entry=skip_metadata_entry,
                 missing_static_targets=sum(m.get('missing_static_targets',0) for m in modules))
     if guest_cpu is not None:report['guest_cpu']=guest_cpu
+    if embedded_landing_pads:report['embedded_landing_pads']=True
     if seed_counts is not None:
         report['relocation_roots']=dict(policy=relocation_roots,counts=seed_counts,
                                        provenance='initial-pointers-not-proven-dynamic-edges')
@@ -464,11 +483,15 @@ def main():
     p.add_argument('--relocation-roots',choices=('plt','all'),help='seed candidate executable addresses from initial validated relocation writes')
     p.add_argument('--skip-metadata-entry',action='store_true',help='omit implicit non-rtld NSO MOD0 metadata root; retain all independent roots')
     p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='evaluate explicit experimental guest cache type')
+    p.add_argument('--embedded-landing-pads',action='store_true',
+                   help='seed validated embedded exception destinations after exact FDE index comparison')
     a=p.parse_args()
     if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
     if a.root_policy!='fde' and a.root_index is None:p.error('--root-policy requires --root-index')
+    if a.embedded_landing_pads and a.root_index is None:p.error('--embedded-landing-pads requires --root-index')
     try:
-        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry,guest_cpu=a.guest_cpu)
+        result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry,guest_cpu=a.guest_cpu,
+                     embedded_landing_pads=a.embedded_landing_pads)
         write_report(result,sys.stdout)
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')
