@@ -36,6 +36,50 @@ def metadata():
     return bytes(h)
 
 
+
+# The generated fixture's writable segment starts at 0x2000. Leave MOD0,
+# the dynamic table and text intact when selecting the second target.
+POINTER_SEED = 0x60
+
+
+def adr(rd, pc, address):
+    offset = address - pc
+    assert 0 <= rd < 31 and -(1 << 20) <= offset < (1 << 20)
+    imm = offset & 0x1fffff
+    return 0x10000000 | ((imm & 3) << 29) | ((imm >> 2) << 5) | rd
+
+
+def dispatch_fixture():
+    # rtld nominal layout: main is three pages above rtld. Materialize
+    # that address, add a writable selector, and store the three linked
+    # pointers in guest RW memory before loading and branching through them.
+    return (
+        0x14000002, 0x1000,
+        adr(1, 8, 0x3000), adr(2, 12, 0x2000 + POINTER_SEED),
+        0xf9400043,  # LDR X3,[X2] (selector)
+        0x8b030021,  # ADD X1,X1,X3
+        0x91002044,  # ADD X4,X2,#8
+        0x91004045,  # ADD X5,X2,#16
+        0xf9000085,  # STR X5,[X4]
+        0x91006046,  # ADD X6,X2,#24
+        0xf90000a6,  # STR X6,[X5]
+        0xf90000c1,  # STR X1,[X6]
+        0xf9400081,  # LDR X1,[X4]
+        0xf9400021,  # LDR X1,[X1]
+        0xf9400021,  # LDR X1,[X1]
+        0xd61f0020,  # BR X1
+    )
+
+
+def retarget_fixture(raw, target_offset):
+    changed = bytearray(raw)
+    file_offset, va, size = struct.unpack_from('<3I', changed, 0x30)
+    assert va == 0x2000 and POINTER_SEED + 32 <= size
+    assert file_offset + size == len(changed)
+    struct.pack_into('<Q', changed, file_offset + POINTER_SEED, target_offset)
+    changed[0xe0:0x100] = hashlib.sha256(changed[file_offset:file_offset + size]).digest()
+    return changed
+
 def run(argv, env):
     subprocess.run([str(x) for x in argv], env=env, check=True, timeout=120,
                    stdout=subprocess.DEVNULL)
@@ -58,9 +102,9 @@ def main():
         exefs, romfs, out = root/'exefs', root/'romfs', root/'out'
         exefs.mkdir(); romfs.mkdir()
         (romfs/'test.txt').write_text('Original synthetic fixture\n')
-        # rtld: branch over MOD0 pointer; ADR X1,main; BR X1.
         # main: branch over MOD0 pointer; ADD X0,X0,#1; B back to ADD.
-        for name, words in {'rtld': (0x14000002,0x1000,0x10017fc1,0xd61f0020),
+        # Both its entry and the loop at +8 are exported native entries.
+        for name, words in {'rtld': dispatch_fixture(),
                             'main': (0x14000002,0x1000,0x91000400,0x17ffffff)}.items():
             (exefs/name).write_bytes(nso(name, words)[0])
         (exefs/'main.npdm').write_bytes(metadata())
@@ -88,7 +132,12 @@ def main():
         changed[0xa0:0xc0] = hashlib.sha256(changed[0x100:0x110]).digest()
         (corrupt/'main').write_bytes(changed)
 
-        def boot(label, fast, image, bad=False):
+        retargeted = root/'retargeted-exefs'
+        shutil.copytree(exefs, retargeted)
+        rtld_file = retargeted/'rtld'
+        rtld_file.write_bytes(retarget_fixture(rtld_file.read_bytes(), 8))
+
+        def boot(label, fast, image, bad=False, target_offset=0):
             case = root/label; case.mkdir()
             for name in ('home','data','config','cache'):
                 (case/name).mkdir()
@@ -127,17 +176,19 @@ def main():
             rtld,main_base=(int(addr,16) for addr,_ in modules)
             assert main_base-rtld==0x3000
             assert f'Early static dispatch #0: pc={rtld:#x}' in text
-            assert f'Early static return #0: pc={main_base:#x}' in text
-            assert f'Early static dispatch #1: pc={main_base:#x}' in text
+            target = main_base + target_offset
+            assert f'Early static return #0: pc={target:#x},' in text
+            assert re.search(rf'Early static dispatch #1: pc={target:#x}(?=[^0-9a-fA-F]|$)', text)
             if fast:
                 guard=text.index('whole-image code guard: 2 module(s) verified')
                 direct=text.index('direct memory: 2 module(s) read')
                 dispatch=text.index('Early static dispatch #0:')
                 assert guard<direct<dispatch
-            print(f'PASS real engine {label}: {blocks} observed native blocks; rtld -> main; zero transitions',flush=True)
+            print(f'PASS real engine {label}: {blocks} observed native blocks; rtld -> main+{target_offset}; zero transitions',flush=True)
 
         boot('baseline',False,exefs/'main')
         boot('fast',True,exefs/'main')
+        boot('retargeted',True,retargeted/'main',target_offset=8)
         boot('corrupt',True,corrupt/'main',True)
 
 

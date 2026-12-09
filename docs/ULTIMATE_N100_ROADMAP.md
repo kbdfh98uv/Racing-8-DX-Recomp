@@ -71,6 +71,26 @@ The strict audit first found no recognized-but-unlowered instructions in main at
 
 Initial relocation values referring to main's lone unknown word point to the NSO entry prefix, not to the MOD0 header itself. The audit records the parsed prefix-to-MOD0/dynamic-table link, available FDE overlap and the source modules of the initial relocations. It retains independent roots and does not assume there is no runtime control flow.
 
+At `70c2770`, the private four-module audit attributed 37,867 unresolved
+double-load sites to unproven first-load bases. The supplemental trace found
+15,094 earlier loads, 9,566 joins and 8,576 call/trap boundaries. All 900
+relocation-backed bases in this subset are writable mappings; none can be
+promoted to a static target. The underlying strict audit still records
+4,718,366 decoded slots, 22 recognized but unlowered, 10 unknown, 114,376
+unclassified and 66,482 unresolved destinations; all four modules are blocked.
+[Independent CI at 70c2770](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48235656798)
+covers a synthetic cross-module BLR, a changed pointer, and rejection of
+non-native targets by the independent runtime.
+
+The [strict engine fixture](../tests/test_engine_guest_boot.py) complements
+that test with a cross-module BR through three linked writable slots.
+It reuses the same compiled modules for both target selections, changing
+only the source NSO's data selector and its data digest. Baseline and
+DM1/GW1 runs must observe the selected native entry, with zero lookup
+misses and zero transitions; changed executable bytes must still fail
+before dispatch. This is synthetic evidence for the mechanism, not coverage
+of every private-title destination or a retail-title boot.
+
 #### Remaining system contracts
 
 The strict audit at `0deab6b` found 64 recognized-but-unlowered slots. [Independent CI at 0deab6b](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48212912689) passed. The remaining work is distinct from ordinary arithmetic:
