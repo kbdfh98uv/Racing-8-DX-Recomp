@@ -119,23 +119,35 @@ public:
         if (!ready_.load(std::memory_order_acquire)) return {Status::NotReady, nullptr, nullptr};
         if (!pc) return {Status::NullTarget, nullptr, nullptr};
         if (pc & 3u) return {Status::Misaligned, nullptr, nullptr};
-        size_t lo = 0, hi = count_;
-        while (lo < hi) {
-            const size_t mid = lo + (hi - lo) / 2;
-            const Entry& e = entries_[mid];
-            if (pc < e.begin) hi = mid;
-            else if (pc >= e.end) lo = mid + 1;
-            else {
-                if (use_index && e.index && pc >= e.index_lo && pc <= e.index_hi) {
-                    if (const Block indexed = e.index[(pc - e.index_lo) >> 2])
-                        return {Status::Found, indexed, e.slice, e.cross_module};
-                }
-                const Block block = e.lookup(pc);
-                if (!block) return {Status::MissingBlock, nullptr, nullptr};
-                return {Status::Found, block, e.slice};
+        const Entry* selected = nullptr;
+        if (count_ == 4) {
+            // Common four-NSO title layout: select a predecessor in two
+            // comparisons instead of iterating the range search. Sorted
+            // immutable entries and a final exact range check retain holes.
+            const size_t i = pc >= entries_[2].begin
+                ? (pc >= entries_[3].begin ? 3 : 2)
+                : (pc >= entries_[1].begin ? 1 : 0);
+            const Entry& e = entries_[i];
+            if (pc >= e.begin && pc < e.end) selected = &e;
+        } else {
+            size_t lo = 0, hi = count_;
+            while (lo < hi) {
+                const size_t mid = lo + (hi - lo) / 2;
+                const Entry& e = entries_[mid];
+                if (pc < e.begin) hi = mid;
+                else if (pc >= e.end) lo = mid + 1;
+                else { selected = &e; break; }
             }
         }
-        return {Status::OutsideCode, nullptr, nullptr};
+        if (!selected) return {Status::OutsideCode, nullptr, nullptr};
+        const Entry& e = *selected;
+        if (use_index && e.index && pc >= e.index_lo && pc <= e.index_hi) {
+            if (const Block indexed = e.index[(pc - e.index_lo) >> 2])
+                return {Status::Found, indexed, e.slice, e.cross_module};
+        }
+        const Block block = e.lookup(pc);
+        if (!block) return {Status::MissingBlock, nullptr, nullptr};
+        return {Status::Found, block, e.slice};
     }
 
 private:
