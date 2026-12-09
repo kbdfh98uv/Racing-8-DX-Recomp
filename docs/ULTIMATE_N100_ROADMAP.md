@@ -113,6 +113,22 @@ accounting for newly reached code. Ten unknown encodings, 20 recognized
 but unlowered instructions and the four incomplete modules remain.
 This is coverage, not additional supported opcodes or a retail boot.
 
+The interleaved table proof also distinguishes instructions before and
+after the unsigned guard. Before the guard, intervening operations must
+preserve NZCV and the compared GPR. After it, known writes invalidate only
+their destination; unrelated loads do not supply values for the proof,
+and writeback loads still stop it. Read-only table bounds, relocations,
+all targets and the incoming path are validated as before.
+
+Against the preceding register-bank audit, the same four modules proved
+62 more tables (19 main, 21 subsdk0, 22 sdk) and reached 14,256 additional
+supported instruction slots. All existing table proofs were preserved.
+The unresolved static destination count rose by 38, from 66,505 to
+66,543, as newly reached code exposed pending transfers. The unknown and
+unlowered counts and the four incomplete modules were unchanged. A native
+synthetic fixture followed all three legal table entries and took the
+default branch for two out-of-range unsigned indices.
+
 #### Audit memory
 
 The offline audit now keeps reached instructions in fixed-field records

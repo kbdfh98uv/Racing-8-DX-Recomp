@@ -715,6 +715,37 @@ class Phase9TargetTests(unittest.TestCase):
         changed[5]=0xb8a05823 # UXTW using bounded W0
         self.assertEqual(discover(make(changed))['recovered_switches'],expected)
 
+    def test_interleaved_guard_tracks_flags_and_exact_gpr_clobbers(self):
+        # CMP W0,#2; FADD S0,S2,S3; B.HI default; ADRP X1,0;
+        # MOV W4,W0; ADD X1,X1,#256; LDR X2,[X5]; LDRSW table dispatch.
+        words=[0x7100081f,0x1e232840,0x540001c8,0x90000001,0x2a0003e4,
+               0x91040021,0xf94000a2,0xb8a47823,0x8b010063,0xd61f0060,
+               0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,0xd2800060,0xd65f03c0,
+               0xd65f03c0]
+        def make(ws, flags='r'):
+            raw=struct.pack('<'+'I'*len(ws),*ws); table=struct.pack('<iii',40-256,48-256,56-256)
+            return Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                   Segment('table',256,table,len(table),flags)])
+        expected=[dict(pc=36,targets=[40,48,56])]
+        self.assertEqual(discover(make(words))['recovered_switches'],expected)
+        self.assertEqual(discover(make(words),extra_roots=(24,))['recovered_switches'],[])
+        self.assertEqual(discover(make(words,'rw'))['recovered_switches'],[])
+        # After B.HI, changing NZCV is harmless, but changing the table
+        # address or the narrowed index must break recovery.
+        allowed=words.copy(); allowed[6]=0x1e212020 # FCMP S1,S1
+        self.assertEqual(discover(make(allowed))['recovered_switches'],expected)
+        for pos,word in ((1,0x1e212020), # FCMP before B.HI clobbers flags
+                         (1,0x3a400000), # CCMN before B.HI clobbers flags
+                         (6,0xf94000a1), # LDR X1,[X5] clobbers base
+                         (6,0xf94000a4), # LDR X4,[X5] clobbers index
+                         (6,0xf8408422), # LDR X2,[X1],#8 can change base
+                         (6,0x9e660044)): # FMOV X4,D2 clobbers index
+            with self.subTest(pos=pos,word=hex(word)):
+                bad=words.copy();bad[pos]=word
+                self.assertEqual(discover(make(bad))['recovered_switches'],[])
+        im=make(words);im.relocations=[dict(target=4,type=1027,symbol_index=0,addend=0)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
+
     def test_noncontiguous_guarded_switch(self):
         # CMP W0,#2; B.HI case1; B table; two unrelated words;
         # ADRP X1,0; MOV W4,W0; ADD X1,X1,#256;

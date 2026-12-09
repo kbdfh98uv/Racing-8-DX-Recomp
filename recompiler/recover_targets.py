@@ -783,6 +783,7 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     Model only image-relative bases and aliases of the compared index. No
     arithmetic on a bounded index, unknown writes, mutable table reads, or
     ambiguous entry paths are permitted. The caller validates every edge.
+    Recognized writes erase any previously tracked fact for their destination.
     """
     if not 5<=len(trace)<=16 or trace[0]['op']!='SUBS':return None
     cmp=trace[0]['operands'];index=cmp['rn']
@@ -794,7 +795,8 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
         i=trace[guard_pos];op=i['op']
         if op in ('STR','STP'):
             if i['operands'].get('mode',2) not in (0,2):return None
-        elif op not in ('NOP','B') and op not in _REGISTER_ONLY_INTEGER_SIMD:
+        elif (op!='B' and (i['flow']!='next' or not _preserves_gprs(op,i['operands'])
+                           or op in ('CCMP','CCMN','FP_COMPARE','FP_CCMP'))):
             break
         guard_pos+=1
     if guard_pos>=len(trace)-3 or trace[guard_pos]['op']!='B.cond':return None
@@ -818,9 +820,15 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     bases={};clobbered=set()
     for ins in trace[guard_pos+1:-3]:
         op=ins['op'];o=ins['operands']
-        if op in ('NOP','B') or op in _REGISTER_ONLY_INTEGER_SIMD:continue
-        if op not in ('ADR','ADRP','ADD','ORR_REG','ORR_IMM','MOVZ','MOVN'):return None
-        rd=o['rd']
+        if op=='B' or (ins['flow']=='next' and _preserves_gprs(op,o)):continue
+        if ins['flow']!='next':return None
+        if op in ('STR','STP') and o.get('mode',2) in (0,2):continue
+        # Ignore the value of an unrelated load, not its destination.
+        # Address writeback can clobber a second register; stop there.
+        if op in ('LDR','LDR_LITERAL') and o.get('mode',2) in (0,2):
+            rd=o['rt']
+        elif _writes_rd(op,o):rd=o['rd']
+        else:return None
         if rd==31:return None
         addr=None;is_bounded=False;wide=None
         if op in ('ADR','ADRP'):
