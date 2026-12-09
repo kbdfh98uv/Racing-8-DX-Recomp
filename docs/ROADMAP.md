@@ -2,7 +2,7 @@
 
 Status as of v0.2.5 preparation (2026-11-28). Done items are kept short; open items say what is known.
 
-> This is the upstream/general roadmap, not the N100 fork's completion record. See [the active 20-phase N100 roadmap](ULTIMATE_N100_ROADMAP.md).
+> This is the inherited upstream/general roadmap, not the fork's completion record. See [the active 20-phase development roadmap](DEVELOPMENT_ROADMAP.md).
 
 ## Done
 
