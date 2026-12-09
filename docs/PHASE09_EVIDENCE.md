@@ -392,3 +392,54 @@ certified native dispatch of legitimate runtime targets, exception/data
 conflict resolution and a strict successful audit. Do not move the active
 implementation gate or publish an acceptance manifest until those
 requirements are demonstrated.
+
+
+## Native entry map and full retail geometry verification (2026-12-09)
+
+Commit `cd2bc63` derives an independent one-bit-per-aligned-slot entry
+map from the discovered CFG, records its digest in the full-text audit,
+embeds the exact map in experimental build metadata, and checks the
+actual compiled native lookup at each aligned address before guest
+execution. The loader rejects even a changed map with the same popcount.
+Structural text evidence accounts for every absent or unsupported slot;
+it also records MOD0 fields that happen to decode as instructions.
+
+The fresh local audit on the four original NSOs analyzed all modules,
+zero module errors, 207,399 relocation writes validated. Exact candidate
+counts remain 4,832,644 supported decoded positions, 20 recognized but
+unlowered positions, 14 decoded unknowns, 64 unclassified positions.
+Of the 98 non-native positions, 22 are validated MOD0 link/header fields
+(including three decoded dynamic fields), 11 are inline link literals
+(nine with the bounded LR-overwrite proof and two without it), 36 are
+zero-fill candidates, nine other decoded words have architectural
+exception evidence, and 20 have known but unlowered semantics. Structural
+roles and exception behavior are independent; no roots were dropped.
+The map also records three MOD0 magic words that decode as ADR candidates.
+Strict audit exit is still 1.
+
+The new `audit_entry_geometry.py` independently reconstructs the supported
+PC set from all absent positions and requires an exact match to the
+auditor bitmap digest. It compiles the actual generated compact lookup
+footer and run/page table, using synthetic ordinals instead of guest
+function pointers. It checks each aligned slot, all three misaligned
+byte addresses, and both text boundaries at two distinct load bases.
+
+| Module | Slots | Candidate entries | Absent | Lookup checks per compiler |
+|---|---:|---:|---:|---:|
+| RTLD | 1,528 | 1,510 | 18 | 12,228 |
+| MAIN | 2,971,324 | 2,971,316 | 8 | 23,770,596 |
+| SubSDK0 | 796,682 | 796,660 | 22 | 6,373,460 |
+| SDK | 1,063,208 | 1,063,158 | 50 | 8,505,668 |
+| Total | 4,832,742 | 4,832,644 | 98 | 38,661,952 |
+
+GCC and Clang both passed all checks (77,323,904 combined). This certifies
+the lookup geometry and exact ordinal selection, not the title's native
+function bodies. No original executable or raw private address report
+is committed. The actual game-native bundle still cannot be generated
+because of unsupported semantic/exception contracts; runtime coverage
+and production acceptance remain blocked. Phase 09 is not closed.
+
+```sh
+python3 recompiler/audit_entry_geometry.py --exefs /private/exefs --audit /private/phase09-envelope.json --cc gcc
+python3 recompiler/audit_entry_geometry.py --exefs /private/exefs --audit /private/phase09-envelope.json --cc clang
+```
