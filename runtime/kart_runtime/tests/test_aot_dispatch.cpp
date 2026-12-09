@@ -106,5 +106,35 @@ int main() {
     }
     for (auto& worker : workers) worker.join();
     assert(main_calls.load() == 40002 && sdk_calls.load() == 40001);
+    // Four modules in a shuffled order, including adjacent ranges and gaps.
+    // Index holes must still fall back to the ordinary native callback.
+    const auto any_main = +[](uint64_t) -> D::Block { return Main; };
+    const auto any_sdk = +[](uint64_t) -> D::Block { return Sdk; };
+    const auto miss_lookup = +[](uint64_t) -> D::Block { return nullptr; };
+    const D::Block index[] = {Sdk, nullptr, Main};
+    const std::array four_modules{
+        D::Module{12, 0x5000, 0x40, any_sdk, Slice},
+        D::Module{2, 0x2040, 0x40, miss_lookup, Slice},
+        D::Module{0, 0x1000, 0x40, any_sdk, Slice},
+        D::Module{1, 0x2000, 0x40, any_main, Slice, index, 0x2000, 0x2008, true},
+    };
+    D four;
+    assert(four.Configure(Both | (1u << 0) | (1u << 2), four_modules) == S::Ready);
+    for (uint64_t pc = 0; pc <= 0x5050; ++pc) {
+        const auto got = four.Resolve(pc);
+        if (pc == 0) assert(got.status == R::NullTarget);
+        else if (pc & 3) assert(got.status == R::Misaligned);
+        else if ((pc >= 0x1000 && pc < 0x1040) || (pc >= 0x5000 && pc < 0x5040))
+            assert(got.status == R::Found && got.block == Sdk && got.slice == Slice && !got.cross_module);
+        else if (pc >= 0x2000 && pc < 0x2040) {
+            assert(got.status == R::Found && got.slice == Slice);
+            assert(got.block == (pc == 0x2000 ? Sdk : Main));
+            assert(got.cross_module == (pc == 0x2000 || pc == 0x2008));
+            const auto plain = four.Resolve(pc, false);
+            assert(plain.status == R::Found && plain.block == Main && !plain.cross_module);
+        } else if (pc >= 0x2040 && pc < 0x2080)
+            assert(got.status == R::MissingBlock && !got.block && !got.slice);
+        else assert(got.status == R::OutsideCode && !got.block && !got.slice);
+    }
     std::puts("AOT dispatch: validation, native calls, misses and four readers passed");
 }
