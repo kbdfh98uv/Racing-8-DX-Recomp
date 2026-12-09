@@ -33,7 +33,7 @@ cmake --build build --target mk8dx-lite
 ./build/app/mk8dx-lite
 ```
 
-This builds the lightweight launcher and setup helper, not a complete playable game. The legacy launcher remains available as the separate `kartrecomp` target. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md), [low-spec CLI guide](docs/LOW_SPEC_CLI.md) and [existing experimental kit](docs/ULTIMATE_N100.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
+This builds the lightweight launcher and setup helper, not a complete playable game. The legacy launcher remains available as the separate `kartrecomp` target. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md) and [low-spec CLI guide](docs/LOW_SPEC_CLI.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
 
 See [basic launcher](docs/LITE_LAUNCHER.md) and [comparison with other recompilation projects](docs/EXTERNAL_RECOMP_REVIEW.md).
 
@@ -41,10 +41,10 @@ For independent development and tests, see the [recompiler quickstart](recompile
 
 ## Documentation
 
-- [Current roadmap and acceptance gates](docs/ULTIMATE_N100_ROADMAP.md) — the single source of truth.
+- [Current roadmap and acceptance gates](docs/DEVELOPMENT_ROADMAP.md) — the single source of truth.
 - [Documentation index](docs/README.md) — guides, architecture, benchmarks and historical records.
 - [Low-end PC benchmark protocol](docs/LOW_END_BENCHMARK_PLAN.md).
-- [Latest native optimization evidence](docs/N100_NATIVE_FAST_PATHS_2026_12_09.md).
+- [Native optimization evidence](docs/NATIVE_FAST_PATHS_2026_12_09.md).
 - [Development policy](CONTRIBUTING.md).
 
 ## Name and compatibility
