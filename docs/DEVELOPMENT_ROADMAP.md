@@ -68,7 +68,7 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 ### Current evidence and limitations
 
 - Phase 08: four private modules inventoried, 207,399 relocation writes validated; this is not production loader parity.
-- Phase 09: strict audit at `8ef8708` remains blocked. Full-text candidate mode covers 354,808/354,808 raw dossier sites and leaves 64 unclassified text slots, 14 decoded unknowns and 66,765 unresolved indirect sites. See [detailed evidence](PHASE09_EVIDENCE.md); candidate coverage is not native runtime certification.
+- Phase 09: strict audit at `8ef8708` remains blocked. Full-text candidate mode covers 354,808/354,808 raw dossier sites; all 78 nonlowerable unknown/unclassified words have architectural encoding evidence. Compiled compact lookup geometry passed 77,323,904 checks on GCC/Clang using synthetic ordinals, but 20 known-unlowered positions, exception delivery and 66,765 unresolved indirect sites still prevent actual full native-bundle certification. See [detailed evidence](PHASE09_EVIDENCE.md); candidate coverage is not native runtime certification.
 - The dossier cross-check and native fast paths are implemented: [recompiler guide](../recompiler/README.md), [optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md). The independent recompiler CI at `4d3fa3f` passed ([run](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48381068320)); this does not certify subsequent engine changes.
 - Full patched-engine compilation, private-title boot, production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization or the broader hardware scope.
 

@@ -53,6 +53,21 @@ class NativeEntryMapTests(unittest.TestCase):
         self.assertEqual(entries[36]['encoding'],'A64-unallocated-major-group')
         self.assertEqual(entries[40]['structural_role'],'zero-fill-candidate')
 
+    def test_compiled_run_geometry_and_invalid_report(self):
+        from audit_entry_geometry import check_module
+        n=2048;absent={8,1024,4096,8188}
+        im=Image('ELF64',0,[Segment('text',0,bytes(n*4),n*4,'rx')])
+        g=dict(instructions=[dict(pc=i*4,op='RET',operands={})
+                             for i in range(n) if i*4 not in absent])
+        module=dict(native_entry_map=map_summary(entry_map(im,g)),
+                    structural_text_evidence=structural_text_evidence(im,g))
+        result=check_module(im,module)
+        self.assertEqual(result['lookup_checks'],8*n+4)
+        self.assertEqual(result['absent'],len(absent))
+        bad=copy.deepcopy(module);bad['native_entry_map']['sha256']='0'*64
+        with self.assertRaisesRegex(ImageError,'bitmap identity mismatch'):
+            check_module(im,bad)
+
     def test_bundle_checks_real_native_membership_before_execution(self):
         import json
         from build_bundle import build, digest

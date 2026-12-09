@@ -13,6 +13,16 @@ class Phase9EvidenceTests(unittest.TestCase):
         self.assertIsNone(exception_encoding(0x06000000))
         self.assertEqual(exception_encoding(0x06000000, 'cortex-a57'), 'A64-unallocated-major-group')
         self.assertIsNone(exception_encoding(0xd65f03c0, 'cortex-a57'))
+        for word in (0x10000,0x01ffffff):
+            self.assertIsNone(exception_encoding(word))
+            self.assertEqual(exception_encoding(word,'cortex-a57'),'A64-reserved-group')
+        self.assertEqual(exception_encoding(0x02000000,'cortex-a57'),'A64-unallocated-major-group')
+        for word in (0xfe000000,0xffffffff):
+            self.assertIsNone(exception_encoding(word))
+            self.assertEqual(exception_encoding(word,'cortex-a57'),'A64-unallocated-simd-fp-group')
+        # Do not classify valid scalar FP, NEON, or unmodeled SVE/SME groups.
+        for word in (0x9e670000,0x4e208400,0x04000000,0x80000000):
+            self.assertIsNone(exception_encoding(word,'cortex-a57'))
         item = dict(word=0, nso_prefix={}, inline_literal=None)
         self.assertIsNone(unknown_classification(item)['structural_role'])
         item['nso_prefix'] = {'mod0_pc': 8}

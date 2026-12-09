@@ -443,3 +443,37 @@ and production acceptance remain blocked. Phase 09 is not closed.
 python3 recompiler/audit_entry_geometry.py --exefs /private/exefs --audit /private/phase09-envelope.json --cc gcc
 python3 recompiler/audit_entry_geometry.py --exefs /private/exefs --audit /private/phase09-envelope.json --cc clang
 ```
+
+
+## Architectural classification of every remaining nonlowerable raw word
+
+The 78 not-decoded/unknown positions (64 + 14) contain 31 distinct words.
+A local LLVM 17 disassembly for Cortex-A57 recognized 10 distinct UDF
+words and rejected the other 21. This is a disassembler cross-check,
+not the sole evidence of exception semantics. The updated auditor
+classifies all 78 using general encoding groups from Arm DDI0602:
+[Reserved](https://support.arm.com/documentation/ddi0602/2022-09/Index-by-Encoding/Reserved),
+[top-level](https://support.arm.com/documentation/ddi0602/2023-12/Index-by-Encoding),
+and [Scalar FP/Advanced SIMD](https://support.arm.com/documentation/ddi0602/2023-06/Index-by-Encoding/Data-Processing----Scalar-Floating-Point-and-Advanced-SIMD).
+
+| Architectural encoding evidence | Positions |
+|---|---:|
+| UDF | 51 |
+| Reserved group | 21 |
+| Unallocated major group | 5 |
+| Unallocated SIMD/FP selector | 1 |
+| Total | 78 |
+
+All 78 have explicit architectural evidence; 20 other slots remain
+recognized but unlowered (DSB SY/ISH, ISB, DC CIVAC/CVAU, IC IVAU).
+No title-specific words or addresses are encoded into the classifier.
+The extension is diagnostic only; it does not implement exception
+delivery, remove independently rooted data or permit JIT/fallback.
+The classification was applied to every finding in the exact prior
+full-text audit, so the counts do not require treating undecoded data
+as reachable code. Full strict CFG exit remains blocked. Native entry
+geometry testing is not the missing title-native binary acceptance.
+
+Local regression suite: 145 tests passed with the user's `30c97cd`
+compact block/guard changes retained; seven additional focused tests
+passed after adding the encoding rules and geometry regression.

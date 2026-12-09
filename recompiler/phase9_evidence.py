@@ -6,12 +6,16 @@ from inspect_image import require
 
 
 def exception_encoding(word, guest_cpu=None):
-    # Arm DDI0602: permanently undefined UDF, and top-level op1=0011
-    # unallocated in A64. The latter is gated by the explicit guest model.
+    # Arm DDI0602: UDF, Reserved, top-level unallocated groups, and
+    # the unallocated SIMD/FP op0=1111 major selector. Keep profile-
+    # specific encoding evidence separate from runtime exception delivery.
     if word >> 16 == 0:
         return 'UDF'
-    if guest_cpu == 'cortex-a57' and (word >> 25) & 15 == 3:
-        return 'A64-unallocated-major-group'
+    if guest_cpu == 'cortex-a57':
+        group=(word >> 25) & 15
+        if group in (1,3):return 'A64-unallocated-major-group'
+        if group==0 and not word & (1<<31):return 'A64-reserved-group'
+        if word & 0xfe000000==0xfe000000:return 'A64-unallocated-simd-fp-group'
     return None
 
 
