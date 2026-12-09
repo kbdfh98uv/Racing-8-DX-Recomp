@@ -442,16 +442,48 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
     out.append(f'c->pc={nextpc};')
     return ' '.join(out)
 
-def compact_entries(code,instructions):
+def sparse_table_lines(instructions,narrow):
+    if narrow:yield 'typedef struct {uint32_t pc,word;Block fn;} Entry;'
+    else:yield 'typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;'
+    yield 'static const Entry entries[]={'
+    for ins in instructions:
+        pc=ins['pc']; word=ins['word']
+        if narrow:yield f'    {{{u(pc)},UINT32_C({word}),{function(pc)}}},'
+        else:yield f'    {{{u(pc)},{function(pc)},UINT32_C({word})}},'
+    yield '};'
+
+
+def run_table_lines(instructions,runs,narrow,pages):
+    if pages is not None:
+        _,windows=pages
+        index_type='uint16_t' if len(runs)<=0xffff else 'uint32_t'
+        yield f'typedef struct {{{index_type} lo,hi;}} PcPage;'
+        yield 'static const PcPage pc_pages[]={'
+        for lo,hi in windows:yield f'    {{{lo}u,{hi}u}},'
+        yield '};'
+    pc_type='uint32_t' if narrow else 'uint64_t'
+    yield f'typedef struct {{{pc_type} pc;uint32_t first,count;}} PcRun;'
+    yield 'static const PcRun pc_runs[]={'
+    for pc,first,n in runs:yield f'    {{{u(pc)},{first}u,{n}u}},'
+    yield '};'
+    yield 'static const Block entry_functions[]={'
+    for ins in instructions:yield f'    {function(ins["pc"])},'
+    yield '};'
+    yield 'static const uint32_t entry_words[]={'
+    for ins in instructions:yield f'    UINT32_C({ins["word"]}),'
+    yield '};'
+
+
+def dispatch_tables(code,instructions,compact):
     """Choose the smallest sparse or run table on the x86-64 host ABI.
 
     Guest and rebased addresses stay 64-bit. Only stored image-relative PCs
     can be narrow, and only if every entry fits. Never allocate across holes.
+    Return lazy C table lines and the rewritten ABI footer separately.
     """
+    if not compact:return sparse_table_lines(instructions,False),code
     count=len(instructions)
     narrow=bool(count and instructions[-1]['pc']<=0xffffffff)
-    sparse_decl='typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;'
-    start=code.index(sparse_decl)
     # Sparse: 16/PC with a u32 PC, otherwise 24. Split data: 12/PC
     # plus 12 or 16 per run. Choose sparse on ties (one search, one table).
     run_bytes=12 if narrow else 16
@@ -469,25 +501,9 @@ def compact_entries(code,instructions):
                 runs.append([pc,i,1])
     if not runs:
         if narrow:
-            code[start]='typedef struct {uint32_t pc,word;Block fn;} Entry;'
-            end=code.index('};',start)
-            require(end==start+2+count,'narrow sparse table emission mismatch')
-            for j,ins in enumerate(instructions,start+2):
-                code[j]=f'    {{{u(ins["pc"])},UINT32_C({ins["word"]}),{function(ins["pc"])}}},'
             last='entries[sizeof(entries)/sizeof(entries[0])-1].pc'
             code=[line.replace(last+'+4','(uint64_t)'+last+'+4') for line in code]
-        return code
-    end=code.index('};',start)
-    pc_type='uint32_t' if narrow else 'uint64_t'
-    tables=[f'typedef struct {{{pc_type} pc;uint32_t first,count;}} PcRun;',
-            'static const PcRun pc_runs[]={']
-    tables.extend(f'    {{{u(pc)},{first}u,{n}u}},' for pc,first,n in runs)
-    tables.extend(('};','static const Block entry_functions[]={'))
-    tables.extend(f'    {function(ins["pc"])},' for ins in instructions)
-    tables.extend(('};','static const uint32_t entry_words[]={'))
-    tables.extend(f'    UINT32_C({ins["word"]}),' for ins in instructions)
-    tables.append('};')
-    code=code[:start]+tables+code[end+1:]
+        return sparse_table_lines(instructions,narrow),code
     old_lookup=['    size_t lo=0,hi=sizeof(entries)/sizeof(entries[0]);',
                 '    while(lo<hi){size_t m=lo+(hi-lo)/2;if(entries[m].pc<off)lo=m+1;else hi=m;}',
                 '    return lo<sizeof(entries)/sizeof(entries[0])&&entries[lo].pc==off?entries[lo].fn:NULL;']
@@ -499,16 +515,9 @@ def compact_entries(code,instructions):
     else:
         lookup=['    size_t lo=0,hi=sizeof(pc_runs)/sizeof(pc_runs[0]);']
         if pages is not None:
-            first,windows=pages
-            # The window includes a predecessor even if it ends in a gap.
-            # Exact run membership below still rejects every missing PC.
-            page_index_type='uint16_t' if len(runs)<=0xffff else 'uint32_t'
-            declaration=[f'typedef struct {{{page_index_type} lo,hi;}} PcPage;',
-                         'static const PcPage pc_pages[]={']
-            declaration.extend(f'    {{{lo}u,{hi}u}},' for lo,hi in windows)
-            declaration.append('};')
-            code[start:start]=declaration
-            pos+=len(declaration)
+            first,_=pages
+            # The window includes a predecessor, but exact run membership
+            # below still rejects every missing PC.
             lookup=[f'    const uint64_t page=(off>>12)-{u(first)};',
                     '    if(page>=sizeof(pc_pages)/sizeof(pc_pages[0]))return NULL;',
                     '    const PcPage*w=&pc_pages[page];',
@@ -540,7 +549,8 @@ def compact_entries(code,instructions):
             code[i]=line.replace('entries[0].pc',u(instructions[0]['pc'])).replace(
                 'entries[sizeof(entries)/sizeof(entries[0])-1].pc',u(instructions[-1]['pc']))
     require(not any('entries[' in line or 'sizeof(entries)' in line for line in code),'compact table emission mismatch')
-    return code
+    return run_table_lines(instructions,runs,narrow,pages),code
+
 
 def native_regions(blocks, instruction_at, enabled):
     """Yield bounded direct-edge regions without staging a second graph."""
@@ -664,10 +674,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     del guard_indices
     # Only the dispatch/ABI footer is rewritten. Body guards were emitted
     # with their final gates before any source left the process.
-    code=['typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;',
-           'static const Entry entries[]={']
-    for i in graph['instructions']:code.append(f'    {{{u(i["pc"])},{function(i["pc"])},UINT32_C({i["word"]})}},')
-    code+=['};','API unsigned kart_aot_experimental_abi(void){return 6;}',
+    code=['API unsigned kart_aot_experimental_abi(void){return 6;}',
            'API size_t kart_aot_experimental_layout_v1(const size_t** out){',
            '    static const size_t layout[]={offsetof(GuestContext,x),offsetof(GuestContext,pc),offsetof(GuestContext,n),offsetof(GuestContext,z),offsetof(GuestContext,c),offsetof(GuestContext,v),offsetof(GuestContext,mem),offsetof(GuestContext,mem_size),offsetof(GuestContext,mem_base_vaddr),offsetof(GuestContext,halted),offsetof(GuestContext,pending_svc),offsetof(GuestContext,vreg),offsetof(GuestContext,tpidr_el0),offsetof(GuestContext,host_mem),offsetof(GuestContext,tpidrro_el0),offsetof(GuestContext,fpcr),offsetof(GuestContext,fpsr),offsetof(GuestContext,chain_budget),offsetof(GuestContext,fm_reserved),offsetof(GuestContext,fm_table),offsetof(GuestContext,fm_limit),sizeof(GuestContext),offsetof(HostMemoryPrefix,user),offsetof(HostMemoryPrefix,load),offsetof(HostMemoryPrefix,store),offsetof(HostMemoryPrefix,excl_load),offsetof(HostMemoryPrefix,excl_store),offsetof(HostMemoryPrefix,clear_excl),sizeof(HostMemoryPrefix)};',
            '    if(out){*out=layout;}return sizeof(layout)/sizeof(layout[0]);',
@@ -766,11 +773,12 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         code=[line.replace('API Block recomp_image_lookup(uint64_t pc){','static Block image_lookup(uint64_t pc){')
               .replace('Block b=recomp_image_lookup(c->pc);','Block b=image_lookup(c->pc);') for line in code]
         code.append('API Block recomp_image_lookup(uint64_t pc){return image_lookup(pc);}')
-    if compact_dispatch:
-        code=compact_entries(code,graph['instructions'])
+    tables,code=dispatch_tables(code,instructions,compact_dispatch)
     if source_stream is None:
+        body.extend(tables)
         body.extend(code)
         return '\n'.join(body)+'\n',graph
+    for line in tables:source_stream.write(line+'\n')
     for line in code:source_stream.write(line+'\n')
     return None,graph
 

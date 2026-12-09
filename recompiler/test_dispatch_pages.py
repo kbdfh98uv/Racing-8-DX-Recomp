@@ -87,7 +87,12 @@ class DispatchPageTests(unittest.TestCase):
         self.assertIsNotNone(compiler)
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
-            (p / 'image.c').write_text(code)
+            target = p / 'image.c'
+            with target.open('w', encoding='utf-8', newline='\n') as stream:
+                retained, streamed_graph = generate(image(words), roots=roots, source_stream=stream)
+            self.assertIsNone(retained)
+            self.assertEqual(streamed_graph, graph)
+            self.assertEqual(target.read_bytes(), code.encode('utf-8'))
             shutil.copyfile(Path(__file__).with_name('aot_context.h'), p / 'aot_context.h')
             subprocess.run([compiler, '-std=c11', '-O2', '-shared', '-fPIC',
                             str(p / 'image.c'), '-o', str(p / 'image.so')], check=True)
