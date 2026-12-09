@@ -230,6 +230,39 @@ class Phase9TargetTests(unittest.TestCase):
             bad=words.copy();bad[at]=w
             unresolved(make(bad))
 
+    def test_taken_guard_readonly_pointer_table(self):
+        # ADR; CMP W2,#3; B.LS table; default RET; LDR; BR; four RETs.
+        words=[0x10000801,0x71000c5f,0x54000049,0xd65f03c0,
+               0xf8625823,0xd61f0060]+[0xd65f03c0]*4
+        rels=[dict(target=0x100+8*i,type=1027,symbol_index=0,addend=24+4*i)
+              for i in range(4)]
+        def make(changes=(), flags='r', records=rels):
+            ws=words.copy()
+            for idx,word in changes:ws[idx]=word
+            im=fixture(ws);im.segments[1]=Segment('table',0x100,bytes(32),32,flags)
+            im.relocations=records
+            return im
+        expected=[dict(pc=20,targets=[24,28,32,36])]
+        self.assertEqual(discover(make())['recovered_target_sets'],expected)
+        lo=((1,0x7100105f),(2,0x54000043))
+        self.assertEqual(discover(make(lo))['recovered_target_sets'],expected)
+        wide=((1,0xf1000c5f),(4,0xf8627823))
+        self.assertEqual(discover(make(wide))['recovered_target_sets'],expected)
+        def unresolved(im, **kwargs):
+            graph=discover(im,**kwargs)
+            self.assertFalse(graph['recovered_target_sets'])
+            self.assertFalse(graph['recovered_indirect'])
+            self.assertIn(dict(pc=20,target=None,kind='indirect'),graph['unresolved'])
+        unresolved(make(),extra_roots=(8,))
+        unresolved(make(),extra_roots=(16,))
+        unresolved(make(flags='rw'))
+        unresolved(make(records=rels[:-1]))
+        unresolved(make(records=rels+[dict(rels[-1],target=8)]))
+        unresolved(make(((3,0x14000001),)))  # Both guard arms reach the load.
+        unresolved(make(((4,0xf8627823),)))  # X2 high half unproven.
+        for cond in (2,8,11,13):  # Inverted unsigned and signed conditions.
+            unresolved(make(((2,0x54000040|cond),)))
+
     def test_joined_readonly_pair_load_targets(self):
         # CBZ W0,12; ADR X1,0x100; B 16; ADR X1,0x110;
         # LDP X3,X4,[X1]; BR X4; MOV X0,#1; RET; MOV X0,#2; RET.

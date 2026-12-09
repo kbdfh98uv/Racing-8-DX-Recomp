@@ -306,23 +306,29 @@ def _bounded_pointer_count(pc, load, seen, predecessors, roots, relocations):
     def preceding(at):
         if at in roots:return None
         parents=predecessors.get(at,())
-        if len(parents)!=1 or parents[0]!=at-4 or relocations.overlap(at-4,4):return None
-        return seen[at-4]
+        if len(parents)!=1 or relocations.overlap(parents[0],4):return None
+        return seen[parents[0]]
     bound=preceding(pc)
     if bound is None:return None
     o=bound['operands']
-    if bound['op']=='AND_IMM' and bound['flow']=='next':
+    adjacent=((bound['pc']+4)&MASK)==pc
+    if bound['op']=='AND_IMM' and bound['flow']=='next' and adjacent:
         bits=o['imm']
         return bits+1 if o['rd']==load['rm'] and bits in (1,3,7,15) else None
-    if bound['op']!='B.cond' or bound['target']==pc or o['cond'] not in (2,8):return None
-    compare=preceding(pc-4)
-    if compare is None or compare['op']!='SUBS' or compare['flow']!='next':return None
+    if bound['op']!='B.cond':return None
+    taken=bound['target']==pc
+    cond=o['cond']
+    if taken==adjacent or cond not in ((3,9) if taken else (2,8)):return None
+    compare=preceding(bound['pc'])
+    if (compare is None or ((compare['pc']+4)&MASK)!=bound['pc'] or
+            compare['op']!='SUBS' or compare['flow']!='next'):
+        return None
     c=compare['operands']
     if c['rd']!=31 or c['rn']!=load['rm']:return None
     # CMP Wn leaves the upper half of Xn unproven. Do not use the bound
     # with an X index in that case. All accepted indices fit in signed Wn.
     if c['width']==32 and option not in (2,6):return None
-    count=c['imm']+(o['cond']==8)
+    count=c['imm']+(cond in (8,9))
     return count if 1<=count<=16 else None
 
 
