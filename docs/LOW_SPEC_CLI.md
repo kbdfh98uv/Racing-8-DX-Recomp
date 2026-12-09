@@ -4,7 +4,7 @@ The CI artifact contains our **compiled Setup and Build tools**, not a complete 
 
 ## Download and verify
 
-Open a successful Linux low-spec tests run for this branch; download the artifact named ultimate-n100-experimental-linux-x86_64 (older runs: low-spec-cli-linux-x86_64). Unzip the GitHub artifact wrapper, then from that folder:
+Open a successful Linux low-spec tests run for this branch; download the artifact named low-spec-cli-linux-x86_64. Unzip the GitHub artifact wrapper, then from that folder:
 
 ~~~sh
 sha256sum -c SHA256SUMS
@@ -65,26 +65,4 @@ bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" verify
 bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" play
 ~~~
 
-The play route delegates to the official AppRun play, with the selected XDG profile. It is not a direct Qt-free engine invocation. Configure FG off, normal game speed, and low graphics in the original launcher before comparisons. Read LOW_SPEC_EXPERIMENTS.md for matched direct-memory/PGO variants. The optional official library route and actual game boot remain untested on target hardware; a dependency check alone does not certify M1.
-
-## Optional Intel ANV runtime experiment (historical N100 profile)
-
-On Arch, install the normal Mesa Intel Vulkan driver and vulkaninfo (packages vulkan-intel and vulkan-tools), if missing. Do not change ICD selection or global driver settings. From the kit:
-
-~~~sh
-python3 tools/n100-anv-profile.py probe
-python3 tools/n100-anv-profile.py candidate
-~~~
-
-The first command is a read-only Vulkan capability snapshot. It requires one Intel integrated hardware GPU listed first, Mesa ANV driver ID and API >=1.3; a secondary CPU software device is acceptable. This does not prove actual surface selection or presentation. Explicit driver/device selector environment variables cause refusal rather than silent override. The second command prints the candidate plan without launching.
-
-In the launcher choose the existing Low spec (360p internal) preset: 720p output, FSR1, low handheld effects, FIFO, HDR and frame generation off, normal 100% simulation speed, no pinning or mods. Repeat with the 240p preset only as a separate graphics experiment. Check the dedicated profile's config/kartrecomp/launch.env for overlapping keys; launcher-file values can supersede inherited environment. Keep settings identical across A/B. Use the same official engine and private profile for both commands:
-
-~~~sh
-python3 tools/n100-anv-profile.py baseline -- bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" play
-python3 tools/n100-anv-profile.py candidate -- bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" play
-~~~
-
-The official engine only recognizes its existing upload/snapshot helper settings, not the new fork-only worker/batch limits. A rebuilt matching fork engine is required to exercise the full candidate. The tool does not change your game or overlay files, shader cache, Mesa flags, driver selection or the upload ring size; the original 512 MiB ring and fallback remain because the upstream code warns of lost first-frame draws if it is too small. Both variants clear the same inherited experimental switches and keep driver defaults, original texture time budget, frame-in-flight and submission policies. Candidate: one upload helper, one snapshot helper, two program/pipeline and texture workers, two offline precompile workers, four decoded items per batch. Offline worker limits apply only to precompile commands, not gameplay. Background predecode remains off (presence-sensitive). No FPS/RSS claim; compare warm/cold native frames, 1% lows, swap, GPU memory counters, overflow count and visual fidelity. Check actual engine logs for selected device; reject runs using software rendering.
-
-For the final convenience wrapper and package status see [ULTIMATE_N100.md](ULTIMATE_N100.md).
+The play route delegates to the official AppRun play, with the selected XDG profile. It is not a direct Qt-free engine invocation. Configure FG off, normal game speed, and low graphics in the original launcher before comparisons. Use the [benchmark protocol](LOW_END_BENCHMARK_PLAN.md) for matched A/B comparisons. The optional official library route and actual game boot remain untested on all target configurations; a dependency check alone does not certify M1.
