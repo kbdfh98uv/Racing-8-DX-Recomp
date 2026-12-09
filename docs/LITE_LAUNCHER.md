@@ -29,6 +29,6 @@ Build the original interface separately with:
 cmake --build build --target kartrecomp
 ```
 
-The modern frontend uses the same translations and follows the same `--nolauncher`, `--play`, and fullscreen command-line paths. In packaged Linux builds, the existing AppRun default remains unchanged until the new executable is added to and validated in the release package.
+The modern frontend uses the same translations and follows the same `--nolauncher`, `--play`, and fullscreen command-line paths. The release AppImage already contains both executables; run the modern frontend with `AppRun lite`. The default entry point remains the original launcher until the modern build passes its UI and integration checks.
 
 The launcher is not itself a proof that the independent recompiler or a specific game build is playable. The existing strict module validation and engine acceptance gates remain in force. No game data, keys, firmware or generated game code are distributed.
