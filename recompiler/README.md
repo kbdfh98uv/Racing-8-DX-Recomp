@@ -392,7 +392,12 @@ resolve the branch.
 
 The audit reports `indirect_origin_counts`, `proven_nonreturn_calls`, and
 `branch_to_entry_candidates`. Origin labels are diagnostics, not resolved
-edges: a relocation-backed slot can change at runtime. The private
+edges: a relocation-backed slot can change at runtime. For two successive
+loads, the supplemental `double_read_unproven_base_origins` histogram
+partitions the first-load addresses that lack a static base proof. The
+bounded trace distinguishes observations such as a call boundary, a join,
+an earlier load, or an SP-derived address without assigning pointer values,
+inferring object types, or changing reachability. The private
 `initial_plt_target_lowering_counts` splits executable initial PLT targets
 into supported, known unlowered, unknown and not decoded. A supported slot
 does not establish native module readiness or resolve the mutable branch.

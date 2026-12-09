@@ -47,7 +47,7 @@ class AuditTests(unittest.TestCase):
     def test_audit_carries_double_read_storage_counts_without_resolving(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);raw=bytearray(nso())
-            text=struct.pack('<6I',0x14000002,0x1000,0xf94003e1,0xf9400823,0xd61f0060,0xd65f03c0)
+            text=struct.pack('<6I',0x14000002,0x1000,0xf9400001,0xf9400823,0xd61f0060,0xd65f03c0)
             raw[0x100:0x110]=text
             for offset in (0x18,0x60):struct.pack_into('<I',raw,offset,len(text))
             for offset in (0x20,0x30):
@@ -55,7 +55,8 @@ class AuditTests(unittest.TestCase):
             raw[0xa0:0xc0]=hashlib.sha256(text).digest()
             (root/'main').write_bytes(raw)
             report=audit(root,strict_cfg=True);module=report['modules'][0]
-            self.assertEqual(module['double_read_first_storage'],{'stack-based':1})
+            self.assertEqual(module['double_read_first_storage'],{'unproven-base':1})
+            self.assertEqual(module['double_read_unproven_base_origins'],{'incoming-register':1})
             self.assertEqual(module['indirect_origin_counts'],{'double-memory-loaded':1})
             self.assertEqual((module['status'],module['missing_static_targets']),('blocked',1))
 

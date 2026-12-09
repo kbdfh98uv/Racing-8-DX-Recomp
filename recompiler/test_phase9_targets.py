@@ -595,6 +595,32 @@ class Phase9TargetTests(unittest.TestCase):
                 self.assertEqual(checked['unresolved'],plain['unresolved'])
                 self.assertNotIn('double_read_first_storage',plain)
 
+    def test_unproven_double_read_base_origin_is_not_resolution(self):
+        # Central double read is always LDR X1,[X0]; LDR X3,[X1,#16]; BR X3.
+        body=[0xf9400001,0xf9400823,0xd61f0060]
+        for name,words,start,relocations in (
+            ('incoming-register',body,0,()),
+            ('stack-address',[0x910043e0]+body,4,()), # ADD X0,SP,#16
+            ('memory-loaded',[0xf9400080]+body,4,()), # LDR X0,[X4]
+            ('call-or-trap-boundary',[0x94000004]+body+[0xd65f03c0],4,()),
+            ('register-definition',[0xd2800020]+body,4,()), # MOVZ X0,#1
+            ('ambiguous-predecessors',[0x34000040,0xd503201f]+body,8,()),
+            ('relocated-instruction',[0x910043e0,0xd503201f]+body,8,
+             (dict(target=0,type=1027,symbol_index=0,addend=0x100),)),
+        ):
+            with self.subTest(name=name):
+                image=fixture(words)
+                image.relocations=list(relocations)
+                checked=discover(image,diagnostics=True)
+                plain=discover(image)
+                self.assertEqual(checked['double_read_first_storage'],{'unproven-base':1})
+                self.assertEqual(checked['double_read_unproven_base_origins'],{name:1})
+                self.assertEqual(checked['unresolved'],plain['unresolved'])
+                self.assertEqual(checked['recovered_indirect'],[])
+                self.assertEqual(checked['recovered_target_sets'],[])
+                self.assertNotIn('double_read_unproven_base_origins',plain)
+                self.assertIn(dict(pc=start+8,target=None,kind='indirect'),plain['unresolved'])
+
     def test_indirect_origin_diagnostics_are_not_resolution(self):
         # ADR X1,0x100; LDR X3,[X1]; MOV X5,X3; BR X5.
         code=struct.pack('<4I',0x10000801,0xf9400023,0xaa0303e5,0xd61f00a0)

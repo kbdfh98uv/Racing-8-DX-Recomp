@@ -566,7 +566,8 @@ def _first_read_storage(image, load, seen, predecessors, roots, relocations):
 
 
 def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64, *,
-                    register=None, inspect_base=True, double_read_storage=None, _load_evidence=None):
+                    register=None, inspect_base=True, double_read_storage=None,
+                    double_read_base_origins=None, _load_evidence=None, _base_diagnostic=False):
     """Diagnostic provenance, not a proof of a dynamic branch destination.
 
     Follow exact register copies along a single predecessor path. A load
@@ -582,8 +583,11 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
         parents=predecessors.get(cur,())
         if len(parents)!=1:return 'ambiguous-predecessors' if parents else 'incoming-register'
         prev=next(iter(parents));i=seen[prev];op=i['op'];o=i['operands']
+        if _base_diagnostic and relocations.overlap(prev,4):return 'relocated-instruction'
         if op in _ADDRESS_RD_OPS:
             if o['rd']==reg:
+                if (_base_diagnostic and op in ('ADD','SUB') and
+                        o['width']==64 and o['rn']==31):return 'stack-address'
                 if (op=='ORR_REG' and o['width']==64 and o['rn']==31 and o['rm']!=31
                         and not o['invert'] and not o['amount'] and not o['shift']):reg=o['rm']
                 else:return 'register-definition'
@@ -595,7 +599,8 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
                 address=None
                 if op=='LDR_LITERAL' and o['bytes']==8:address=o['address']
                 elif op=='LDR' and o['bytes']==8 and o.get('mode',2) in (0,2) and 'rm' not in o:
-                    base=prove_address_before(prev,o['rn'],seen,predecessors,roots)
+                    base=prove_address_before(prev,o['rn'],seen,predecessors,roots,
+                                              relocations=relocations if _base_diagnostic else None)
                     if base is not None:address=(base+o['offset'])&MASK
                 if address is not None and address%8==0:
                     matches=relocations.overlap(address,8)
@@ -616,6 +621,14 @@ def indirect_origin(image, pc, seen, predecessors, roots, relocations, budget=64
                             if evidence is not None:
                                 storage=_first_read_storage(image,evidence[0],seen,predecessors,roots,relocations)
                                 double_read_storage[storage]+=1
+                                if storage=='unproven-base' and double_read_base_origins is not None:
+                                    first_pc,_,first_operands,_=evidence[0]
+                                    # Observed provenance only: do not assign a value
+                                    # to a load, call result, or register at a join.
+                                    origin=indirect_origin(image,first_pc,seen,predecessors,roots,relocations,
+                                        budget=budget,register=first_operands['rn'],
+                                        inspect_base=False,_base_diagnostic=True)
+                                    double_read_base_origins[origin]+=1
                             return 'double-memory-loaded'
                 return 'memory-loaded'
         elif op in ('BL','BLR','SVC'):return 'call-or-trap-boundary'
