@@ -33,7 +33,7 @@ cmake --build build --target mk8dx-lite
 ./build/app/mk8dx-lite
 ```
 
-This builds the lightweight launcher and setup helper, not a complete playable game. The legacy launcher remains available as the separate `kartrecomp` target. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md) and [low-spec CLI guide](docs/LOW_SPEC_CLI.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
+This builds the modern full-feature launcher and setup helper, not a complete standalone game engine. The original `kartrecomp` interface remains available as a separate target. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md) and [low-spec CLI guide](docs/LOW_SPEC_CLI.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
 
 See [basic launcher](docs/LITE_LAUNCHER.md) and [comparison with other recompilation projects](docs/EXTERNAL_RECOMP_REVIEW.md).
 
