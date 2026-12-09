@@ -17,6 +17,7 @@ import struct
 from build_bundle import NAMES, read_module
 from inspect_image import ImageError, LIMIT, U64, parse, require
 from native_entry_map import spans, map_summary, verify_lookup
+from flow_decode import decode_for_cfg
 from run_bundle import Bundle, Context, Module, Region, U64T, P, bind, validate_layout
 
 INDIRECT = {0xd61f0000:'BR', 0xd63f0000:'BLR', 0xd65f0000:'RET'}
@@ -41,12 +42,70 @@ def raw_transfers(image):
             if op:yield start+4*i,op,(word>>5)&31
 
 
+def validate_audit_module(module, record):
+    """Static direct edges and every candidate entry must already be accounted for."""
+    cov=module['coverage'];n=record['supported']
+    require(all(cov[k]==n for k in ('executable_aligned_slots','decoded_slots','supported_decoded_slots')) and
+            all(cov[k]==0 for k in ('unclassified_slots','unknown_encoding_slots','recognized_unlowered_slots','unsupported_decoded_slots')),
+            'incomplete hosted text coverage')
+    fde=module['fde_range_coverage']
+    require(fde is not None and fde['decoded_inside']==fde['hinted_slots'] and
+            not fde['unclassified_inside'] and not fde['unsupported_inside'],'incomplete FDE coverage')
+    missing=module['missing_target_locations'];sites=module['indirect_sites']
+    require(len(missing)==len(sites)==module['missing_static_targets'] and
+            all(x['kind'] in ('indirect','indirect_call') and x['target'] is None for x in missing) and
+            sorted((x['pc'],x['kind']) for x in missing)==sorted((x['pc'],x['kind']) for x in sites),
+            'static or unaccounted CFG edge remains')
+    catalog=module.get('dossier_catalog')
+    if catalog is not None:
+        counts=catalog['counts']
+        require(catalog['raw_edge_inventory_complete'] is True and not catalog['gaps'] and
+                counts.get('site_decoded',0)==catalog['records'] and
+                not any(counts.get(k,0) for k in ('site_not_decoded','site_decode_mismatch','direct_target_not_decoded','direct_target_unsupported','indirect_unaccounted')),
+                'incomplete dossier edge coverage')
+
+
+def verify_direct_and_faults(image,lib,module,bias):
+    """Verify every encoded direct B/BL and every hosted terminal entry."""
+    run=bind(lib,'recomp_image_run_slice',None,[P]);lookup=bind(lib,'recomp_image_lookup',P,[U64T])
+    counts=Counter();faults=0
+    for seg in image.segments:
+        if 'x' not in seg.flags:continue
+        start=(seg.va+3)&~3;n=max(0,(seg.va+len(seg.data)-start)//4)
+        for i,(word,) in enumerate(struct.iter_unpack('<I',memoryview(seg.data)[start-seg.va:start-seg.va+4*n])):
+            major=word>>26
+            if major not in (5,0x25):continue
+            pc=bias+start+4*i;imm=word&0x3ffffff
+            if imm&0x2000000:imm-=1<<26
+            target=(pc+4*imm)&U64;call=major==0x25
+            require(bool(lookup(target)),'direct native destination missing')
+            ctx=Context();ctx.pc=pc;ctx.chain_budget=1;ctx.pending_svc=U64;ctx.x[30]=U64-3
+            ctx.n=1;ctx.c=1;ctx.x[0]=0x123456789abcdef0
+            expected=Context.from_buffer_copy(ctx);expected.pc=target;expected.chain_budget=0
+            if call:expected.x[30]=pc+4
+            run(C.byref(ctx));require(bytes(ctx)==bytes(expected),f'direct native single-step mismatch at {pc:#x}')
+            counts['BL' if call else 'B']+=1
+    for row in module['structural_text_evidence']['findings']:
+        pc=row['pc'];word=struct.unpack('<I',image.read(pc,4))[0]
+        require(word==row['word'],'structural text word mismatch')
+        if decode_for_cfg(word,pc,guest_cpu='cortex-a57',hosted_system=True).op!='HOSTED_UNDEFINED':continue
+        ctx=Context();ctx.pc=bias+pc;ctx.chain_budget=1;ctx.pending_svc=U64;ctx.x[30]=U64-3
+        expected=Context.from_buffer_copy(ctx);expected.chain_budget=0;expected.halted=3
+        run(C.byref(ctx));require(bytes(ctx)==bytes(expected),f'hosted terminal fault mismatch at {pc:#x}')
+        faults+=1
+    ops=module['coverage']['opcode_counts']
+    require(all(counts[k]==ops.get(k,0) for k in ('B','BL')) and faults==ops.get('HOSTED_UNDEFINED',0),
+            'direct/fault opcode inventory mismatch')
+    return dict(direct_sites=dict(sorted(counts.items())),terminal_faults=faults)
+
+
 def verify_module(image, lib, module, bias, targets):
     """Check all real lookup entries and raw BR/BLR/RET with bounded one-step tests."""
     require(type(bias) is int and bias%4==0 and 0<=bias<=U64,'invalid verification bias')
     targets=tuple(dict.fromkeys(targets));require(1<=len(targets)<=32 and all(type(t) is int and 0<=t<=U64 for t in targets),'invalid indirect verification targets')
     record=full_entry_record(image)
     require(module['native_entry_map']==map_summary(record),'audit does not prove full entry membership')
+    validate_audit_module(module,record)
     validate_layout(lib)
     require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
     require(bind(lib,'recomp_image_entry',U64T,[])()==image.entry,'wrong native entry')
@@ -81,7 +140,10 @@ def verify_module(image, lib, module, bias, targets):
             require(bytes(ctx)==bytes(expected),f'indirect native single-step mismatch at {pc:#x}')
             cases+=1
     require(matched==set(unresolved),'unaccounted unresolved indirect site')
-    return dict(**checks,indirect_sites=dict(sorted(counts.items())),
+    require(all(counts[k]==module['coverage']['opcode_counts'].get(k,0) for k in INDIRECT.values()),
+            'raw indirect opcode inventory mismatch')
+    direct=verify_direct_and_faults(image,lib,module,bias)
+    return dict(**checks,**direct,indirect_sites=dict(sorted(counts.items())),
                 unresolved_sites_checked=len(matched),single_step_cases=cases,
                 provenance='native-lookup-and-single-step-not-dynamic-reachability')
 
@@ -140,7 +202,7 @@ def main():
     a=p.parse_args()
     try:
         require(a.audit.is_file() and a.audit.stat().st_size<=LIMIT,'invalid audit file')
-        report=json.loads(a.audit.read_text());require(report.get('format')=='kart-exefs-audit-1' and report.get('hosted_system') is True and report.get('full_text_candidates') is True and not report['modules_error'],'expected full hosted-system analysis')
+        report=json.loads(a.audit.read_text());require(report.get('format')=='kart-exefs-audit-1' and report.get('hosted_system') is True and report.get('full_text_candidates') is True and report.get('strict_cfg') is True and not report['modules_error'],'expected strict full hosted-system analysis')
         mpath=a.bundle/'bundle.experimental.json'
         require(mpath.is_file() and not mpath.is_symlink() and mpath.stat().st_size<=1<<20,'invalid experimental manifest')
         manifest=json.loads(mpath.read_text())
@@ -155,13 +217,18 @@ def main():
         targets=[0,1,U64]
         for m in bundle.maps:
             for start,n in spans(m.image):targets.extend((m.bias+start,m.bias+start+4*(n-1),m.bias+start+1))
+        require(report.get('relocation_preflight',{}).get('status')=='validated' and
+                report['relocation_preflight']['writes']==bundle.relocations,
+                'relocation proof does not match loaded bundle')
         registry_checks=verify_registry(bundle)
         cross_module=verify_cross_module(bundle)
         results=[]
         for m,mapping,lib in zip(modules,bundle.maps,bundle.libs):
             result=verify_module(mapping.image,lib,m,mapping.bias,targets)
             results.append(dict(module=m['name'],**result))
-        print(json.dumps(dict(modules=results,unresolved_sites_checked=sum(r['unresolved_sites_checked'] for r in results),single_step_cases=sum(r['single_step_cases'] for r in results),lookup_checks=sum(r['lookup_checks'] for r in results),registry_checks=registry_checks,cross_module=cross_module,production_ready=False),sort_keys=True))
+        require(sum(r['unresolved_sites_checked'] for r in results)==report['missing_static_targets'],
+                'unaccounted whole-title CFG transfer')
+        print(json.dumps(dict(cfg_native_coverage_certified=True,modules=results,unresolved_sites_checked=sum(r['unresolved_sites_checked'] for r in results),single_step_cases=sum(r['single_step_cases'] for r in results),lookup_checks=sum(r['lookup_checks'] for r in results),registry_checks=registry_checks,cross_module=cross_module,production_ready=False),sort_keys=True))
     except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:p.exit(2,f'indirect certification: {exc}\n')
 
 if __name__=='__main__':main()

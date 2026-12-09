@@ -26,7 +26,7 @@ class IndirectCertificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
             for name in ('main','rtld'):(exefs/name).write_bytes(payload)
-            report=audit(exefs,strict_cfg=True,**options)
+            report=audit(exefs,strict_cfg=True,check_relocations=True,**options)
             self.assertEqual(report['modules_error'],0)
             out=root/'bundle';build(exefs,out,unit_source_bytes=65536,relative_entries=True,certification_build=True,**options)
             runner=root/'runner.so';compile_runner(runner);bundle=Bundle(exefs,out,runner)
@@ -37,6 +37,11 @@ class IndirectCertificationTests(unittest.TestCase):
                 self.assertEqual(result['unresolved_sites_checked'],2)
                 self.assertEqual(result['indirect_sites'],dict(BR=1,BLR=1,RET=3))
                 self.assertEqual(result['single_step_cases'],20)
+                self.assertEqual(result['direct_sites'],{'B':1})
+                self.assertEqual(result['terminal_faults'],2)
+                dropped=copy.deepcopy(evidence);dropped['indirect_sites'].pop()
+                with self.assertRaisesRegex(ImageError,'static or unaccounted CFG edge'):
+                    verify_module(m.image,lib,dropped,m.bias,[m.bias])
                 bad=copy.deepcopy(evidence);bad['indirect_sites'][0]['register']=2
                 with self.assertRaisesRegex(ImageError,'unresolved transfer audit mismatch'):
                     verify_module(m.image,lib,bad,m.bias,[m.bias])
