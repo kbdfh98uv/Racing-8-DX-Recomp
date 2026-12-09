@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <QGuiApplication>
+#include <QStyle>
+#include <QSize>
 #include <QScreen>
 #include "multiplayer_page.h"
 #include "controller_mapper.h"
@@ -123,14 +125,20 @@ QComboBox* makeCombo(const QStringList& items) {
 
 } // namespace
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+MainWindow::MainWindow(QWidget* parent, bool modern_ui) : QMainWindow(parent) {
     setWindowTitle(QStringLiteral("mk8dx-lite"));
-    resize(820, 600);
+    resize(modern_ui ? QSize(1080, 700) : QSize(820, 600));
+    if (modern_ui) setMinimumSize(860, 580);
 
     // Each setting in one place: Setup (game files, build), Play, Storage (where the game is kept; file clean-up settings later),
     // Graphics (everything the in-game menu also has), Controllers, Mods (with DLC), Miis, Online play.
     tabs = new QTabWidget;
     tabs->setUsesScrollButtons(true);
+    if (modern_ui) {
+        tabs->setDocumentMode(true);
+        tabs->setTabPosition(QTabWidget::West);
+        tabs->setIconSize(QSize(18, 18));
+    }
     setup_page = new SetupPage;
     tabs->addTab(scrolled(setup_page), tr("Setup"));
     connect(setup_page, &SetupPage::playRequested, this, &MainWindow::launch); // one place starts the game
@@ -141,6 +149,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     tabs->addTab(scrolled(buildModsTab()), tr("Mods"));
     tabs->addTab(buildMiiTab(), tr("Miis"));
     tabs->addTab(scrolled(multiplayer_page = new MultiplayerPage), tr("Online play"));
+    if (modern_ui) {
+        const QStyle::StandardPixmap icons[] = {
+            QStyle::SP_DirOpenIcon, QStyle::SP_MediaPlay, QStyle::SP_DriveHDIcon,
+            QStyle::SP_DesktopIcon, QStyle::SP_ComputerIcon, QStyle::SP_FileIcon,
+            QStyle::SP_DirHomeIcon, QStyle::SP_BrowserReload
+        };
+        for (int i = 0; i < tabs->count(); ++i) tabs->setTabIcon(i, style()->standardIcon(icons[i]));
+    }
     connect(setup_page, &SetupPage::buildingChanged, storage_page, [this](bool building) { storage_page->setLocked(building || game.state() != QProcess::NotRunning); });
     storage_page->setBusyCheck([this] { return importing || setup_page->isBuilding() || game.state() != QProcess::NotRunning; });
     connect(storage_page, &StoragePage::importedFiles, this, [this](bool game_files, bool mods) {
@@ -154,7 +170,189 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         for (int i = 0; i < tabs->count(); ++i)
             if (tabs->widget(i) != tabs->currentWidget()) tabs->setTabEnabled(i, !moving);
     });
-    setCentralWidget(tabs);
+    if (modern_ui) {
+        setStyleSheet(QStringLiteral(R"(
+            QMainWindow, QWidget {
+                background: #0b1220;
+                color: #e6edf7;
+                font-family: "Segoe UI", "Noto Sans", sans-serif;
+                font-size: 13px;
+            }
+            QFrame#launcherHeader {
+                background: #111d2c;
+                border: 1px solid #26384e;
+                border-radius: 14px;
+            }
+            QLabel#brandMark {
+                background: #54b5ff;
+                color: #071522;
+                border-radius: 11px;
+                font-size: 16px;
+                font-weight: 900;
+            }
+            QLabel#brandTitle {
+                color: #f5f8fc;
+                font-size: 19px;
+                font-weight: 800;
+            }
+            QLabel#brandSubtitle, QLabel#footerNote {
+                color: #8fa2b9;
+                font-size: 11px;
+            }
+            QLabel#editionPill {
+                background: #17334a;
+                border: 1px solid #28506c;
+                border-radius: 9px;
+                color: #86d0ff;
+                font-size: 10px;
+                font-weight: 800;
+                padding: 7px 11px;
+            }
+            QTabWidget::pane {
+                background: #111b29;
+                border: 1px solid #26384e;
+                border-radius: 14px;
+            }
+            QTabBar::tab {
+                background: transparent;
+                color: #9aabc0;
+                border: 1px solid transparent;
+                border-radius: 9px;
+                min-width: 144px;
+                min-height: 30px;
+                padding: 9px 12px;
+                margin: 4px 8px 4px 4px;
+                text-align: left;
+            }
+            QTabBar::tab:selected {
+                background: #1a3048;
+                border: 1px solid #2a5273;
+                border-left: 3px solid #54b5ff;
+                color: #f4f8ff;
+                padding-left: 10px;
+            }
+            QTabBar::tab:hover:!selected {
+                background: #152538;
+                color: #dce9f7;
+            }
+            QGroupBox {
+                background: #141f2e;
+                border: 1px solid #2b3d52;
+                border-radius: 11px;
+                margin-top: 17px;
+                padding: 13px;
+                font-weight: 650;
+            }
+            QGroupBox::title {
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 5px;
+                color: #c8d7e8;
+            }
+            QPushButton, QToolButton {
+                background: #20354b;
+                border: 1px solid #34516c;
+                border-radius: 8px;
+                color: #eef6ff;
+                padding: 8px 13px;
+            }
+            QPushButton:hover, QToolButton:hover { background: #2a4965; border-color: #4c789f; }
+            QPushButton:pressed, QToolButton:pressed { background: #17283b; }
+            QPushButton:disabled, QToolButton:disabled {
+                background: #182332;
+                border-color: #263446;
+                color: #65758a;
+            }
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {
+                background: #0c1623;
+                border: 1px solid #30455d;
+                border-radius: 7px;
+                color: #e6edf7;
+                padding: 7px 9px;
+                selection-background-color: #286b9a;
+            }
+            QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+            QPlainTextEdit:focus, QTextEdit:focus { border: 1px solid #54b5ff; }
+            QComboBox::drop-down { border: 0; width: 24px; }
+            QAbstractItemView {
+                background: #101b29;
+                color: #e6edf7;
+                border: 1px solid #30455d;
+                selection-background-color: #204d70;
+            }
+            QCheckBox { spacing: 8px; color: #d7e2ef; }
+            QCheckBox::indicator { width: 16px; height: 16px; }
+            QListWidget, QTableWidget {
+                background: #0d1724;
+                alternate-background-color: #142131;
+                border: 1px solid #30455d;
+                border-radius: 8px;
+                gridline-color: #26384b;
+            }
+            QListWidget::item { padding: 7px; }
+            QListWidget::item:selected { background: #1d4260; color: #ffffff; }
+            QHeaderView::section {
+                background: #172638;
+                color: #b9c9dc;
+                border: 0;
+                padding: 7px;
+            }
+            QProgressBar {
+                background: #0c1623;
+                border: 1px solid #30455d;
+                border-radius: 6px;
+                color: #e6edf7;
+                text-align: center;
+                min-height: 12px;
+            }
+            QProgressBar::chunk { background: #3197d2; border-radius: 5px; }
+            QScrollArea { border: 0; background: transparent; }
+            QScrollArea > QWidget > QWidget { background: transparent; }
+            QToolTip {
+                background: #172638;
+                color: #f4f8ff;
+                border: 1px solid #46617c;
+                padding: 5px;
+            }
+        )"));
+        auto* shell = new QWidget(this);
+        auto* shellLayout = new QVBoxLayout(shell);
+        shellLayout->setContentsMargins(16, 14, 16, 10);
+        shellLayout->setSpacing(12);
+
+        auto* header = new QFrame(shell);
+        header->setObjectName(QStringLiteral("launcherHeader"));
+        auto* headerLayout = new QHBoxLayout(header);
+        headerLayout->setContentsMargins(14, 10, 16, 10);
+        headerLayout->setSpacing(12);
+        auto* mark = new QLabel(QStringLiteral("MK"), header);
+        mark->setObjectName(QStringLiteral("brandMark"));
+        mark->setAlignment(Qt::AlignCenter);
+        mark->setFixedSize(42, 42);
+        auto* brandColumn = new QVBoxLayout;
+        brandColumn->setSpacing(1);
+        auto* brand = new QLabel(QStringLiteral("mk8dx-lite"), header);
+        brand->setObjectName(QStringLiteral("brandTitle"));
+        auto* subtitle = new QLabel(tr("Mario Kart 8 Deluxe · Native PC launcher"), header);
+        subtitle->setObjectName(QStringLiteral("brandSubtitle"));
+        brandColumn->addWidget(brand);
+        brandColumn->addWidget(subtitle);
+        headerLayout->addWidget(mark);
+        headerLayout->addLayout(brandColumn);
+        headerLayout->addStretch(1);
+        auto* edition = new QLabel(tr("NATIVE AOT"), header);
+        edition->setObjectName(QStringLiteral("editionPill"));
+        headerLayout->addWidget(edition);
+
+        auto* footer = new QLabel(tr("Your game files and settings stay on this PC · The engine validates native modules at launch"), shell);
+        footer->setObjectName(QStringLiteral("footerNote"));
+        shellLayout->addWidget(header);
+        shellLayout->addWidget(tabs, 1);
+        shellLayout->addWidget(footer);
+        setCentralWidget(shell);
+    } else {
+        setCentralWidget(tabs);
+    }
 
     QSettings prefs;
     QString root = prefs.value(QStringLiteral("game_root")).toString();
