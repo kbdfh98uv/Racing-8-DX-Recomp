@@ -20,6 +20,7 @@ from build_bundle import NAMES
 from relocate import plan
 from root_index import read_root_index
 from dossier_cfg import audit_catalog
+from phase9_evidence import unknown_classification, initial_pointer_tables
 from unwind_roots import embedded_root_inventory, unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
 from recover_targets import RelocationIndex
@@ -438,6 +439,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                         overlaps_fde_hint=(any(lo<pc+8 and pc<hi for lo,hi in fde_ranges)
                                            if root_info is not None or embedded_roots else None),
                         provenance='parsed-nso-entry-link-not-runtime-reachability')
+                item['classification']=unknown_classification(item,guest_cpu)
             require(len(unknown)==coverage['unknown_encoding_slots'],'unknown evidence accounting mismatch')
             fde,gaps=(fde_range_analysis(graph,fde_ranges)
                       if root_info is not None or embedded_roots else (None,None))
@@ -527,6 +529,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 t['target_lowering'] for t in targets if 'target_lowering' in t).items()))
             initial=initial_relocation_entry_coverage(mappings,writes,graphs,target_index=target_index)
             report['initial_relocation_entry_coverage']=initial
+            report['initial_pointer_tables']=initial_pointer_tables(mappings,writes,target_index.locate)
             report['initial_unknown_relocation_evidence']=initial_unknown_relocation_evidence(
                 modules,mappings,initial['exceptional_candidates'])
         except ImageError as exc:

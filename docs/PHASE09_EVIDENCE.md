@@ -230,3 +230,27 @@ python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relo
 The actual full strict graph with the new catalog comparison has not yet been rerun here: the container cannot clone the repository (DNS unavailable); connector changes are committed and CI provides synthetic regression checks. No private bytes, raw reports, maps or pseudocode are committed. Phase 09 stays open: indirect targets and remaining code/data classifications require independent proof.
 
 Additional local checks: independently enumerated every raw BL/BLR and external B encoding in all non-overlapping FDE ranges. The 354,808 recorded sites are an exact set match, with zero missing or extra sites in that scope. Compact SQLite call rows matched the full TSV rows exactly. All 16,801 PLT entries passed a separate check of the four actual instructions, DT_JMPREL relocation type and dynamic symbol name. The 477 distinct native NVN SDK destinations match original RELATIVE relocations, exact FDE sizes and both modules' function-name strings; MAIN's writable runtime slots still do not prove active call targets. The verifier now rejects omitted encoded sites and emits private actionable CFG gap locations, not just counts. Raw encoding completeness within FDEs does not imply whole executable or runtime CFG completeness.
+
+## Exact-source local dossier audit and initial pointer coverage
+
+Recovered a source archive from the successful Linux CI artifact for `48ac8e3` and synchronized the changed auditor/catalog sources. Git blob identities of the audit, CFG, recovery, decoder and bundle builder matched `5e76c13`. The previous two-million-instruction per-module default truncated MAIN; the four-million bound completed the same analysis. No original bytes were changed.
+
+| Metric | Embedded roots | Embedded + all initial relocation roots |
+|---|---:|---:|
+| Decoded aligned slots | 4,791,047 | 4,791,307 |
+| Unclassified slots | 41,695 | 41,435 |
+| Unresolved transfers | 66,645 | 66,648 |
+| Initial executable pointer destinations not decoded | 10 | 0 |
+| Initial PLT destinations not decoded | 3 | 0 |
+
+Both audits had four blocked modules, zero module errors and 207,399 validated relocation writes. The additional 260 decoded slots exposed three additional pending transfers and one additional UDF-shaped root. The 55,806 unique initial executable pointer destinations are now all accounted for: 55,801 supported and five unknown. Of 16,801 PLT sites, 16,799 point initially to supported entries, one to an exception-encoding entry and one to a null pointer. Mutable GOT state remains unproven.
+
+The full `--dossier` run on the all-relocation-root configuration passed the byte/FDE/PLT catalog validation in all four modules, with 352,437 of 354,808 catalog sites decoded; 2,371 remain outside the discovered graph. Every decoded direct catalog edge had a decoded destination (306,494). One catalog BLR was statically recovered; 45,942 decoded BLR sites were unresolved. These counts are not a dynamic coverage certificate.
+
+The new evidence module classifies the ten unsupported unknown words by their architectural behavior if fetched: five UDF encodings, five A64 unallocated major-group encodings with the explicit Cortex-A57 model. Three UDFs have MOD0-prefix evidence and one has PC-relative inline-literal evidence; the latter has an unresolved LR escape. The remaining UDF is a relocation-root conflict. See [Arm UDF](https://support.arm.com/documentation/ddi0602/2021-09/Base-Instructions/UDF--Permanently-Undefined-) and [A64 top-level encodings](https://support.arm.com/documentation/ddi0602/2023-12/Index-by-Encoding). No root was dropped, no trap lowered and no claim of non-execution made.
+
+Initial table inventory from the validated relocation plan: 1,146 named vtable/construction-table ranges in SDK/SubSDK0; 7,556 anonymous contiguous executable-pointer runs across all four modules (6,602 in MAIN). These are initial candidate tables, not reconstructed object classes or immutable runtime vtables. Named ranges had 15,869 initially supported executable pointer slots and 1,745 non-executable slots; anonymous runs included 141,040 supported slots and five exceptional slots. Overlapping named symbol ranges may count a slot more than once; table counts are not a global partition. Two focused evidence tests and 29 existing audit tests passed locally. Strict exit remains 1. Use the latest CI to confirm the integrated changes.
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --relocation-roots all --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip > /private/phase09.json
+```

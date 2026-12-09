@@ -19,7 +19,8 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
                              prove_zero_extended_before, recover_shared_switch, prove_address_set_before,
                              recover_interleaved_switch)
 
-DEFAULT_MAX_INSTRUCTIONS=2_000_000
+# Per-module budget: the retail MAIN exceeds two million aligned words.
+DEFAULT_MAX_INSTRUCTIONS=4_000_000
 _INSTRUCTION_WORD=struct.Struct('<I')
 
 
