@@ -1,4 +1,4 @@
-# Development policy — ULTIMATE N100
+# Development policy — mk8dx-lite
 
 The [20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md) is the sole source of truth for phase numbering, status and exit gates. The only active implementation branch is `low-spec-optimization`. Main is a preserved upstream reference; platform and A/B branches are historical.
 

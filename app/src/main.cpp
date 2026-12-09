@@ -17,7 +17,8 @@
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("KartRecomp"));
-    QApplication::setApplicationName(QStringLiteral("KartRecomp"));
+    QApplication::setApplicationName(QStringLiteral("KartRecomp")); // Preserve existing settings identity.
+    QApplication::setApplicationDisplayName(QStringLiteral("mk8dx-lite"));
     QApplication::setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
     DataLayout::ApplyRecompLauncherData(); // under RecompLauncher: data, settings and caches go in its folder
 #ifdef Q_OS_WIN
@@ -54,7 +55,7 @@ int main(int argc, char** argv) {
     LauncherLanguage::Install();
     // The game was put on another drive (Storage tab) and that drive is not there: never quietly start over in an empty place.
     while (Storage::Missing()) {
-        QMessageBox box(QMessageBox::Warning, QStringLiteral("KartRecomp"),
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("mk8dx-lite"),
                         QCoreApplication::translate("Messages", "The game is kept in %1, which is not there. Is the SD card or drive connected?").arg(QDir::toNativeSeparators(Storage::Chosen())));
         auto* retry = box.addButton(QCoreApplication::translate("Messages", "Try again"), QMessageBox::AcceptRole);
         auto* standard = box.addButton(QCoreApplication::translate("Messages", "Use this device's folders this time"), QMessageBox::ActionRole);

@@ -1,109 +1,54 @@
-# Racing 8 DX Recomp
+# mk8dx-lite
 
-<a href="https://recomplauncher.com/game/racing-8-dx-recomp"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+Experimental low-spec, ahead-of-time (AOT) native recompilation project for Mario Kart 8 Deluxe, forked from Racing 8 DX Recomp. The priority is a lightweight PC build for Intel N100-class hardware, without a guest interpreter or JIT.
 
-**Mario Kart 8 Deluxe, recompiled to run natively on your PC. Your own game, no emulator JIT, with modern upscaling and frame generation built in.**
-
-Not affiliated with or endorsed by Nintendo. You supply your own legally obtained game dump, keys and firmware; this project ships none of them,
-and no recompiled game code either (see [LEGAL.md](LEGAL.md)). (*KartRecomp* is the launcher's name inside the project.)
-
-## Experimental Intel N100 fork profile
-
-**Single active N100 development branch: `low-spec-optimization`.** All completed and in-progress phase work belongs here; no separate phase branches are needed. The upstream mirror (`main`) and unrelated platform ports are not part of this build. Linux x86-64, Intel N100/Gracemont, Intel UHD/Mesa ANV and a 4 GB RAM budget are the primary target. Keep AOT-only execution and original game speed; do not claim commercial playability or target FPS before measurement. The independent recompiler remains experimental alongside the existing engine/exporter, not a second release build.
-
-**Current development: phase 09 only — CFG and native entry coverage.** See the [canonical 20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md), [contribution rules](CONTRIBUTING.md) and [documentation index](docs/README.md). See [ULTIMATE N100](docs/ULTIMATE_N100.md) for the 4 GB Linux optimization source/CLI kit, matching release bridge and validation limits. The full fork engine is not built or certified on N100 hardware.
-
-## Why it looks and runs better
+## Target and status
 
 | | |
 |---|---|
-| **Pick your resolution, natively** | Output at **720p, 1080p, 1440p or 4K**, switched live from the in-game menu (F10, or both stick buttons). The game's own 3D scene is drawn at the size you choose, the HUD stays razor sharp, and textures follow the resolution (per-resolution LOD, bloom scaling). |
-| **Render scale 33% to 200%** | Draw the 3D scene below native and upscale it for speed, at native with anti-aliasing (**DLAA**), or **supersample up to 200%**. The HUD is always drawn at full output resolution, after the upscale. |
-| **AMD FSR 3.1 upscaling** | Temporal FSR 3.1 (AMD FidelityFX SDK, Vulkan) fed by motion vectors from the game's depth buffer and camera, plus exact per-object vectors for karts, characters and items from the game's own vertex shaders; camera jitter switches on automatically. Built-in **FSR 1** and adjustable sharpening too. |
-| **FSR 3 frame generation, 2x** | AMD's optical-flow frame interpolation on the HUD-free 3D image, with the HUD laid over each generated frame so it never smears. Measured in a scripted race: the game keeps its 58 to 60 fps, the display shows double. (Half a frame of added latency, like any interpolation.) A built-in interpolator is the fallback. |
-| **DLSS, experimental** | **DLSS upscaling and DLSS frame generation** for NVIDIA RTX GPUs, through NVIDIA's public NGX SDK, as plugins you build yourself (`plugins/dlss/`). It is written and compiles, but our development machine has an AMD GPU: **untested on real NVIDIA hardware so far**, so expect rough edges and please report what you see. |
-| **HDR10 output** | True HDR with adjustable paper white and peak brightness, tonemapped by us from the game's HDR scene, HUD kept at a sensible level. |
-| **Native renderer** | The game's own graphics calls are translated straight to Vulkan (no emulated GPU): 60 fps races, 4-player split-screen, a sub-pixel jitter and depth-based motion vector pipeline that temporal upscalers need. |
-| **No JIT, ever** | Every instruction of the game runs as ahead-of-time compiled code. A missing block is a bug to fix, never a fallback to a JIT. |
+| Primary platform | Linux x86-64, Intel N100 / four Gracemont cores |
+| Graphics | Intel UHD, Vulkan / Mesa ANV |
+| Memory | 4 GB total system RAM, including shared GPU memory |
+| Acceptance | Normal game speed; 720p or lower output; mean ≥30 native FPS, 1% low ≥24 FPS as a target, not a result |
+| Active development | `low-spec-optimization` — phase 09, CFG and native entry coverage |
 
-Everything above is a row in the F10 menu. The launcher's Enhancements tab sets the starting values.
+The fork has two distinct execution paths: the existing static exporter and patched engine, and an experimental independent recompiler/runtime. The latter is not yet a playable release. Prior upstream gameplay claims and isolated microbenchmarks are not proof of performance on the N100. Full engine and retail-title certification remain open.
 
-### Honest status of each piece
+## Architecture
 
-| Piece | State |
-|---|---|
-| Output resolution, render scale, DLAA, supersampling, FSR 1, sharpening | working, used daily |
-| FSR 3.1 upscaling plugin, FSR 3 frame generation plugin | working on AMD (RDNA 4) / Vulkan; the SDK is fetched, never committed |
-| Built-in frame interpolator | working |
-| HDR10 output | working (needs the display in HDR mode) |
-| **DLSS upscaling / DLSS frame generation** | Windows: tested by the maintainer on an NVIDIA PC; the launcher's **Set up NVIDIA DLSS** button builds the plugin on your PC (needs the free Visual Studio Build Tools). Linux: the launcher's **Set up NVIDIA DLSS** button builds it on your PC; **not yet run on an NVIDIA GPU on Linux** |
-| **FSR 4.1.2** (Windows) | AMD's official Vulkan release (SDK 2.4.0, 2026-10-28): plugin in the Windows zip (AMD's signed DLLs, unmodified, with their licence), **not yet run on an RX 9000**; model select (FP8 / INT8 / lightweight INT8) in the in-game menu. See `docs/WINDOWS_PLUGINS.md` |
-| Linux (AppImage, launcher with updater, mods) | working; built on Ubuntu 22.04, so it needs glibc 2.35+ (Ubuntu 22.04+, Fedora, SteamOS, Debian 12+) |
-| Windows | supports Windows 10/11 64-bit (portable zip, built locally with MSVC) |
+1. Locally supplied game files are inspected and translated from AArch64 into native host code before execution.
+2. The runtime maps the modules, resolves relocations and dispatches only compiled native entries. Missing entries fail explicitly.
+3. Native SDK bridges and the NVN-to-Vulkan backend reduce host overhead while preserving game behavior.
 
+The independent pipeline lives in `recompiler/` and `runtime/kart_runtime/`. Production compatibility and integration patches live in `patches/suyu/`. See [engine ownership](docs/ENGINE_OWNERSHIP.md) and [exporter boundary](docs/EXPORTER_OWNERSHIP_BOUNDARY.md).
 
-## How it works
+## Build and use
 
-1. Open the launcher (the AppImage on Linux). Its **Setup** page asks for your own files: the base game, the 3.0.4 update, optional DLC,
-   your `prod.keys` and your firmware. Each file is checked on the spot and a wrong one says why (an old 32-bit update, another game, a key
-   missing).
-2. **Build game** turns them into the game on your PC. The AppImage carries everything it needs: the prebuilt engine, the exporter that
-   translates the game's AArch64 code into C, and a compiler. The tiered build (hot code optimised, cold code compiled fast) takes about
-   5 minutes on an 8-thread PC; a test boot then checks that every instruction runs as recompiled code (no JIT, ever) before **Play**
-   is enabled.
-3. Nothing from the game is ever shipped: the translated code and your files stay in your own folders
-   (`~/.local/share/kartrecomp`, `~/.config/kartrecomp`, `~/.cache/kartrecomp`).
+Build the existing Qt 6 launcher (CMake 3.22+, Ninja, Qt Widgets/Network and Zlib development dependencies):
 
-4. **Play without the launcher** (TV, controller, Steam): start it with `--nolauncher` (add `-f` or `--fullscreen` for fullscreen), e.g. `Racing_8_DX_Recomp-x86_64.AppImage --nolauncher -f`
-   or `kartrecomp.exe --nolauncher` (add that as a non-Steam game). The game starts with your saved settings; the in-game menu (F10, or
-   L3+R3 on a controller) has the graphics settings. The console language (the game's language) is on the launcher's Play tab.
-
-The full recipe, including memory and time costs, is in [docs/PIPELINE.md](docs/PIPELINE.md).
-
-## More features
-
-| Feature | State |
-|---|---|
-| DLC via `content/dlc/*.nsp` | working |
-| Mods (layered romfs data mods, character swaps, text merge between mods), per-mod switches | working |
-| Controller auto-mapping (SDL3), 1 to 4 players | working (Steam Controller goes through SDL3 too, not yet tried on real hardware) |
-| Saves, config and logs in a portable `user/` folder (or the XDG folders in the AppImage) | working |
-| Updater: checks this repository's releases (a source checkout pulls and rebuilds, an AppImage replaces itself) | working |
-| Console language (launcher, Play tab) | working |
-| Start without the launcher (`--nolauncher`, for TV / Steam) | working |
-| Online play | not supported (the game shows its "can't connect" error and returns to the menu); see the [roadmap](docs/ROADMAP.md) |
-| Game versions | the **3.0.4** or **4.0.1** update; any firmware, with `prod.keys` from that firmware version or newer |
-| Custom frame rates above 60 | planned (needs game-side patches, see the [roadmap](docs/ROADMAP.md)) |
-
-## Building the launcher
-
-```bash
-cmake -S . -B build -G Ninja && cmake --build build
+```sh
+cmake -S . -B build -G Ninja
+cmake --build build
 ./build/app/kartrecomp
 ```
 
-You need Qt 6 (Widgets, Network) and CMake 3.22 or newer.
+This builds the launcher, not a complete playable game. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md), [N100 CLI kit](docs/LOW_SPEC_CLI.md) and [Linux build instructions](docs/ULTIMATE_N100.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
 
-Release builds: Linux `packaging/linux/build-release-ubuntu2204.sh` (podman, Ubuntu 22.04: engine, exporter, launcher and the AppImage);
-Windows: built locally with Visual Studio 2022 and Qt 6.7 (steps in `COOPERATE.md` and `docs/HANDOFF-WINDOWS.md`). GitHub Actions only run by hand.
+For independent development and tests, see the [recompiler quickstart](recompiler/README.md).
 
-## Credits
+## Documentation
 
-The engine retains selected Suyu/Eden GPL-3.0 libraries (notably content/crypto, audio, input, profile/Mii and shader translation).
-Its game kernel, service runtime and NVN-to-Vulkan renderer are project-native; it does not run the game through an emulator JIT.
-See [ENGINE OWNERSHIP](docs/ENGINE_OWNERSHIP.md) for the dependency boundary. AMD FidelityFX (MIT) is used for FSR 3.1 and frame
-generation; NVIDIA's public NGX SDK is used by the optional DLSS plugin (its libraries are never redistributed). Not endorsed by any of them.
+- [Current roadmap and acceptance gates](docs/ULTIMATE_N100_ROADMAP.md) — the single source of truth.
+- [Documentation index](docs/README.md) — guides, architecture, benchmarks and historical records.
+- [Latest native optimization evidence](docs/N100_NATIVE_FAST_PATHS_2026_12_09.md).
+- [Development policy](CONTRIBUTING.md).
 
-## Repository layout
+## Name and compatibility
 
-```
-app/            Qt6 launcher source
-runtime/        first-party, standalone kart_runtime source and tests
-patches/suyu/   engine integration patches (static modules, host hooks, native renderer adapters)
-plugins/        FSR 3 and DLSS plugins (built against the vendors' SDKs, fetched at build time)
-packaging/      AppImage packaging
-tools/          helper scripts (recompiler, TAS and benchmark tools, packing)
-docs/           pipeline, upscaler, native renderer, roadmap, notes
-data/           the hot-block list (addresses only) for the fast build
-local/          gitignored: your game build, keys, saves. Never committed.
-```
+mk8dx-lite is the public project name. The inherited `kartrecomp` executable, XDG/config/save directories, environment variables (`KARTRECOMP_*`), module names, release asset filenames and ABI remain unchanged. This avoids breaking existing installations or builds. Upstream integrations are not rebranded as fork releases until their release endpoints are verified.
+
+## License and credits
+
+This project is not affiliated with or endorsed by Nintendo. It ships no game data, keys, firmware or generated game code. Users supply their own legally obtained files. See [LEGAL.md](LEGAL.md) and [LICENSE](LICENSE).
+
+The inherited engine retains selected Suyu/Eden GPL libraries. The project includes native runtime and graphics work and optional vendor upscaler integrations under their respective licenses. The original upstream feature descriptions are preserved in the [pre-rebrand README](README_UPSTREAM_REFERENCE.md).

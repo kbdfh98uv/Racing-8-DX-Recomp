@@ -4,7 +4,7 @@ Not legal advice. This file states the rules this project holds itself to.
 
 ## What this repository contains
 
-- The source of the KartRecomp launcher (Qt6, C++), our build tooling and our documentation.
+- The source of the mk8dx-lite launcher (inherited internal name KartRecomp, Qt6, C++), our build tooling and our documentation.
 - Patches against a GPL-licensed fork of the suyu emulator (`patches/suyu/`), and pointers to
   third-party repositories as git submodules. We do not copy third-party code that has no license.
 

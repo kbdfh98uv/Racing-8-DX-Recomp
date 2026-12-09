@@ -124,7 +124,7 @@ QComboBox* makeCombo(const QStringList& items) {
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    setWindowTitle(QStringLiteral("KartRecomp"));
+    setWindowTitle(QStringLiteral("mk8dx-lite"));
     resize(820, 600);
 
     // Each setting in one place: Setup (game files, build), Play, Storage (where the game is kept; file clean-up settings later),

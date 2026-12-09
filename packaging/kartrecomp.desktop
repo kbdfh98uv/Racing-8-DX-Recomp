@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=KartRecomp
+Name=mk8dx-lite
 Comment=Static recompilation of a kart racing game, built from your own game files
 Exec=mk8d
 Icon=kartrecomp
