@@ -29,7 +29,7 @@ Inherited component reference (contains historical status): [native engine](NATI
 
 ## Historical plans and upstream references
 
-These documents preserve earlier project context and do not define current acceptance gates: [Repository audit](REPOSITORY_AUDIT.md) · [Upstream roadmap](ROADMAP.md) · [Low-spec backlog](LOW_SPEC_BACKLOG.md) · [Legacy phase 18B](LOW_SPEC_PHASE18B.md) · [Pre-rebrand project reference](../README_UPSTREAM_REFERENCE.md)
+These documents preserve earlier project context and do not define current acceptance gates: [Repository audit](REPOSITORY_AUDIT.md) · [Upstream roadmap](ROADMAP.md) · [Legacy phase 18B](LOW_SPEC_PHASE18B.md) · [Pre-rebrand project reference](../README_UPSTREAM_REFERENCE.md)
 
 ## Optional content and upstream release history
 
