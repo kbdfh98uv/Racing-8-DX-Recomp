@@ -308,3 +308,87 @@ passed. The [workflow for the recovery change](https://github.com/kbdfh98uv/mk8d
 was still running at the time of recording. Phase 09 remains partial:
 the audit, initial target coverage, and regression checks are evidence,
 not a waiver of unresolved dynamic dispatch or exception contracts.
+
+
+## Conservative native entry envelope (2026-12-09)
+
+The four original modules and full private dossier were audited locally on
+the exact changed source blobs (verified against GitHub). No title bytes or
+raw reports are published. All modes retain strict failure on unsupported
+instructions and unresolved edges.
+
+- `162b02e`: masked/zero-extended switch indices and optional
+  `--abi-switch-roots`. The latter only seeds independent possible entries
+  under a bounded AAPCS64 call-preservation hypothesis, never certified edges.
+  59 sites, 481 new candidate roots; the native BR still reads the actual
+  computed register. A native test changes the table base and verifies both
+  a different valid destination and a missing native entry.
+- `64219ea`: prove index copies before comparisons across all known
+  predecessor paths. Track writes between comparison and guard rather than
+  incorrectly inheriting stale base/index values. Compared with the previous
+  candidate audit, nine recovered switch proofs were lost and three gained;
+  decoded coverage fell by 1,504 slots, a conservative correction, while
+  dossier gaps fell from 301 to 280. This is not a monotonic accuracy claim.
+- `8ef8708`: opt-in `--full-text-candidates` in discovery, auditor and
+  bundle builder. Seed every remaining aligned decoder-supported file-backed
+  text word independently. Revalidate existing recovered edges with the
+  added roots. Explicitly count all remaining nonlowerable raw slots. This
+  covers a superset of possible code and is not a code/data reachability
+  certificate. The option does not lower an unsupported instruction, invent
+  a stub, enable JIT or publish an engine-compatible manifest.
+
+| Metric | Prior strict baseline 5fa0704 | ABI candidates + corrected aliases | Full-text candidates |
+|---|---:|---:|---:|
+| Decoded aligned text slots | 4,808,433 | 4,818,821 | 4,832,678 |
+| Decoder-supported decoded slots | 4,808,403 | 4,818,791 | 4,832,644 |
+| Unclassified slots | 24,309 | 13,921 | 64 |
+| Unclassified slots within FDEs | 23,749 | — | 0 |
+| Dossier encoded sites not decoded | 1,475 | 280 | 0 |
+| Recovered switch sites | 1,620 | 1,619 | 1,619 |
+| Unresolved indirect sites | 66,608 | 66,756 | 66,765 |
+| Decoded unknown slots | 10 | 10 | 14 |
+| Recognized but unlowered slots | 20 | 20 | 20 |
+
+The full-text mode added 13,853 independent candidate roots. All 354,808
+dossier encoded call/branch sites and all 4,763,748 FDE-aligned slots
+are decoded; there are zero decoder-supported aligned file-backed slots
+without a candidate entry. These are offline graph facts, **not** a complete
+native module build. 308,685 direct catalog sites have decoded destinations;
+46,123 indirect catalog sites include one recovered target and 46,122
+unresolved calls. The total unresolved indirect count also includes other
+indirect sites outside that catalog. All 207,399 relocations validate.
+All four modules analyze without error but remain blocked (strict exit 1).
+Initial PLT counts are unchanged: 16,799 supported, one exception-encoding
+conflict and one null pointer.
+
+An independent raw-word rescan accounts for the 64 still-unclassified
+positions: four NSO MOD0 link words, 15 words in MOD0 headers, nine inline
+literals matching the existing proved BL+8 link-acquisition pattern, and
+36 zero-fill candidates. Of the 64 encodings, 45 are UDF-shaped and 19
+are other unknown/data words. This is structural evidence, not proof of
+non-execution. Three of the four additional decoded unknowns follow an
+artificial entry at a MOD0 magic word (which itself decodes as ADR);
+the fourth is another PC-relative inline literal. The 14 decoded unknown
+words comprise 11 with architectural exception evidence and three with
+MOD0-field evidence. Preserve conflicting independent roots, and do not
+silently exclude an entry to achieve a green audit.
+
+Local: 117 focused tests passed, followed by a separate passing
+bundle/audit integration test (118 focused tests total), including actual
+native lookup with GCC and Clang, invalid/misaligned addresses, unsupported
+path rejection, manifest gates, and address-budget exhaustion.
+Independent CI passed for [162b02e](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48421789487)
+and [64219ea](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48422538772).
+[8ef8708 CI](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48423163948)
+and its full engine workflow were not complete at recording time.
+No game FPS or title boot claim is made.
+
+```sh
+python3 recompiler/audit_exefs.py --exefs /private/exefs --embedded-roots --relocations --relocation-roots all --strict-cfg --guest-cpu cortex-a57 --dossier /private/full-dossier.zip --abi-switch-roots --full-text-candidates > /private/phase09-envelope.json
+```
+
+Phase 09 stays partial: candidate address coverage is no substitute for
+certified native dispatch of legitimate runtime targets, exception/data
+conflict resolution and a strict successful audit. Do not move the active
+implementation gate or publish an acceptance manifest until those
+requirements are demonstrated.

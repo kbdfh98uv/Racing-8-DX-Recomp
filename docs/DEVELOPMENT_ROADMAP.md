@@ -57,7 +57,7 @@ Phase 07 certification remains open (private-title boot and Windows engine), exp
 
 ### Phase 09 exit checklist
 
-- [x] Run a fresh strict four-module ExeFS audit on exact candidate source (`11a269a`); exit 1, all four modules remain blocked.
+- [x] Run a fresh strict four-module ExeFS audit on exact candidate source (`8ef8708`); exit 1, all four modules remain blocked. The optional conservative full-text candidate envelope accounts for every decoder-supported aligned text address, not runtime reachability.
 - [ ] Classify every remaining unknown word as code, data or exception with independently checkable evidence; never hide unknowns by dropping roots.
 - [ ] Account for required entry points and unresolved BR/BLR, including double-pointer and memory-loaded dispatch: prove finite targets or explicit strict native-only dispatch coverage, without interpreter/JIT.
 - [ ] Account for FDE interval gaps, tail calls, non-returning paths and switch recovery; preserve conservative roots and revalidate withdrawn edges.
@@ -68,7 +68,7 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 ### Current evidence and limitations
 
 - Phase 08: four private modules inventoried, 207,399 relocation writes validated; this is not production loader parity.
-- Phase 09: last explicitly recorded strict audits remain blocked. See [detailed evidence](PHASE09_EVIDENCE.md) for exact revisions, coverage counts and unresolved targets.
+- Phase 09: strict audit at `8ef8708` remains blocked. Full-text candidate mode covers 354,808/354,808 raw dossier sites and leaves 64 unclassified text slots, 14 decoded unknowns and 66,765 unresolved indirect sites. See [detailed evidence](PHASE09_EVIDENCE.md); candidate coverage is not native runtime certification.
 - The dossier cross-check and native fast paths are implemented: [recompiler guide](../recompiler/README.md), [optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md). The independent recompiler CI at `4d3fa3f` passed ([run](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48381068320)); this does not certify subsequent engine changes.
 - Full patched-engine compilation, private-title boot, production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization or the broader hardware scope.
 
