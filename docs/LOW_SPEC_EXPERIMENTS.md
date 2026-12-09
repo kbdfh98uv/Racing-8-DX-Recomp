@@ -1,4 +1,6 @@
-# Controlled native-code experiments (Intel N100)
+# Controlled native-code experiments (historical Intel N100 reference)
+
+> Hardware-specific experimental record, not the project's primary target. For current cross-hardware acceptance, see [low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md).
 
 These are local experiments, not a release profile or game FPS claims. Keep the original engine/executable, exporter, compiler and input dump identical. Use separate private XDG profiles for each successful Setup; never publish generated modules, profile data or game files. The engine build is still blocked by the missing authored strict loader. This workflow uses the original engine bridge from Low Spec Dev 0.7.
 

@@ -1,18 +1,19 @@
 # mk8dx-lite
 
-Experimental low-spec, ahead-of-time (AOT) native recompilation project for Mario Kart 8 Deluxe, forked from Racing 8 DX Recomp. The priority is a lightweight PC build for Intel N100-class hardware, without a guest interpreter or JIT.
+Experimental low-spec, ahead-of-time (AOT) native recompilation project for Mario Kart 8 Deluxe, forked from Racing 8 DX Recomp. The goal is to make native recompilation accessible to low-end PCs, without a guest interpreter or JIT. The project is not tied to a specific CPU, GPU vendor or RAM capacity.
 
 ## Target and status
 
 | | |
 |---|---|
-| Primary platform | Linux x86-64, Intel N100 / four Gracemont cores |
-| Graphics | Intel UHD, Vulkan / Mesa ANV |
-| Memory | 4 GB total system RAM, including shared GPU memory |
+| Target hardware | Low-end PCs, including older and resource-constrained systems |
+| CPU | Portable x86-64 baseline (SSE2), optional host-supported ISA optimizations |
+| Graphics | Compatible Vulkan GPUs, including integrated and entry-level discrete graphics |
+| Memory | Minimize RAM and VRAM use; no fixed RAM target or certified minimum yet |
 | Acceptance | Normal game speed; 720p or lower output; mean ≥30 native FPS, 1% low ≥24 FPS as a target, not a result |
 | Active development | `low-spec-optimization` — phase 09, CFG and native entry coverage |
 
-The fork has two distinct execution paths: the existing static exporter and patched engine, and an experimental independent recompiler/runtime. The latter is not yet a playable release. Prior upstream gameplay claims and isolated microbenchmarks are not proof of performance on the N100. Full engine and retail-title certification remain open.
+The fork has two distinct execution paths: the existing static exporter and patched engine, and an experimental independent recompiler/runtime. The latter is not yet a playable release. Prior upstream gameplay claims and isolated microbenchmarks are not proof of performance on low-end PCs. Full engine and retail-title certification remain open.
 
 ## Architecture
 
@@ -32,7 +33,7 @@ cmake --build build
 ./build/app/kartrecomp
 ```
 
-This builds the launcher, not a complete playable game. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md), [N100 CLI kit](docs/LOW_SPEC_CLI.md) and [Linux build instructions](docs/ULTIMATE_N100.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
+This builds the launcher, not a complete playable game. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md), [low-spec CLI guide](docs/LOW_SPEC_CLI.md) and [existing experimental kit](docs/ULTIMATE_N100.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
 
 For independent development and tests, see the [recompiler quickstart](recompiler/README.md).
 
@@ -40,6 +41,7 @@ For independent development and tests, see the [recompiler quickstart](recompile
 
 - [Current roadmap and acceptance gates](docs/ULTIMATE_N100_ROADMAP.md) — the single source of truth.
 - [Documentation index](docs/README.md) — guides, architecture, benchmarks and historical records.
+- [Low-end PC benchmark protocol](docs/LOW_END_BENCHMARK_PLAN.md).
 - [Latest native optimization evidence](docs/N100_NATIVE_FAST_PATHS_2026_12_09.md).
 - [Development policy](CONTRIBUTING.md).
 

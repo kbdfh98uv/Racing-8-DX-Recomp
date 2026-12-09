@@ -25,12 +25,12 @@ The optional CFG report must be strict and have validated relocation preflight w
 ## Experimental native build
 
 ```sh
-python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/native-bundle --cc gcc --profile n100 --embedded-roots --validate-relocations --guest-cpu cortex-a57
+python3 recompiler/build_bundle.py --exefs /private/exefs --out /private/native-bundle --cc gcc --profile portable --embedded-roots --validate-relocations --guest-cpu cortex-a57
 c++ -std=c++20 -O2 -shared -fPIC runtime/kart_runtime/experimental_runner.cpp -o /tmp/kart-runner.so
 python3 recompiler/run_bundle.py --exefs /private/exefs --bundle /private/native-bundle --runner /tmp/kart-runner.so
 ```
 
-These commands describe the experimental path; the current private retail modules are blocked by coverage/semantics gates. The builder is fail-closed and does not publish a production-compatible manifest. Use only locally compiled trusted bundles.
+The portable profile is the default cross-hardware starting point; `--profile n100` remains available as an optional hardware-specific experiment. These commands describe the experimental path; the current private retail modules are blocked by coverage/semantics gates. The builder is fail-closed and does not publish a production-compatible manifest. Use only locally compiled trusted bundles.
 
 ## Status and reference
 
@@ -40,4 +40,4 @@ These commands describe the experimental path; the current private retail module
 - [Native optimization results](../docs/N100_NATIVE_FAST_PATHS_2026_12_09.md)
 - [Independent runtime](../runtime/kart_runtime/README.md)
 
-Do not infer title playability, independent engine certification or N100 frame rates from offline audits, synthetic tests or isolated native microbenchmarks.
+Do not infer title playability, independent engine certification or low-end PC frame rates from offline audits, synthetic tests or isolated native microbenchmarks.

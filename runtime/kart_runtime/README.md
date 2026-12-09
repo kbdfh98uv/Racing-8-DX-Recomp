@@ -28,7 +28,7 @@ relocations or fault delivery. The existing engine missing-file guard is unchang
 
 The fixed capacity matches the documented 13 NSO slots. A sorted immutable
 range table selects at most one module callback for a lookup; no heap or locks
-are used by the table itself. This is a design property, not measured N100 FPS.
+are used by the table itself. This is a design property, not measured game FPS on low-end PCs.
 The synthetic test uses four concurrent readers and native C++ function pointers;
 it is not a game-module or engine integration test.
 

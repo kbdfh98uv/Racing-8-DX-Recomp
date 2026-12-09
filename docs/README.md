@@ -13,7 +13,7 @@ Start with the **[current roadmap](ULTIMATE_N100_ROADMAP.md)**. Only it defines 
 
 ## Build, run and configure
 
-[Build pipeline](PIPELINE.md) · [N100 source/CLI kit](ULTIMATE_N100.md) · [CLI](LOW_SPEC_CLI.md) · [Windows handoff](HANDOFF-WINDOWS.md) · [Windows plugins](WINDOWS_PLUGINS.md) · [Precompilation](PRECOMPILE.md) · [Graphics startup](graphics-startup-n100.md)
+[Build pipeline](PIPELINE.md) · [Existing hardware-specific source/CLI kit](ULTIMATE_N100.md) · [CLI](LOW_SPEC_CLI.md) · [Windows handoff](HANDOFF-WINDOWS.md) · [Windows plugins](WINDOWS_PLUGINS.md) · [Precompilation](PRECOMPILE.md) · [Graphics startup](graphics-startup-n100.md)
 
 ## Architecture and development
 
@@ -23,11 +23,13 @@ Inherited component reference (contains historical status): [native engine](NATI
 
 ## Performance and acceptance
 
-[Benchmark plan](N100_BENCHMARK_PLAN.md) · [Benchmark baseline](BENCHMARK.md) · [Native fast paths, 2026-12-09](N100_NATIVE_FAST_PATHS_2026_12_09.md) · [Phase 09 detailed evidence](PHASE09_EVIDENCE.md) · [Native performance history](NATIVE_PERF.md) · [Framerate](FRAMERATE.md) · [PGO](PGO.md)
+[Low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md) · [Historical N100 reference protocol](N100_BENCHMARK_PLAN.md) · [Benchmark baseline](BENCHMARK.md) · [Native fast paths, 2026-12-09](N100_NATIVE_FAST_PATHS_2026_12_09.md) · [Phase 09 detailed evidence](PHASE09_EVIDENCE.md) · [Native performance history](NATIVE_PERF.md) · [Framerate](FRAMERATE.md) · [PGO](PGO.md)
 
 [Phase 01](PHASE1_BINARY_VALIDATION.md) · [Phase 02](PHASE2_BINARY_VALIDATION.md) · [Phase 03](PHASE3_RELOCATION_READINESS.md) · [Phase 07](PHASE7_BINARY_VALIDATION.md) · [Pinned loader ABI audit](PINNED_LOADER_ABI_AUDIT.md) · [Strict loader blocker](STRICT_STATIC_LOADER_BLOCKER.md) · [SwitchRECOMP audit](SWITCHRECOMP_SOURCE_AUDIT.md) · [Backend evaluation](RECOMPILER_BACKEND_EVALUATION.md)
 
 ## Historical plans and experiments
+
+Earlier Intel N100 and 4 GB experiments remain valid within their documented scope; they are reference cases, not the primary project target or minimum requirements.
 
 These are retained for reproducibility; the dates and status in them are not current commitments.
 

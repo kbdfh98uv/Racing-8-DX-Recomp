@@ -45,7 +45,7 @@ bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" check
 
 This uses the system dynamic loader's --library-path only for the fork's CLI. It does not export a new LD_LIBRARY_PATH into the engine or compiler. If the check fails or the original engine cannot start, do not force library compatibility: use a matching system Qt or build locally. Keep the same official release for Setup, verify and play.
 
-On an auxiliary Linux PC with adequate RAM and disk, run Setup using private inputs (replace paths). Check that the target N100 supports x86-64-v3 first, as documented in LOW_SPEC_EXPERIMENTS.md.
+On an auxiliary Linux PC with adequate RAM and disk, run Setup using private inputs (replace paths). For the optional x86-64-v3 example below, check that the destination PC supports the complete ISA level first. For older hardware, use `KARTRECOMP_TARGET_ARCH=x86-64` instead. See [the benchmark protocol](LOW_END_BENCHMARK_PLAN.md).
 
 ~~~sh
 KARTRECOMP_TARGET_ARCH=x86-64-v3 bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" setup \
@@ -57,7 +57,7 @@ bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" verify
 
 The merged upstream policy requires 2 GiB of available RAM (one compile worker at this threshold) and the mandatory static test boot. No JIT, skipped blocks, or changes to simulation speed. The script preserves original game inputs. Cross-device shader preparation remains separate: retain export files if local precompile needs them.
 
-Transfer the private profile data/config to the N100 and keep the same engine release; do not transfer GPU caches. Use the bridge with the new paths on the N100:
+Transfer the private profile data/config to the destination PC and keep the same engine release; do not transfer GPU caches. Use the bridge with the new paths on that PC:
 
 ~~~sh
 bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" check
@@ -67,7 +67,7 @@ bash tools/low-spec-use-release.sh "$APPDIR" "$PWD" "$PROFILE" play
 
 The play route delegates to the official AppRun play, with the selected XDG profile. It is not a direct Qt-free engine invocation. Configure FG off, normal game speed, and low graphics in the original launcher before comparisons. Read LOW_SPEC_EXPERIMENTS.md for matched direct-memory/PGO variants. The optional official library route and actual game boot remain untested on target hardware; a dependency check alone does not certify M1.
 
-## Intel ANV runtime experiment (N100)
+## Optional Intel ANV runtime experiment (historical N100 profile)
 
 On Arch, install the normal Mesa Intel Vulkan driver and vulkaninfo (packages vulkan-intel and vulkan-tools), if missing. Do not change ICD selection or global driver settings. From the kit:
 

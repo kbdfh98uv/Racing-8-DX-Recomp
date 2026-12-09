@@ -2,7 +2,7 @@
 
 *This document contains deep technical information regarding the build process, hardware targets, and testing procedures for kart-recomp. Use this as a reference guide; do not embed these details directly into daily operational instructions unless necessary.*
 
-> Legacy build/reference document. Read [CONTRIBUTING.md](../CONTRIBUTING.md) and the [canonical roadmap](ULTIMATE_N100_ROADMAP.md) first. Older workspace memory limits and work orders are not N100 defaults.
+> Legacy build/reference document. Read [CONTRIBUTING.md](../CONTRIBUTING.md) and the [canonical roadmap](ULTIMATE_N100_ROADMAP.md) first. Older workspace memory limits and work orders are historical, not project-wide low-end PC defaults.
 
 ## ⚠️ Critical Hard Rules (Adherence is Mandatory)
 1.  **Data Isolation:** Never commit or publish game data, keys, firmware, or anything generated from the game (generated C, objects, libraries, the built game binary, saves). All such artifacts must live in `local/` and are gitignored.

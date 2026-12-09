@@ -1,4 +1,6 @@
-# Intel N100 benchmark plan
+# Intel N100 reference benchmark plan (historical)
+
+> Preserved hardware-specific protocol. The current project-wide target is low-end PCs; use the [low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md) for new acceptance work.
 
 **Date:** 2026-12-07 (status review)  
 **Branch:** `low-spec-optimization`  

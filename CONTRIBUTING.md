@@ -8,7 +8,7 @@ The [20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md) is the sole source of trut
 2. Work only on its single active implementation phase. Existing later-phase code stays but does not authorize parallel later milestones.
 3. Prior certification may remain explicitly deferred for private inputs/hardware (phase 07). Never count it as closed. Narrow fixes for broken CI, safety or actual prerequisites are allowed with recorded justification.
 4. Close a phase only with documented scoped exit evidence. Update canonical status and next phase together; keep dated evidence in [history](docs/ULTIMATE_N100_HISTORY.md).
-5. Separate synthetic tests, offline title audits, engine compilation, actual title boot and physical N100 acceptance. Never infer FPS, independence or full AOT coverage from a synthetic test or compile.
+5. Separate synthetic tests, offline title audits, engine compilation, actual title boot and physical low-end PC acceptance. Never infer FPS, independence or full AOT coverage from a synthetic test or compile.
 
 ## Source boundaries
 
@@ -19,4 +19,4 @@ The [20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md) is the sole source of trut
 
 ## Review and CI
 
-Small commits on the active branch. Inspect exact path-specific GitHub Actions; do not substitute older successful runs for changed components. Never remove tests, weaken fail-closed AOT or change simulation speed to pass gates. No force pushes, branch deletion or cross-platform merges without reviewed justification. Windows full builds remain manual; N100 Linux has priority.
+Small commits on the active branch. Inspect exact path-specific GitHub Actions; do not substitute older successful runs for changed components. Never remove tests, weaken fail-closed AOT or change simulation speed to pass gates. No force pushes, branch deletion or cross-platform merges without reviewed justification. Windows full builds remain manual. Prioritize portable low-end PC optimizations; Linux x86-64 remains the current primary development platform. Hardware-specific tuning must remain optional and must not regress the portable baseline. Use the [benchmark protocol](docs/LOW_END_BENCHMARK_PLAN.md) and report the exact tested hardware.

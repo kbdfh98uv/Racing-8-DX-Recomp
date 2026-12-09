@@ -1,8 +1,8 @@
-# Racing 8 DX Recomp — Independent Runtime Roadmap
+# mk8dx-lite — Independent Runtime Architecture
 
 > Architecture reference only. The active phase and work order are defined exclusively by [the canonical roadmap](docs/ULTIMATE_N100_ROADMAP.md). The older immediate-work list is historical.
 
-> See the [canonical 20-phase ULTIMATE N100 roadmap](docs/ULTIMATE_N100_ROADMAP.md) for the active numbered milestones and acceptance status.
+> See the [canonical 20-phase roadmap](docs/ULTIMATE_N100_ROADMAP.md) for the active numbered milestones and acceptance status.
 
 ## Non-negotiable direction
 
@@ -24,7 +24,7 @@ Application-side tooling, launcher, profiling scripts, static module generation 
 2. **Independent runtime core:** guest address-space model; guest thread/context and scheduler; synchronization, atomics, TLS and exceptions; explicit module loader and relocations; narrow host interface.
 3. **Platform services:** implement only service contracts actually required by the title, driven by a traceable inventory and isolated behind narrow interfaces.
 4. **Native graphics:** title-focused NVN-to-Vulkan translation, not a Maxwell GPU emulator; explicit resources, command submission, synchronization and shader translation; correctness tests before optimization.
-5. **Low-end performance:** Intel N100/Gracemont baseline; SSE2 baseline with optional runtime-dispatched AVX2; avoid oversubscription and excess memory; reproducible frame pacing, 1% lows, CPU/GPU time, RAM and swap measurements.
+5. **Low-end performance:** portable x86-64/SSE2 baseline with optional host-supported ISA and CPU tuning; avoid oversubscription and excess memory; reproducible frame pacing, 1% lows, CPU/GPU time, RAM and swap measurements.
 
 ## Engineering gates
 
@@ -34,7 +34,7 @@ Application-side tooling, launcher, profiling scripts, static module generation 
 - **D — Services:** implement and test the minimum contracts needed to reach the title.
 - **E — Graphics:** render a controlled scene through the native backend and validate output.
 - **F — Game bring-up:** boot locally supplied game data with strict static dispatch and actionable diagnostics.
-- **G — Performance:** publish repeatable N100 benchmarks against a known-correct baseline.
+- **G — Performance:** publish repeatable benchmarks on representative low-end PCs against a known-correct baseline.
 
 Missing static coverage or unsupported behavior must fail loudly. Never skip a gate by enabling an emulator fallback.
 
@@ -46,18 +46,18 @@ Missing static coverage or unsupported behavior must fail loudly. Never skip a g
 4. Specify guest ISA subset, module format, ABI, memory model and runtime interfaces.
 5. Build a standalone translator prototype with a machine-readable coverage report, synthetic fixtures and no runtime interpreter fallback.
 6. Build a standalone runtime prototype that executes generated host code through `kart_runtime`.
-7. Replace the legacy engine integration only after static coverage, semantic tests, game acceptance and N100 performance gates pass.
+7. Replace the legacy engine integration only after static coverage, semantic tests, game acceptance and low-end PC performance gates pass.
 
 ## Definition of done
 
 A clean checkout builds translator and runtime without fetching any emulator repository. It executes statically translated modules using its own runtime and native graphics backend, with no JIT or emulator fallback. Every dependency has audited origin and license.
 
 
-## N100 target validation — 2026-12-05
+## Historical N100 reference validation — 2026-12-05
 
 The host-code build selection now uses complete x86-64 psABI ISA-level detection (`x86-64-v3`, then `x86-64-v2`, otherwise the SSE2 `x86-64` baseline). It no longer treats AVX2+BMI2+FMA alone as proof of v3, and an explicit target override may lower the detected level but cannot exceed it. Unknown compiler platforms fall back to baseline rather than assuming v3. `native` is not an accepted target.
 
-The synthetic codegen test now always exercises the x86-64/SSE2 baseline and conditionally adds x86-64-v2/v3 variants only when executable on the test host. The N100 kit adds an explicit `setup-sse2` profile, holding Gracemont tuning constant so the SSE2 and v3 builds can be compared as an ISA A/B test. See [N100_BENCHMARK_PLAN.md](docs/N100_BENCHMARK_PLAN.md) for the acceptance gates, reproducible run protocol and metrics.
+The synthetic codegen test now always exercises the x86-64/SSE2 baseline and conditionally adds x86-64-v2/v3 variants only when executable on the test host. The N100 kit adds an explicit `setup-sse2` profile, holding Gracemont tuning constant so the SSE2 and v3 builds can be compared as an ISA A/B test. See the [low-end PC benchmark protocol](docs/LOW_END_BENCHMARK_PLAN.md) for current acceptance and the [historical N100 protocol](docs/N100_BENCHMARK_PLAN.md) for this particular reference experiment.
 
 This is an ISA-safety/test improvement, not evidence that the engine pipeline builds or that MK8D runs on the N100. The static loader files remain the active clean-checkout blocker.
 

@@ -4,7 +4,7 @@ Documentation review: 2026-12-09; implementation snapshot `af41b50`, active bran
 This is the canonical fork-specific plan. The upstream roadmap and older ten-sprint
 optimization logs are historical/contextual, not substitutes for these gates.
 
-Target: Intel N100, four Gracemont cores, Intel UHD / Mesa ANV, 4 GB RAM, Linux x86-64.
+Target: low-end PCs with varied CPU, GPU and memory configurations. Optimize for portable x86-64 execution, compatible Vulkan graphics, low memory overhead and scalable worker budgets. Existing hardware-specific profiles and benchmarks remain reference cases, not project-wide requirements. Minimum system requirements remain unverified.
 Native AOT only, no guest interpretation/JIT or fallback, normal game speed,
 single player, no frame generation, no HDR/DLSS requirement. Use only locally
 supplied legal game data; no game modules, keys or firmware in published artifacts.
@@ -33,12 +33,12 @@ is certified. **Partial** means code exists but the gate remains open.
 | 12 | 2 | Partial | Independent bundle builder/runner and coverage reports; replace external paths.exporter only after production manifest, static coverage, runtime and acceptance parity. No silent fallback to Suyu. |
 | 13 | 3 | Partial | Independent scheduler, TLS, heap, events, RomFS and IPC prototypes; finish required services, synchronization, memory/exception semantics, bounded resources and title bring-up. |
 | 14 | 3 | Partial | Independent NVN-to-Vulkan renderer: resources, shaders, synchronization, presentation and image correctness; no reliance on emulator GPU/runtime. Existing legacy renderer patches do not meet this gate. |
-| 15 | 4 | Partial | Gracemont codegen, thread budget, hot/cold compilation and A/B profiling of all four cores; demonstrate reproducible CPU/frame-time gains without regressions. |
-| 16 | 4 | Partial | Intel UHD/Mesa ANV profile, pipeline/descriptor/transfer optimization and shader cache; certify GPU correctness and performance on real N100. |
-| 17 | 4 | Partial | Bound RAM, shared GPU memory, allocations, cache sizes and worker counts; certify no OOM and controlled swap on 4 GB hardware. |
-| 18 | 5 | Pending | M1 menu without OOM; M2 three-lap race without crashes or swap-attributed stalls over 200 ms; M3 mean >=30 native FPS and 1% low >=24 at <=720p output and normal speed. Repeat matched runs. |
+| 15 | 4 | Partial | Portable x86-64 codegen, host-supported ISA and CPU tuning, scalable thread budgets, hot/cold compilation and A/B profiling on low-end PCs; demonstrate reproducible CPU/frame-time gains without regressions. |
+| 16 | 4 | Partial | Cross-vendor Vulkan profiles for integrated and entry-level discrete GPUs, pipeline/descriptor/transfer optimization and shader cache; certify correctness and performance on representative low-end hardware. |
+| 17 | 4 | Partial | Bound RAM, shared GPU memory, allocations, cache sizes and worker counts; certify no OOM and controlled swap within the measured memory budgets of representative low-end PCs. |
+| 18 | 5 | Pending | M1 menu without OOM; M2 three-lap race without crashes or swap-attributed stalls over 200 ms; M3 mean >=30 native FPS and 1% low >=24 at <=720p output and normal speed. Repeat matched runs on documented low-end configurations using the [benchmark protocol](LOW_END_BENCHMARK_PLAN.md). |
 | 19 | 5 | Pending | Resolve remaining game/graphics/performance regressions; investigate M4 stable native 60 FPS at normal speed, not a guaranteed result or permission to alter simulation. |
-| 20 | 5 | Pending | Publish one reproducible mk8dx-lite N100 build, checksums, documentation, provenance/license audit, complete CI and real-device benchmark evidence. No release until applicable gates pass. |
+| 20 | 5 | Pending | Publish a reproducible mk8dx-lite low-end PC build, checksums, documentation, provenance/license audit, complete CI and real-device benchmark evidence. No release until applicable gates pass. |
 
 ## Block status
 
@@ -70,7 +70,7 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 - Phase 08: four private modules inventoried, 207,399 relocation writes validated; this is not production loader parity.
 - Phase 09: last explicitly recorded strict audits remain blocked. See [detailed evidence](PHASE09_EVIDENCE.md) for exact revisions, coverage counts and unresolved targets.
 - The dossier cross-check and latest native fast paths are implemented: [recompiler guide](../recompiler/README.md), [optimization evidence](N100_NATIVE_FAST_PATHS_2026_12_09.md). The independent recompiler CI at `4d3fa3f` passed ([run](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48381068320)); this does not certify subsequent engine changes.
-- Full patched-engine compilation, private-title boot, production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization.
+- Full patched-engine compilation, private-title boot, production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization or the broader hardware scope.
 
 ## Historical evidence
 
