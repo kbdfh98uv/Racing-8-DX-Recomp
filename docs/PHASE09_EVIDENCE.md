@@ -1,6 +1,6 @@
 # Phase 09 — detailed historical evidence
 
-Preserved from the canonical roadmap at `af41b50`. Individual measurements and CI results retain their original scope and revisions; this is not the active work plan. See [current roadmap](ULTIMATE_N100_ROADMAP.md).
+Preserved from the canonical roadmap at `af41b50`. Individual measurements and CI results retain their original scope and revisions; this is not the active work plan. See [current roadmap](DEVELOPMENT_ROADMAP.md).
 
 ### Verified evidence
 
@@ -115,7 +115,7 @@ are yielded as needed, and the builder releases the image, CFG, C text and
 metadata before launching the system compiler. Public CFG JSON, native
 instructions, source and metadata formats are unchanged.
 
-On Linux with Python 3.10, two opposite-order pairs of a synthetic N100-profile
+On Linux with Python 3.10, two opposite-order pairs of a synthetic hardware-profile
 bundle with 250,002 decoded instructions produced byte-identical C and module
 metadata. Median peak builder RSS up to compiler launch dropped from 686,606 to
 552,568 KiB (131 MiB, 19.5%). Builder RSS at the launch boundary fell from
@@ -177,7 +177,7 @@ unchanged. No ABI or native runtime behavior changed.
 
 The independent builder can opt into the same source with `--embedded-roots`.
 It preflights each input before selecting a compiler, then rechecks the original
-bytes before C emission. In the N100-profile synthetic bundle, the ordinary
+bytes before C emission. in the synthetic bundle, the ordinary
 entry still returns the same result; calling a landing entry directly in the
 native harness succeeds only with the extra roots enabled. The ABI6 candidate
 variant emits a manifest preview only. This does not implement exception
@@ -205,4 +205,4 @@ Legacy renderer work formerly called Phase 18/18B belongs to phases 15–17 as e
 
 ## Historical evidence
 
-The previous roadmap narrative and dated results are preserved verbatim in [ULTIMATE_N100_HISTORY.md](ULTIMATE_N100_HISTORY.md). Historical plans, benchmark claims and pending CI are not active tasks. See the [documentation index](README.md) and [repository audit](REPOSITORY_AUDIT.md).
+Historical plans and pending CI are not active tasks. See the [documentation index](README.md) and [repository audit](REPOSITORY_AUDIT.md).
