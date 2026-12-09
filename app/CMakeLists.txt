@@ -7,16 +7,16 @@ endif()
 find_package(ZLIB REQUIRED)
 qt_standard_project_setup()
 
-# The build pipeline (unit splitting, compile scheduling), shared by the launcher and the tests.
+# The build pipeline (unit splitting, compile scheduling), shared by both launcher frontends and the tests.
 add_library(kartrecomp_build STATIC src/unit_split.cpp src/unit_split.h src/build_runner.cpp src/build_runner.h
     src/nsp_info.cpp src/nsp_info.h src/keys_check.cpp src/keys_check.h src/setup_validate.cpp src/setup_validate.h src/setup_paths.cpp src/setup_paths.h src/storage.cpp src/storage.h src/zip_archive.cpp src/zip_archive.h src/verify_build.cpp src/verify_build.h src/game_package.cpp src/game_package.h src/ini_file.cpp src/ini_file.h src/setup_pipeline.cpp src/setup_pipeline.h src/mii_db.cpp src/mii_db.h src/menu_merge.cpp src/menu_merge.h src/aspect_ui.cpp src/aspect_ui.h src/update_logic.cpp src/update_logic.h src/emu_import.cpp src/emu_import.h src/settings_storage.cpp src/settings_storage.h
     src/mod_addon.cpp src/mod_addon.h src/text_merge.cpp src/text_merge.h src/ctgp_convert.cpp src/ctgp_convert.h
     src/ctgp_tables.cpp src/ctgp_tables.h src/ctgp_ceremony.cpp src/ctgp_ceremony.h)
-find_package(ZLIB REQUIRED)
 target_link_libraries(kartrecomp_build PUBLIC Qt6::Core ZLIB::ZLIB)
 target_include_directories(kartrecomp_build PUBLIC src)
 
-qt_add_executable(kartrecomp
+# Keep both frontends on the same validated feature implementation. Only the presentation mode differs.
+set(KARTRECOMP_LAUNCHER_SOURCES
     src/main.cpp
     src/ini_file.h
     src/game_package.h
@@ -44,13 +44,31 @@ qt_add_executable(kartrecomp
     src/overlay_settings.h
     src/zip_archive.h
 )
-target_link_libraries(kartrecomp PRIVATE Qt6::Widgets Qt6::Network ZLIB::ZLIB kartrecomp_build)
-# The launcher's translations (app/i18n, one per language the game ships), built into the program when Qt's translation tools are
-# there; without them the launcher is English only. Qt's own texts (standard buttons, file dialogs) for the same languages ride along.
+
+qt_add_executable(kartrecomp ${KARTRECOMP_LAUNCHER_SOURCES})
+qt_add_executable(mk8dx-lite ${KARTRECOMP_LAUNCHER_SOURCES})
+
+foreach(frontend IN ITEMS kartrecomp mk8dx-lite)
+    target_link_libraries(${frontend} PRIVATE Qt6::Widgets Qt6::Network ZLIB::ZLIB kartrecomp_build)
+    target_compile_definitions(${frontend} PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}" PROJECT_RELEASE_TAG="${KARTRECOMP_RELEASE_TAG}")
+    set_target_properties(${frontend} PROPERTIES WIN32_EXECUTABLE ON)
+    if(MSVC)
+        target_compile_options(${frontend} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${frontend} PRIVATE -Wall -Wextra)
+    endif()
+endforeach()
+
+# The new executable uses the full feature set with a separate modern UI shell.
+target_compile_definitions(mk8dx-lite PRIVATE MK8DX_LITE_MODERN_UI=1)
+
+# The launcher's translations (app/i18n, one per language the game ships), built into both programs when Qt's translation tools are
+# there; without them the launcher is English only. Qt's own texts for the same languages ride along.
 find_package(Qt6 QUIET OPTIONAL_COMPONENTS LinguistTools)
 if(TARGET Qt6::lrelease)
     file(GLOB KARTRECOMP_TS ${CMAKE_CURRENT_SOURCE_DIR}/i18n/kartrecomp_*.ts)
     qt_add_lrelease(kartrecomp TS_FILES ${KARTRECOMP_TS} QM_FILES_OUTPUT_VARIABLE KARTRECOMP_QM)
+    qt_add_lrelease(mk8dx-lite TS_FILES ${KARTRECOMP_TS} QM_FILES_OUTPUT_VARIABLE MK8DX_LITE_QM)
     set(KARTRECOMP_QT_QM)
     foreach(lang de es fr it nl pt_BR ru ja ko zh_CN zh_TW)
         set(qm "${QT6_INSTALL_PREFIX}/${QT6_INSTALL_TRANSLATIONS}/qtbase_${lang}.qm")
@@ -62,27 +80,16 @@ if(TARGET Qt6::lrelease)
         endif()
     endforeach()
     qt_add_resources(kartrecomp "kartrecomp_i18n" PREFIX "/i18n" BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES ${KARTRECOMP_QM} ${KARTRECOMP_QT_QM})
-endif()
-# The launcher's own release tag, for the updater's order (a beta build says "BETA-0.2.5-7"; a release "v0.2.5").
-set(KARTRECOMP_RELEASE_TAG "v0.2.5b" CACHE STRING "Release tag this build belongs to (v0.2.5b, BETA-0.2.5-7; the updater compares it with the release tags)")
-target_compile_definitions(kartrecomp PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}" PROJECT_RELEASE_TAG="${KARTRECOMP_RELEASE_TAG}")
-set_target_properties(kartrecomp PROPERTIES WIN32_EXECUTABLE ON)
-if (MSVC)
-    target_compile_options(kartrecomp PRIVATE /W4 /utf-8)
-else()
-    target_compile_options(kartrecomp PRIVATE -Wall -Wextra)
+    qt_add_resources(mk8dx-lite "mk8dx_lite_i18n" PREFIX "/i18n" BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES ${MK8DX_LITE_QM} ${KARTRECOMP_QT_QM})
 endif()
 
-# Command-line front end of the build pipeline.
+# The launcher's own release tag, for the updater's order.
+set(KARTRECOMP_RELEASE_TAG "v0.2.5b" CACHE STRING "Release tag this build belongs to (v0.2.5b, BETA-0.2.5-7; the updater compares it with the release tags)")
+
 add_executable(kartrecomp-build src/build_cli.cpp)
 target_link_libraries(kartrecomp-build PRIVATE kartrecomp_build)
 
-# The Setup page's pipeline from a shell.
 add_executable(kartrecomp-setup src/setup_cli.cpp)
 target_link_libraries(kartrecomp-setup PRIVATE kartrecomp_build)
 
-# Minimal first-party launcher. Reuse the validated build pipeline, not MainWindow.
-qt_add_executable(mk8dx-lite src/lite_launcher.cpp)
-target_link_libraries(mk8dx-lite PRIVATE Qt6::Widgets kartrecomp_build)
-set_target_properties(mk8dx-lite PROPERTIES WIN32_EXECUTABLE ON)
 add_dependencies(mk8dx-lite kartrecomp-setup)
