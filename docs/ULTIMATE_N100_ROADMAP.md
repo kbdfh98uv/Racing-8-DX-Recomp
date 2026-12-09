@@ -157,6 +157,22 @@ table widths each passed six synthetic native runs, including the
 unsigned guard default and a nonzero upper half in the incoming index
 register. The complete retail bundle remains blocked.
 
+#### Native bundle build memory
+
+The bundle emitter now reuses compact, read-only decoding records internally
+and looks up each instruction through its existing guard index. Native regions
+are yielded as needed, and the builder releases the image, CFG, C text and
+metadata before launching the system compiler. Public CFG JSON, native
+instructions, source and metadata formats are unchanged.
+
+On Linux with Python 3.10, two opposite-order pairs of a synthetic N100-profile
+bundle with 250,002 decoded instructions produced byte-identical C and module
+metadata. Median peak builder RSS up to compiler launch dropped from 686,606 to
+552,568 KiB (131 MiB, 19.5%). Builder RSS at the launch boundary fell from
+403,988 to 59,452 KiB (336 MiB); the benchmark replaced the compiler invocation
+with a checkpoint, so this is not compiler memory, a full build memory ceiling,
+or game performance.
+
 #### Audit memory
 
 The offline audit now keeps reached instructions in fixed-field records

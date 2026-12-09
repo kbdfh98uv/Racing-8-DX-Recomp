@@ -186,8 +186,18 @@ class FlowTests(unittest.TestCase):
         self.assertTrue(code)
         self.assertGreater(len(graph['blocks']),0)
         self.assertTrue(all(isinstance(row,dict) for row in graph['instructions']))
-        with self.assertRaisesRegex(ImageError,'summary-only'):
-            discover(im,compact_records=True)
+        for candidate in (False,True):
+            for chains in (False,True):
+                with self.subTest(candidate=candidate,chains=chains):
+                    params=dict(production_candidate=candidate,local_chains=chains)
+                    public_code,public=generate(im,**params)
+                    compact_code,compact=generate(im,compact_graph=True,**params)
+                    self.assertEqual(compact_code,public_code)
+                    self.assertEqual(coverage_summary(im,compact),coverage_summary(im,public))
+                    self.assertTrue(all(not isinstance(row,dict) for row in compact['instructions']))
+                    fields=('pc','word','op','operands','flow','target')
+                    compact['instructions']=[{k:row[k] for k in fields} for row in compact['instructions']]
+                    self.assertEqual(compact,public)
 
     def test_inline_literal_both_arms_execute_as_native_code(self):
         import ctypes as C

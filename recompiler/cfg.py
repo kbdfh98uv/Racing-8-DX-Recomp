@@ -57,10 +57,10 @@ class _AuditDecoder:
         return ins
 
 
-class _AuditInstruction:
-    # The offline audit does not serialize instruction rows. Avoid allocating
-    # a six-key dictionary for every reached PC while preserving read access
-    # for the shared CFG proof helpers. Normal CFG and emitter rows stay dicts.
+class _CompactInstruction:
+    # Internal audit and bundle consumers do not serialize instruction rows.
+    # Avoid a six-key dictionary per PC while preserving read access for
+    # shared proofs and emission. Public CFG output still uses dictionaries.
     __slots__=('pc','word','op','operands','flow','target')
     __getitem__=object.__getattribute__
 
@@ -124,7 +124,6 @@ def _predecessors(edges):
 
 
 def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *, build_blocks=True, seed_entry=True, diagnostics=False, guest_cpu=None, compact_records=False):
-    require(not compact_records or not build_blocks,'compact instruction rows require summary-only graph')
     require(max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
@@ -256,7 +255,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
             word=fetch_word(pc)
             ins=decode_word(word,pc)
             if compact_records:
-                seen[pc]=_AuditInstruction(pc,word,ins)
+                seen[pc]=_CompactInstruction(pc,word,ins)
             else:
                 seen[pc]=dict(pc=pc,word=word,op=ins.op,operands=ins.operands,
                               flow=ins.flow,target=ins.target)
@@ -438,7 +437,7 @@ def coverage_summary(image, graph):
     slots=sum(max(0,(s.va+len(s.data))//4-(s.va+3)//4)
               for s in image.segments if 'x' in s.flags)
     instructions=graph['instructions']
-    getter=attrgetter if instructions and isinstance(instructions[0],_AuditInstruction) else itemgetter
+    getter=attrgetter if instructions and isinstance(instructions[0],_CompactInstruction) else itemgetter
     ops=Counter(map(getter('op'),instructions))
     unresolved=Counter(e['kind'] for e in graph['unresolved'])
     unsupported=[];unlowered=Counter();unlowered_slots=0

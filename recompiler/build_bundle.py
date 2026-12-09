@@ -139,29 +139,36 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             seeds=roots.get(name,())
             if root_index is not None or embedded_roots or relocation_roots is not None:
                 seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
+            del raw
             code,graph=generate(im,seeds,production_candidate=candidate is not None,
-                                local_chains=profile=='n100',max_instructions=max_instructions,guest_cpu=guest_cpu)
+                                local_chains=profile=='n100',max_instructions=max_instructions,
+                                guest_cpu=guest_cpu,compact_graph=True)
             if candidate is not None:candidate_features|=graph['candidate_required_features']
+            translated,blocks=len(graph['instructions']),len(graph['blocks'])
+            entry=im.entry
+            metadata=im.report()
+            metadata.update(dict(translated=translated,blocks=blocks,
+                                 unresolved=graph['unresolved'],complete=False,
+                                 coverage=coverage_summary(im,graph)))
+            del im,graph
+            if root_index is not None:metadata['root_index']=index_reports[name]
+            if embedded_roots:metadata['embedded_roots']=embedded_reports[name]
+            if relocation_roots is not None:metadata['relocation_root_count']=len(initial_roots[name])
             dest=output/name;dest.mkdir()
             c=dest/'image.c';c.write_text(code,encoding='utf-8',newline='\n')
             header=dest/'aot_context.h'
             shutil.copyfile(Path(__file__).with_name('aot_context.h'),header)
-            native=output/('recompiled_'+('image' if name=='main' else name)+suffix)
-            subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
-            metadata=im.report()
-            metadata.update(dict(translated=len(graph['instructions']),blocks=len(graph['blocks']),
-                                 unresolved=graph['unresolved'],complete=False,
-                                 coverage=coverage_summary(im,graph)))
-            if root_index is not None:metadata['root_index']=index_reports[name]
-            if embedded_roots:metadata['embedded_roots']=embedded_reports[name]
-            if relocation_roots is not None:metadata['relocation_root_count']=len(initial_roots[name])
             report=dest/'image.json'
             report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
-            entries.append(dict(name=name,filename=native.name,entry=im.entry,
+            # Do not retain the graph, generated C, or metadata JSON while
+            # the system compiler is allocating its own working set.
+            del code,metadata
+            native=output/('recompiled_'+('image' if name=='main' else name)+suffix)
+            subprocess.run([compiler,*flags,str(c),'-o',str(native)],check=True,timeout=600)
+            entries.append(dict(name=name,filename=native.name,entry=entry,
                 input_sha256=input_hash,source_sha256=digest(c),
                 context_sha256=digest(header),native_sha256=digest(native),metadata_sha256=digest(report),
-                translated=len(graph['instructions']),blocks=len(graph['blocks'])))
-            del raw,im,code,graph,metadata
+                translated=translated,blocks=blocks))
         manifest=dict(format='kart-experimental-aot-1',guest_context_abi=6,
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)

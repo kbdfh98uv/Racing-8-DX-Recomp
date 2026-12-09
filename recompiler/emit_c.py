@@ -525,33 +525,34 @@ def compact_entries(code,instructions):
     require(not any('entries[' in line or 'sizeof(entries)' in line for line in code),'compact table emission mismatch')
     return code
 
-def native_regions(graph,enabled):
-    """Bounded native regions for proven direct edges; retain every entry PC.
+def native_regions(blocks, instruction_at, enabled):
+    """Yield adjacent direct-edge regions without staging a second graph."""
+    if not enabled:
+        for block in blocks:yield [block]
+        return
 
-    Only adjacent CFG blocks are grouped, up to 64 instructions. Unresolved
-    transfers, calls, returns and traps always exit to the module dispatcher.
-    """
-    regions=[]
-    ops={i['pc']:i for i in graph['instructions']}
     def targets(block):
-        if ops[block['pcs'][-1]]['flow'] not in ('branch','conditional','next'):return set()
+        if instruction_at(block['pcs'][-1])['flow'] not in ('branch','conditional','next'):return set()
         return {e['target'] for e in block['successors'] if e['kind'] in ('branch','fallthrough')}
-    count=0;starts=set()
-    for block in graph['blocks']:
+    region=[];count=0;starts=set()
+    for block in blocks:
         pcs=block['pcs']
-        if (enabled and regions and count+len(pcs)<=64 and
-            regions[-1][-1]['pcs'][-1]+4==pcs[0] and
-            (pcs[0] in targets(regions[-1][-1]) or starts&targets(block))):
-            regions[-1].append(block);count+=len(pcs);starts.add(pcs[0])
+        if (region and count+len(pcs)<=64 and region[-1]['pcs'][-1]+4==pcs[0]
+            and (pcs[0] in targets(region[-1]) or starts&targets(block))):
+            region.append(block);count+=len(pcs);starts.add(pcs[0])
         else:
-            regions.append([block]);count=len(pcs);starts={pcs[0]}
-    return regions
+            if region:yield region
+            region=[block];count=len(pcs);starts={pcs[0]}
+    if region:yield region
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
-             local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None):
-    graph=discover(image,max_instructions=max_instructions,extra_roots=roots,guest_cpu=guest_cpu)
+             local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
+             compact_graph=False):
+    graph=discover(image,max_instructions=max_instructions,extra_roots=roots,
+                   guest_cpu=guest_cpu,compact_records=compact_graph)
+    instructions=graph['instructions']
     if graph['unsupported']:
-        bad=(i for i in graph['instructions'] if i['op']=='UNSUPPORTED')
+        bad=(i for i in instructions if i['op']=='UNSUPPORTED')
         examples=', '.join(f'{i["pc"]:#x}:{i["word"]:#010x}' for i in islice(bad,8))
         require(False,f'unsupported reachable instructions ({graph["unsupported"]}); first at most 8: '+examples)
     for e in graph['unresolved']:
@@ -562,16 +563,17 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
           'static uint32_t guard_generation=UINT32_MAX;',
           'static unsigned guard_enabled, guard_host_v2;',
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
-    has_lse=any(i['op'] in ('LSE_RMW','LSE_CAS') for i in graph['instructions'])
+    ops={ins['op'] for ins in instructions}
+    has_lse=bool(ops&{'LSE_RMW','LSE_CAS'})
     require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
     if has_lse:code.append('static AotLseCallback lse_host;')
-    has_cntpct=any(i['op']=='MRS_CNTPCT' for i in graph['instructions'])
-    has_ctr=guest_cpu is not None and any(i['op']=='MRS_CTR_EL0' for i in graph['instructions'])
+    has_cntpct='MRS_CNTPCT' in ops
+    has_ctr=guest_cpu is not None and 'MRS_CTR_EL0' in ops
     if production_candidate and has_ctr:code.append('static unsigned candidate_ctr;')
     if has_cntpct:
         code.append('static unsigned candidate_cntpct;' if production_candidate
                     else 'static AotCntpctCallback cntpct_host;')
-    has_pair=any(i['op'] in ('LDXP','LDAXP','STXP','STLXP') for i in graph['instructions'])
+    has_pair=bool(ops&{'LDXP','LDAXP','STXP','STLXP'})
     if has_pair:
         code.append('static unsigned pair_host_ready='+str(int(production_candidate))+';')
     if production_candidate:
@@ -579,9 +581,9 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     # Emit a compiled native function per basic block. An entry selector
     # admits every discovered PC without duplicating suffixes or decoding guest
     # instructions at runtime. The direct labels are ordinary native branches.
-    instructions={i['pc']:i for i in graph['instructions']}
-    guard_indices={i['pc']:n for n,i in enumerate(graph['instructions'])}
-    for region in native_regions(graph,local_chains):
+    guard_indices={i['pc']:n for n,i in enumerate(instructions)}
+    def instruction_at(pc):return instructions[guard_indices[pc]]
+    for region in native_regions(graph['blocks'],instruction_at,local_chains):
         pcs=[pc for block in region for pc in block['pcs']]
         starts={block['start'] for block in region}
         name=f'body_{region[0]["start"]:016x}'
@@ -595,11 +597,13 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
             for pc in block['pcs']:
                 if len(pcs)>1:code.append(f'L_{pc:x}:')
                 code.append('    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;')
-                code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({instructions[pc]["word"]}),&guard_generation,&guard_seen[{guard_indices[pc]}],guard_host_v2))return;')
+                index=guard_indices[pc]
+                ins=instructions[index]
+                code.append(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],guard_host_v2))return;')
                 code.append('      --c->chain_budget;')
-                code.append('      '+lower(instructions[pc],production_candidate,guest_cpu=guest_cpu)+' }')
+                code.append('      '+lower(ins,production_candidate,guest_cpu=guest_cpu)+' }')
             if local_chains and len(pcs)>1:
-                ins=instructions[block['pcs'][-1]]
+                ins=instruction_at(block['pcs'][-1])
                 if ins['flow'] in ('branch','conditional','next'):
                     targets=sorted({ed['target'] for ed in block['successors']
                                     if ed['kind'] in ('branch','fallthrough') and ed['target'] in starts})
@@ -614,6 +618,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         code.append('}')
         for j,pc in enumerate(pcs):
             code.append(f'static void {function(pc)}(void* raw){{{name}((GuestContext*)raw,{j});}}')
+    del guard_indices
     code+=['typedef struct {uint64_t pc;Block fn;uint32_t word;} Entry;',
            'static const Entry entries[]={']
     for i in graph['instructions']:code.append(f'    {{{u(i["pc"])},{function(i["pc"])},UINT32_C({i["word"]})}},')
@@ -734,7 +739,7 @@ def main():
     try:
         require(a.image.stat().st_size<=LIMIT,'input too large')
         raw=a.image.read_bytes()
-        source,graph=generate(parse(raw),a.root,max_instructions=a.max_instructions,guest_cpu=a.guest_cpu)
+        source,graph=generate(parse(raw),a.root,max_instructions=a.max_instructions,guest_cpu=a.guest_cpu,compact_graph=True)
         require(not a.out.exists(),'output already exists; choose new directory')
         a.out.mkdir(parents=True)
         (a.out/'image.c').write_text(source)
