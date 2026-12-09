@@ -30,7 +30,7 @@ c++ -std=c++20 -O2 -shared -fPIC runtime/kart_runtime/experimental_runner.cpp -o
 python3 recompiler/run_bundle.py --exefs /private/exefs --bundle /private/native-bundle --runner /tmp/kart-runner.so
 ```
 
-The portable profile is the default cross-hardware starting point; `--profile n100` remains available as an optional hardware-specific experiment. These commands describe the experimental path; the current private retail modules are blocked by coverage/semantics gates. The builder is fail-closed and does not publish a production-compatible manifest. Use only locally compiled trusted bundles.
+The portable profile is the default cross-hardware starting point. These commands describe the experimental path; the current private retail modules are blocked by coverage/semantics gates. The builder is fail-closed and does not publish a production-compatible manifest. Use only locally compiled trusted bundles.
 
 ## Status and reference
 
