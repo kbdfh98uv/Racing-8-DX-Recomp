@@ -66,8 +66,20 @@ int main(int argc, char** argv) {
         else if (box.clickedButton() != retry) return 1;
     }
 #ifdef MK8DX_LITE_MODERN_UI
+    if (QCoreApplication::arguments().contains(QStringLiteral("--smoke-test"))) {
+        MainWindow smokeWindow(nullptr, true);
+        smokeWindow.show();
+        QTimer::singleShot(100, &app, &QApplication::quit);
+        return app.exec();
+    }
     MainWindow window(nullptr, true);
 #else
+    if (QCoreApplication::arguments().contains(QStringLiteral("--smoke-test"))) {
+        MainWindow smokeWindow;
+        smokeWindow.show();
+        QTimer::singleShot(100, &app, &QApplication::quit);
+        return app.exec();
+    }
     MainWindow window;
 #endif
     // --nolauncher (or --play): start the built game straight away with the saved settings, without showing the launcher, and
