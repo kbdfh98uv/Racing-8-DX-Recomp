@@ -9,6 +9,7 @@
 #include <xmmintrin.h>
 #include <emmintrin.h>
 #include <wmmintrin.h>
+#include <nmmintrin.h>
 typedef struct {
     uint64_t x[32], pc;
     uint8_t n,z,c,v;
@@ -675,6 +676,66 @@ static inline void aot_vec_logical(GuestContext*c,unsigned rd,unsigned rn,unsign
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* 64-bit polynomial multiplication over GF(2), without reduction. */
+#if !defined(KART_AOT_DISABLE_PCLMUL)
+__attribute__((target("pclmul")))
+static inline __m128i aot_pmull_native(uint64_t a,uint64_t b) {
+    __m128i x,y;
+    const uint64_t xa[2]={a,0},ya[2]={b,0};
+    memcpy(&x,xa,sizeof x);
+    memcpy(&y,ya,sizeof y);
+    return _mm_clmulepi64_si128(x,y,0);
+}
+#endif
+static inline void aot_vec_pmull(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned lane) {
+    uint64_t a=c->vreg[rn][lane],b=c->vreg[rm][lane];
+#if !defined(KART_AOT_DISABLE_PCLMUL)
+    if(__builtin_cpu_supports("pclmul")){
+        const __m128i product=aot_pmull_native(a,b);
+        memcpy(c->vreg[rd],&product,sizeof product);
+        return;
+    }
+#endif
+    uint64_t lo=0,hi=0,upper=0;
+    for(unsigned i=0;i<64;++i){
+        const uint64_t mask=UINT64_C(0)-(b&1);
+        lo^=a&mask;
+        hi^=upper&mask;
+        upper=(upper<<1)|(a>>63);
+        a<<=1;
+        b>>=1;
+    }
+    c->vreg[rd][0]=lo;
+    c->vreg[rd][1]=hi;
+}
+
+/* A64 CRC consumes the low bits first with no implicit seed/final XOR.
+ * SSE4.2 implements only Castagnoli, never the IEEE polynomial. */
+#if !defined(KART_AOT_DISABLE_SSE42_CRC)
+__attribute__((target("sse4.2")))
+static inline uint32_t aot_crc32c_native(uint32_t seed,uint64_t data,unsigned bytes) {
+    switch(bytes){
+        case 1:return _mm_crc32_u8(seed,(uint8_t)data);
+        case 2:return _mm_crc32_u16(seed,(uint16_t)data);
+        case 4:return _mm_crc32_u32(seed,(uint32_t)data);
+        default:return (uint32_t)_mm_crc32_u64(seed,data);
+    }
+}
+#endif
+static inline uint32_t aot_crc32(uint32_t seed,uint64_t data,unsigned bytes,int castagnoli) {
+#if !defined(KART_AOT_DISABLE_SSE42_CRC)
+    if(castagnoli&&__builtin_cpu_supports("sse4.2"))
+        return aot_crc32c_native(seed,data,bytes);
+#endif
+    const uint32_t poly=castagnoli?UINT32_C(0x82f63b78):UINT32_C(0xedb88320);
+    for(unsigned i=0;i<8*bytes;++i){
+        const uint32_t bit=(seed^(uint32_t)data)&1u;
+        seed=(seed>>1)^(poly&(0u-bit));
+        data>>=1;
+    }
+    return seed;
+}
+
 /* Advanced SIMD AES transforms. The baseline fallback has fixed loops
  * and no state- or key-indexed tables. The accelerated functions require
  * AES-NI but do not raise the generated module's x86-64 ISA baseline. */

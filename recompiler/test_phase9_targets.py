@@ -18,13 +18,9 @@ class Phase9TargetTests(unittest.TestCase):
     def test_new_fallthrough_classes_keep_lowering_blocked(self):
         for word,name in ((0x4c408c00,'LD2_2D'),
                           (0x4c408000,'LD2_16B'),
-                          (0x0ee0e000,'PMULL_1D'),(0x1ac04000,'CRC32B'),
-                          (0x9ac04c00,'CRC32X'),(0x1ac05000,'CRC32CB'),
-                          (0x9ac05c00,'CRC32CX'),
                           (0x0f209c00,'SQRSHRN'),
                           (0xf9800003,'PRFM_UNSIGNED'),(0xd50b7e20,'DC_CACHE_MAINTENANCE'),
                           (0xd5033b9f,'DSB_ISH'),(0xd503203f,'YIELD'),
-                          (0x4ee0e000,'PMULL2_2D'),
                           (0x0c000800,'ST4_2S'),
                           (0x0f802000,'SMLAL_ELEMENT_S'),(0x4f808000,'MUL_ELEMENT_S'),
                           (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB'),
@@ -50,7 +46,7 @@ class Phase9TargetTests(unittest.TestCase):
                 self.scans+=1
                 return super().__iter__()
         for words,scans in (([0xd503201f,0xd65f03c0],1),
-                            ([0x4ee0e000,0xffffffff,0xd65f03c0],2)):
+                            ([0x0c000800,0xffffffff,0xd65f03c0],2)):
             image=fixture(words)
             graph=discover(image,extra_roots=tuple(range(0,len(words)*4,4)))
             graph['instructions']=instructions=Counted(graph['instructions'])

@@ -78,6 +78,12 @@ def lower(ins):
     elif op=='SHIFT_VAR':
         w=o['width']
         out.append(wr(o['rd'],f'aot_shift({reg(o["rn"],w)},{w},{o["kind"]},(unsigned)({reg(o["rm"],w)}&{w-1}))',w))
+    elif op=='VPMULL':
+        out.append(f"aot_vec_pmull(c,{o['rd']},{o['rn']},{o['rm']},{o['lane']});")
+    elif op=='CRC32':
+        seed=reg(o['rn'],32)
+        value=reg(o['rm'],64 if o['bytes']==8 else 32)
+        out.append(wr(o['rd'],f"aot_crc32({seed},{value},{o['bytes']},{int(o['castagnoli'])})",32))
     elif op=='VAES':
         out.append(f'aot_vec_aes(c,{o["rd"]},{o["rn"]},{o["kind"]});')
     elif op=='VSHA1':

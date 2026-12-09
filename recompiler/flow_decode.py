@@ -17,11 +17,6 @@ _MORE_FIXED={
     0x4ea1b800:'FCVTZS_4S',0x6ea1b800:'FCVTZU_4S',
     0x4ee1b800:'FCVTZS_2D',0x6ee1b800:'FCVTZU_2D',
 }
-_MORE_THREE_REG={0x0ee0e000:'PMULL_1D',
-                 0x1ac04000:'CRC32B',0x1ac04400:'CRC32H',0x1ac04800:'CRC32W',
-                 0x9ac04c00:'CRC32X',0x1ac05000:'CRC32CB',0x1ac05400:'CRC32CH',
-                 0x1ac05800:'CRC32CW',0x9ac05c00:'CRC32CX',
-                 0x4ee0e000:'PMULL2_2D'}
 
 def known_fallthrough(w):
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
@@ -30,8 +25,6 @@ def known_fallthrough(w):
     # Additional observed ordinary fallthrough classes, not native lowering.
     key=w&0xfffffc00
     if key in _MORE_FIXED:return _MORE_FIXED[key]
-    key=w&0xffe0fc00
-    if key in _MORE_THREE_REG:return _MORE_THREE_REG[key]
     if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
     if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
     if w&0xff80fc00==0x0f009c00 and 1<=((w>>19)&15)<=7:

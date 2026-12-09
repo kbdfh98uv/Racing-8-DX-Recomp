@@ -207,6 +207,14 @@ def decode(w, pc):
     if key in (0x5e004000,0x5e005000,0x5e006000):
         kind=3 if key==0x5e006000 else (key>>12)&1
         return Instruction('VSHA256',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'kind':kind})
+    # 64x64 carryless polynomial multiply from the selected D lanes.
+    if key in (0x0ee0e000,0x4ee0e000):
+        return Instruction('VPMULL',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'lane':(w>>30)&1})
+    # CRC source widths 8/16/32 require sf=0; 64 requires sf=1.
+    if key in (0x1ac04000,0x1ac04400,0x1ac04800,0x9ac04c00,
+               0x1ac05000,0x1ac05400,0x1ac05800,0x9ac05c00):
+        return Instruction('CRC32',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+                          'bytes':1<<((w>>10)&3),'castagnoli':bool(w&(1<<12))})
     # NEON FP32/FP64 arithmetic (vector encodings independently assembled).
     key=w&0xbfa0fc00
     vector_fp={0x0e20d400:'FADD',0x0ea0d400:'FSUB',0x2e20dc00:'FMUL',0x2e20fc00:'FDIV'}
