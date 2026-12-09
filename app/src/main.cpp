@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     if (QCoreApplication::arguments().contains(QStringLiteral("--smoke-test"))) {
         MainWindow smokeWindow(nullptr, true);
         smokeWindow.show();
-        QTimer::singleShot(100, &app, &QApplication::quit);
+        QTimer::singleShot(100, [] { QApplication::quit(); });
         return app.exec();
     }
     MainWindow window(nullptr, true);
