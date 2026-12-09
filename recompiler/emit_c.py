@@ -97,6 +97,9 @@ def lower(ins):
         out.append(f'if(!aot_vec_fp32_recip_est(c,{o["rd"]},{o["rn"]},{int(o["sqrt"])})){{return;}}')
     elif op=='VFP_RECIP_STEP':
         out.append(f'if(!aot_vec_fp32_recip_step(c,{o["rd"]},{o["rn"]},{o["rm"]},{int(o["sqrt"])})){{return;}}')
+    elif op=='VFP_TO_INT_Z':
+        out.append(f'if(!aot_vec_fp_to_int_z(c,{o["rd"]},{o["rn"]},{o["width"]},'
+                   f'{o["bytes"]},{int(o["signed"])})){{return;}}')
     elif op=='VINT_TO_FP':
         out.append(f'if(!aot_vec_scvtf(c,{o["rd"]},{o["rn"]},{o["width"]},{o["bytes"]})){{return;}}')
     elif op=='VFP_COMPARE':
@@ -176,6 +179,9 @@ def lower(ins):
     elif op=='VSHIFT_IMM':
         kind=('SHL','SSHR','USHR','SRSHR','URSHR','SSRA','USRA','SRSRA','URSRA','SLI','SRI').index(o['kind'])
         out.append(f'aot_vec_shift_imm(c,{o["rd"]},{o["rn"]},{o["bytes"]},{o["lane"]},{o["amount"]},{kind});')
+    elif op=='VMUL_ELEMENT_S':
+        out.append(f'aot_vec_mul_element_s(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["index"]},'
+                   f'{int(o["q"])},{int(o["accumulate"])});')
     elif op=='VMAC':
         kind=('MLA','MLS','SMLAL','UMLAL','SMLSL','UMLSL').index(o['kind'])
         out.append(f'aot_vec_mac(c,{o["rd"]},{o["rn"]},{o["rm"]},{o["lane"]},{int(o["upper"])},{kind});')

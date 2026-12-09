@@ -218,6 +218,11 @@ def decode(w, pc):
                0x1ac05000,0x1ac05400,0x1ac05800,0x9ac05c00):
         return Instruction('CRC32',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
                           'bytes':1<<((w>>10)&3),'castagnoli':bool(w&(1<<12))})
+    # Float-to-integer vector conversions, explicitly round toward zero.
+    key=w&0x9fbffc00
+    if key==0x0ea1b800 and (not w&(1<<22) or w&(1<<30)):
+        return Instruction('VFP_TO_INT_Z',{'rd':rd,'rn':rn,'width':64 if w&(1<<22) else 32,
+                         'bytes':16 if w&(1<<30) else 8,'signed':not bool(w&(1<<29))})
     # NEON FP32/FP64 arithmetic (vector encodings independently assembled).
     key=w&0xbfa0fc00
     vector_fp={0x0e20d400:'FADD',0x0ea0d400:'FSUB',0x2e20dc00:'FMUL',0x2e20fc00:'FDIV'}
@@ -394,6 +399,12 @@ def decode(w, pc):
         size=1<<((w>>22)&3);total=16 if w&(1<<30) else 8
         if not (size==8 and (total==8 or integer[key]=='MUL')):
             return Instruction('VINT',{'rd':rd,'rn':rn,'rm':(w>>16)&31,'bytes':total,'lane':size,'kind':integer[key]})
+    # 32-bit AdvSIMD by-element MUL and signed widening multiply-add.
+    key=w&0xbfc0f400
+    if key in (0x0f802000,0x0f808000):
+        return Instruction('VMUL_ELEMENT_S',{'rd':rd,'rn':rn,'rm':(w>>16)&31,
+            'index':((w>>10)&2)|((w>>21)&1),'q':bool(w&(1<<30)),
+            'accumulate':key==0x0f802000})
     # AdvSIMD immediate shifts; immh determines lane width, immb the count.
     key=w&0xbf80fc00
     shifts={0x0f005400:'SHL',0x0f000400:'SSHR',0x2f000400:'USHR',

@@ -67,7 +67,7 @@ Known unlowered semantics belong to phases 10/11 but must remain explicitly acco
 
 ### Verified evidence
 
-The strict audit first found no recognized-but-unlowered instructions in main at `5cd2120`. At `c2733ae`, PMULL and CRC32 lowered 88 more reachable SDK instructions, leaving 180 recognized-but-unlowered across the other modules (168 SDK, 12 subsdk0). There were still 10 unknown words, 114,376 unclassified slots and 66,482 unresolved indirect or static destinations. All four complete builds remained blocked. [Independent CI at c2733ae](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48200185294) passed.
+The strict audit first found no recognized-but-unlowered instructions in main at `5cd2120`. At `3d31bfe`, after adding more SDK arithmetic and interleaved memory lowering, 71 recognized-but-unlowered instructions remained (59 SDK and 12 subsdk0). There were still 10 unknown words, 114,376 unclassified slots and 66,482 unresolved indirect or static destinations. All four complete builds remained blocked. [Independent CI at 3d31bfe](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48208623465) passed.
 
 Initial relocation values referring to main's lone unknown word point to the NSO entry prefix, not to the MOD0 header itself. The audit records the parsed prefix-to-MOD0/dynamic-table link, available FDE overlap and the source modules of the initial relocations. It retains independent roots and does not assume there is no runtime control flow.
 

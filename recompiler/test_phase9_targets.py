@@ -21,12 +21,8 @@ class Phase9TargetTests(unittest.TestCase):
                           (0xf98003e3,'PRFM_UNSIGNED'),(0xd50b7e20,'DC_CACHE_MAINTENANCE'),
                           (0xd5033b9f,'DSB_ISH'),(0xd503203f,'YIELD'),
                           (0x0c000be0,'ST4_SP'),
-                          (0x0f802000,'SMLAL_ELEMENT_S'),(0x4f808000,'MUL_ELEMENT_S'),
                           (0xd50b7520,'IC_IVAU'),(0xd5033fdf,'ISB'),
-                          (0x0c408be0,'LD2_SP'),
-                          (0x0ea1b800,'FCVTZS_2S'),(0x2ea1b800,'FCVTZU_2S'),
-                          (0x4ea1b800,'FCVTZS_4S'),(0x6ea1b800,'FCVTZU_4S'),
-                          (0x4ee1b800,'FCVTZS_2D'),(0x6ee1b800,'FCVTZU_2D')):
+                          (0x0c408be0,'LD2_SP')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode_for_cfg(word,0).flow,'next')

@@ -291,6 +291,30 @@ static inline void aot_vec_mac(GuestContext*c,unsigned rd,unsigned rn,unsigned r
     }
     memcpy(c->vreg[rd],result,sizeof result);
 }
+/* The selected 32-bit lane is read before any write, including aliases.
+ * MUL truncates modulo 2^32; SMLAL/2 accumulates signed products modulo 2^64. */
+static inline void aot_vec_mul_element_s(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
+                                         unsigned index,int q,int accumulate) {
+    const uint32_t b=(uint32_t)aot_lane(c->vreg[rm],4,index);
+    uint64_t result[2]={0,0};
+    if(accumulate){
+        const uint64_t y=aot_extend(b,32,1);
+        for(unsigned i=0;i<2;++i){
+            const uint64_t x=aot_extend(aot_lane(c->vreg[rn],4,i+(q?2:0)),32,1);
+            result[i]=c->vreg[rd][i]+x*y;
+        }
+    }else{
+#ifndef KART_AOT_SCALAR_VECTOR
+        const __m128i x=aot_vload(c->vreg[rn]),y=_mm_set1_epi32((int32_t)b);
+        aot_vwrite(c->vreg[rd],aot_vmul(x,y,4),q?16:8);
+        return;
+#else
+        for(unsigned i=0;i<(q?4u:2u);++i)
+            aot_set_lane(result,4,i,aot_lane(c->vreg[rn],4,i)*b);
+#endif
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+}
 static inline uint64_t aot_pair_value(uint64_t a,uint64_t b,unsigned bytes,unsigned op) {
     if(!op)return a+b;
     const uint64_t sign=op<=2?UINT64_C(1)<<(bytes*8-1):0;
@@ -1130,17 +1154,18 @@ static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned w
     }
     aot_fp_write(c,rd,width,(x&sign)|base);return 1;
 }
-/* Scalar FCVT to integer or fixed point. Include the fractional scale in
- * the integer exponent rather than rounding through a host FP intermediate.
- * IOC takes precedence over IXC. Unscaled conversions retain their existing
- * subnormal restriction; fixed-point S/D subnormals round toward zero (IXC). */
-static inline int aot_fp_to_int_scaled(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,
-                                       int is_signed,unsigned rounding,unsigned fbits,uint64_t*out) {
+/* FCVT integer/fixed point without rounding through a host FP intermediate.
+ * IOC for a lane takes precedence over IXC for that lane. */
+static inline int aot_fp_to_int_impl(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,
+                                     int is_signed,unsigned rounding,unsigned fbits,
+                                     int allow_unscaled_subnormal,uint64_t*out) {
     const unsigned frac=fw==32?23:52,ebits=fw==32?8:11;
     const uint64_t fmask=(UINT64_C(1)<<frac)-1,emask=(UINT64_C(1)<<ebits)-1;
     const uint64_t mant=x&fmask,ef=(x>>frac)&emask;
     const int neg=(x>>(fw-1))&1;
-    if(c->fpcr||(!ef&&mant&&!fbits)||rounding>4||fbits>iw){c->halted=2;return 0;}
+    if(c->fpcr||(!ef&&mant&&!fbits&&!allow_unscaled_subnormal)||rounding>4||fbits>iw){
+        c->halted=2;return 0;
+    }
     const uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
     const uint64_t sign=UINT64_C(1)<<(iw-1);
     const uint64_t limit=is_signed?(neg?sign:sign-1):(neg?0:mask);
@@ -1174,6 +1199,25 @@ static inline int aot_fp_to_int_scaled(GuestContext*c,uint64_t x,unsigned iw,uns
     if(invalid||mag>limit){c->fpsr|=1;mag=limit;}
     else if(inexact)c->fpsr|=UINT64_C(1)<<4;
     *out=(neg?UINT64_C(0)-mag:mag)&mask;return 1;
+}
+static inline int aot_fp_to_int_scaled(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,
+                                       int is_signed,unsigned rounding,unsigned fbits,uint64_t*out) {
+    /* Preserve the older scalar unscaled-subnormal restriction. */
+    return aot_fp_to_int_impl(c,x,iw,fw,is_signed,rounding,fbits,0,out);
+}
+static inline int aot_vec_fp_to_int_z(GuestContext*c,unsigned rd,unsigned rn,unsigned width,
+                                      unsigned total,int is_signed) {
+    if(c->fpcr){c->halted=2;return 0;}
+    uint64_t result[2]={0,0};
+    const unsigned bytes=width/8;
+    for(unsigned i=0;i<total/bytes;++i){
+        uint64_t v;
+        if(!aot_fp_to_int_impl(c,aot_lane(c->vreg[rn],bytes,i),width,width,is_signed,4,0,1,&v))
+            return 0;
+        aot_set_lane(result,bytes,i,v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+    return 1;
 }
 static inline int aot_fp_to_int_round(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,
                                       int is_signed,unsigned rounding,uint64_t*out) {
