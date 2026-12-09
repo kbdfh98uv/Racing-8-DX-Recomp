@@ -469,3 +469,33 @@ The latest measured private audit at 4a15fdd discovered 906 switch sites,
 register-transfer sites remain unresolved. See the canonical roadmap for
 the full measured counts, semantic-lowering blockers, and CI references.
 Phase 09 remains open.
+
+### Private dossier cross-check (phase 09)
+
+```sh
+python3 recompiler/audit_dossier.py /private/main-dossier.zip /private/exefs-dossier.zip
+python3 -m unittest discover -s recompiler -p 'test_audit_dossier.py' -v
+```
+
+Optional offline evidence comparison for the MAIN Ghidra/C99 export and linked
+ExeFS analysis archive. It reads only bounded named ZIP members without
+extracting or executing archive content, checks matching MAIN bytes, Build ID
+and text digest, and compares all three FDE inventories. It decodes direct
+branch/call immediates and standard four-instruction PLT veneers from the
+hash-matched text, then cross-checks the archived GOT relocation, import
+and provider function symbol. Provider text digests are checked against the
+NSO headers. The provider FDE-start versus other function-symbol split is
+diagnostic, not native entry coverage. Only aggregate counts are printed.
+Archive metadata and symbol/relocation tables are evidence, not an independent
+reconstruction of the linker. Keep the original archives and any derived
+game material private.
+
+Both supplied MAIN archive variants produced identical results locally:
+56,238 matching FDE ranges, 150,727 direct FDE calls, 26,360 direct PLT calls,
+14,796 external branch records, and 775 standard PLT entries with an initial
+unique provider in the archive policy (771 FDE starts, four other function
+symbols). 33,049 reported indirect calls remain unverified by this tool.
+Counts are records rather than disjoint reachable instructions. Four focused
+synthetic tests passed locally. The comparison never adds or removes CFG
+roots, proves dynamic GOT stability, executes game code, or changes strict
+readiness gates. No full build or performance result is implied.
