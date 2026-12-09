@@ -107,6 +107,16 @@ from 3,070,802 to 2,228,278 KiB (823 MiB, 27.4%); median wall time was
 70.4 → 61.6 seconds. This measures offline analysis only, not game memory,
 FPS, or native bundle compilation.
 
+The audit also shares immutable decodes of common position-independent
+words in a per-module cache capped at 32,768 entries. Relative targets and
+PC-derived address operands are always decoded at their own PC. Compared
+with the fixed-record audit above, a new pair of measurements in each run
+order kept the report byte-identical and reduced median peak RSS from
+2,226,366 to 1,723,270 KiB (491 MiB, 22.6%). Median runtime in these
+comparisons fell from 62.2 to 56.9 seconds. No cache is used by the
+native emitter or the game runtime.
+
+
 #### Inline words and forward branches
 
 The bounded inline-word proof can now follow short forward conditional paths

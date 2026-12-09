@@ -143,6 +143,32 @@ class FlowTests(unittest.TestCase):
         self.assertIn(32,[i['pc'] for i in g['instructions']])
         self.assertNotIn(4,[i['pc'] for i in g['instructions']])
 
+    def test_audit_decoder_reuses_immutable_operands_and_caps_entries(self):
+        from cfg import _AuditDecoder
+        cache=_AuditDecoder(decode_for_cfg,limit=1)
+        ldr=0xf9400020
+        first=cache(ldr,0x1000)
+        self.assertEqual(first,decode_for_cfg(ldr,0x4000))
+        self.assertIs(first,cache(ldr,0x4000))
+        with self.assertRaises(TypeError):first.operands['rn']=9
+        str_word=0xf9000020
+        self.assertEqual(cache(str_word,0x1000),cache(str_word,0x4000))
+        self.assertIsNot(cache(str_word,0x1000),cache(str_word,0x4000))
+
+    def test_audit_decoder_never_reuses_pc_relative_or_guest_model_data(self):
+        from cfg import _AuditDecoder
+        cache=_AuditDecoder(decode_for_cfg)
+        for word in (0x14000002,0x94000002,0x54000040,0xb4000041,0x36000041,
+                     0x10000001,0x90000001,0x58000041):
+            with self.subTest(word=word):
+                old,new=cache(word,0x1000),cache(word,0x4000)
+                self.assertEqual(old,decode_for_cfg(word,0x1000))
+                self.assertEqual(new,decode_for_cfg(word,0x4000))
+                self.assertNotEqual(old,new)
+        self.assertEqual(cache(0xd53b0020,0x1000).op,'UNSUPPORTED')
+        a57=_AuditDecoder(lambda w,p:decode_for_cfg(w,p,guest_cpu='cortex-a57'))
+        self.assertEqual(a57(0xd53b0020,0x1000).op,'MRS_CTR_EL0')
+
     def test_audit_records_match_public_graph_and_unsupported_evidence(self):
         im=self.branched_inline_fixture()
         for roots in ((),(4,)):

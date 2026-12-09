@@ -5,11 +5,12 @@ import argparse
 from collections import deque
 from functools import partial
 from operator import attrgetter, itemgetter
+from types import MappingProxyType
 import json
 import struct
 from pathlib import Path
 from inspect_image import parse, ImageError, require, LIMIT
-from aarch64 import MASK
+from aarch64 import Instruction, MASK
 from flow_decode import GUEST_CTR_EL0, decode_for_cfg as decode
 from recover_targets import (recover, RelocationIndex, recover_bounded_switch, recognize_plt,
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
@@ -19,6 +20,41 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
 
 DEFAULT_MAX_INSTRUCTIONS=2_000_000
 _INSTRUCTION_WORD=struct.Struct('<I')
+
+
+# A word can recur at an arbitrary PC. Only these explicitly position-
+# independent decoder forms may share results across instruction addresses.
+_AUDIT_REUSABLE_OPS=frozenset((
+    'NOP','LDR','STR','LDP','STP','VLDR','VSTR','VLDP','VSTP','LDAR','STLR',
+    'ADD','ADDS','SUB','SUBS','ADD_REG','ADDS_REG','SUB_REG','SUBS_REG',
+    'ADD_EXT','ADDS_EXT','SUB_EXT','SUBS_EXT','MOVZ','MOVN','MOVK',
+    'AND_REG','ORR_REG','EOR_REG','ANDS_REG','AND_IMM','ORR_IMM','EOR_IMM','ANDS_IMM',
+    'SBFM','BFM','UBFM','CSEL','CSINC','CSINV','CSNEG','MADD','MSUB','SHIFT_VAR',
+    'FP_BINARY','FP_COMPARE','FMOV_IMM','FMOV_BITS','VLOGIC','RET','BR','BLR',
+))
+_AUDIT_DECODE_CACHE_LIMIT=32_768
+
+
+class _AuditDecoder:
+    __slots__=('_decode','_entries','_limit')
+
+    def __init__(self, decode_word, limit=_AUDIT_DECODE_CACHE_LIMIT):
+        self._decode=decode_word
+        self._entries={}
+        self._limit=limit
+
+    def __call__(self, word, pc):
+        # discover() already validated that pc addresses a file-backed word.
+        # This cache lives only for one image and one fixed guest CPU profile.
+        entries=self._entries
+        ins=entries.get(word)
+        if ins is not None:return ins
+        ins=self._decode(word,pc)
+        if (len(entries)<self._limit and ins.op in _AUDIT_REUSABLE_OPS
+                and ins.target is None and 'address' not in ins.operands):
+            ins=Instruction(ins.op,MappingProxyType(ins.operands),ins.flow)
+            entries[word]=ins
+        return ins
 
 
 class _AuditInstruction:
@@ -92,6 +128,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     require(max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     decode_word=decode if guest_cpu is None else partial(decode,guest_cpu=guest_cpu)
+    if compact_records:decode_word=_AuditDecoder(decode_word)
     executable=[(s.va,s.va+len(s.data)-4,s.data) for s in image.segments
                 if 'x' in s.flags and len(s.data)>=4]
     relocations=RelocationIndex(image.relocations)
