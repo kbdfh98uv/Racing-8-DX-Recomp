@@ -799,17 +799,39 @@ def recover_shared_switch(image, trace, executable, relocations, zero_extended):
     return targets if all(executable(t) for t in targets) else None
 
 
+SWITCH_TRACE_LIMIT=40
+SWITCH_SCHEDULE_LIMIT=24
+
+
 def _switch_value_survives(ins, *regs):
     # The unsigned guard has already been consumed. Do not cross a control
     # transfer or infer the effects of unknown or multiple destinations.
     op=ins['op'];o=ins['operands']
-    return ins['flow']=='next' and (_preserves_gprs(op,o) or
-                                    (_writes_rd(op,o) and o['rd'] not in regs))
+    if ins['flow']!='next':return False
+    if op in ('LDR','STR','LDP','STP','VLDR','VSTR','VLDP','VSTP'):
+        # No writeback; only integer loads write GPR destinations.
+        if o.get('mode',2) not in (0,2):return False
+        if op=='LDR':return o['rt'] not in regs
+        if op=='LDP':return o['rt'] not in regs and o['rt2'] not in regs
+        return True
+    if op=='LDR_LITERAL':return o['rt'] not in regs
+    return _preserves_gprs(op,o) or (_writes_rd(op,o) and o['rd'] not in regs)
+
+
+def _guard_value_survives(ins, index):
+    op=ins['op'];o=ins['operands']
+    if op=='B':return True  # caller verifies the exact incoming branch edge
+    # No change to the compared value or NZCV until the guard consumes it.
+    if o.get('set_flags',False) or op in ('ADDS','SUBS','ADDS_REG','SUBS_REG',
+            'ADDS_EXT','SUBS_EXT','ANDS_REG','ANDS_IMM','CCMP','CCMN',
+            'FP_COMPARE','FP_CCMP'):
+        return False
+    return _switch_value_survives(ins,index)
 
 
 def _switch_preceding_step(trace, end, earliest, matches, survives):
-    # Search at most two scheduled instructions between the proof steps.
-    for pos in range(end-1,max(earliest-1,end-4),-1):
+    # Permit a bounded sequence of scheduled, independently checked writes.
+    for pos in range(end-1,max(earliest-1,end-SWITCH_SCHEDULE_LIMIT-2),-1):
         ins=trace[pos]
         if matches(ins):return pos
         if not survives(ins):return None
@@ -824,19 +846,14 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
     ambiguous entry paths are permitted. The caller validates every edge.
     Recognized writes erase any previously tracked fact for their destination.
     """
-    if not 5<=len(trace)<=16 or trace[0]['op']!='SUBS':return None
+    if not 5<=len(trace)<=SWITCH_TRACE_LIMIT or trace[0]['op']!='SUBS':return None
     cmp=trace[0]['operands'];index=cmp['rn']
     if cmp['rd']!=31 or index==31 or cmp['width'] not in (32,64):return None
     # Only traverse intervening instructions that preserve NZCV and the
     # compared GPR. The CFG caller checks the exact incoming branch edge.
     guard_pos=1
-    while guard_pos<=3:
-        i=trace[guard_pos];op=i['op']
-        if op in ('STR','STP'):
-            if i['operands'].get('mode',2) not in (0,2):return None
-        elif (op!='B' and (i['flow']!='next' or not _preserves_gprs(op,i['operands'])
-                           or op in ('CCMP','CCMN','FP_COMPARE','FP_CCMP'))):
-            break
+    while guard_pos<min(len(trace)-3,9) and trace[guard_pos]['op']!='B.cond':
+        if not _guard_value_survives(trace[guard_pos],index):return None
         guard_pos+=1
     if guard_pos>=len(trace)-3 or trace[guard_pos]['op']!='B.cond':return None
     guard=trace[guard_pos]
@@ -863,7 +880,8 @@ def recover_interleaved_switch(image, trace, executable, relocations, address_be
         return (op in ('ADR','ADRP','ADD') and o['rd']==add['rn'] and
                 (op!='ADD' or (o['width']==64 and o['rn']==o['rd'])))
     load_pos=_switch_preceding_step(trace,add_pos,guard_pos+1,
-        lambda i:i['op']=='LDR',
+        lambda i:(i['op']=='LDR' and 'rm' in i['operands'] and
+                  i['operands']['rt'] in (add['rn'],add['rm'])),
         lambda i:_switch_value_survives(i,add['rn'],add['rm']) or late_code_base(i))
     if load_pos is None:return None
     load=trace[load_pos]['operands']

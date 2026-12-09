@@ -805,10 +805,43 @@ class Phase9TargetTests(unittest.TestCase):
                 ((0x9ac20843,),before_branch,'r'), # UDIV changes loaded X3
                 ((0x9ac20841,),before_branch,'r'), # UDIV changes base X1
                 (before_add,(0x9e660043,),'r'), # FMOV X3,D2 replaces target
-                (before_add,before_branch+(0xd503201f,),'r'), # gap too long
+                (before_add,before_branch+(0xd503201f,)*25,'r'), # gap too long
                 (before_add,before_branch,'rw')):
             with self.subTest(first=first,second=second,flags=flags):
                 self.assertEqual(discover(make(first,second,flags)[0])['recovered_switches'],[])
+
+    def test_long_scheduled_signed_switch_and_guard_writes(self):
+        # W0 comes from a W load, CMP, unrelated scalar write, B.HI;
+        # LDRSW followed by a long schedule of unrelated MOVKs/loads and ADD.
+        words=[0xb94000a0,0x7100081f,0xaa0203e7,0,0x90000001,0x91040021,
+               0xb8a07823]+[0xd2800022,0xf94000a4,0xf2a00022]*5+[0x8b010063,
+               0xf94000a4,0xd2800022,0xd503201f,0xd61f0060]
+        branch_pc=4*(len(words)-1)
+        cases=[branch_pc+4,branch_pc+12,branch_pc+20]
+        default_pc=branch_pc+28
+        words[3]=0x54000008|(((default_pc-12)//4)<<5)
+        words.extend((0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+                      0xd2800060,0xd65f03c0,0xd65f03c0))
+        def make(ws=words,flags='r'):
+            raw=struct.pack('<'+'I'*len(ws),*ws)
+            table=struct.pack('<iii',*(pc-256 for pc in cases))
+            return Image('ELF64',0,[Segment('text',0,raw,len(raw),'rx'),
+                                  Segment('table',256,table,len(table),flags)])
+        expected=[dict(pc=branch_pc,targets=cases)]
+        self.assertEqual(discover(make())['recovered_switches'],expected)
+        self.assertEqual(discover(make(flags='rw'))['recovered_switches'],[])
+        for pos,word in ((0,0xf94000a0), # X load does not prove zero extension
+                         (2,0xaa0203e0), # clobbered compared register
+                         (2,0xeb02005f), # changed flags
+                         (8,0xf94000a3), # clobbered loaded offset
+                         (8,0xf94000a1), # clobbered table base
+                         (23,0xf94000a3)): # clobbered final target
+            with self.subTest(pos=pos,word=hex(word)):
+                bad=words.copy();bad[pos]=word
+                self.assertEqual(discover(make(bad))['recovered_switches'],[])
+        self.assertEqual(discover(make(),extra_roots=(32,))['recovered_switches'],[])
+        im=make();im.relocations=[dict(target=256,type=1027,symbol_index=0,addend=0)]
+        self.assertEqual(discover(im)['recovered_switches'],[])
 
     def test_scheduled_compact_switch_proves_late_code_base(self):
         for halfword in (False,True):

@@ -17,7 +17,8 @@ from recover_targets import (recover, RelocationIndex, recover_bounded_switch, r
                              prove_address_before, recover_hoisted_switch, prove_inline_link_literal,
                              closed_branch_region, indirect_origin, inline_link_prefix,
                              prove_zero_extended_before, recover_shared_switch, prove_address_set_before,
-                             recover_interleaved_switch)
+                             recover_interleaved_switch, SWITCH_TRACE_LIMIT, SWITCH_SCHEDULE_LIMIT,
+                             _switch_value_survives)
 
 # Per-module budget: the retail MAIN exceeds two million aligned words.
 DEFAULT_MAX_INSTRUCTIONS=4_000_000
@@ -377,35 +378,35 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                 lambda reg:prove_address_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations),
                 lambda reg:prove_zero_extended_before(pcs[0],reg,seen,predecessors,roots,relocations=relocations))
             if targets is not None:return targets
-        # Either an unconditional jump or the in-range arm of a conditional
-        # guard may enter a nonadjacent table sequence. Follow at most 16
-        # unique predecessors and verify the exact incoming edge.
-        # The final proof allows two scheduled nonbranching instructions
-        # between the load, addition and BR. Screen that same bounded shape
-        # before walking earlier edges; the screen alone proves nothing.
+        # Long scheduled or nonadjacent switch paths. Screen the local tail
+        # before walking the exact unique-predecessor chain. The screen does
+        # not certify a target; the full proof checks all relevant writes.
         dest=seen[pc]['operands']['rn']
-        for add_pc in range(pc-4,pc-13,-4):
+        for add_pc in range(pc-4,pc-4*(SWITCH_SCHEDULE_LIMIT+2),-4):
             add_ins=seen.get(add_pc)
             if add_ins is None or add_ins['flow']!='next':return None
-            if (add_ins['op'] in ('ADD_REG','ADD_EXT') and add_ins['operands']['rd']==dest and
-                    any((load_ins:=seen.get(at)) is not None and load_ins['op']=='LDR'
-                        for at in range(add_pc-4,add_pc-13,-4))):
-                break
+            if add_ins['op'] in ('ADD_REG','ADD_EXT') and add_ins['operands']['rd']==dest:
+                if any((load_ins:=seen.get(at)) is not None and load_ins['op']=='LDR'
+                       and 'rm' in load_ins['operands']
+                       for at in range(add_pc-4,add_pc-4*(SWITCH_SCHEDULE_LIMIT+2),-4)):
+                    break
+                return None
+            if not _switch_value_survives(add_ins,dest):return None
         else:return None
-        trace=[pc];visited={pc};cur=pc;direct_jump=False
+        trace=[pc];visited={pc};cur=pc
         if relocations.overlap(pc,4):return None
-        while len(trace)<16 and cur not in roots:
+        while len(trace)<SWITCH_TRACE_LIMIT and cur not in roots:
             prev=predecessors.only(cur)
             if prev is None or prev in visited or relocations.overlap(prev,4):break
             ins=seen[prev];op=ins['op']
             matching=tuple(e for e in _outgoing(edges[prev]) if e[0]==cur)
             if op in ('B','B.cond') and matching==((cur,'branch'),):
-                direct_jump=True
+                pass
             elif (ins['flow']=='next' or op=='B.cond') and prev+4==cur and matching==((cur,'fallthrough'),):
                 pass
             else:break
             trace.append(prev);visited.add(prev);cur=prev
-            if direct_jump and op=='SUBS':
+            if op=='SUBS':
                 ordered=[seen[p] for p in reversed(trace)]
                 targets=recover_interleaved_switch(image,ordered,executable_pc,relocations,
                     lambda reg:prove_address_before(cur,reg,seen,predecessors,roots,relocations=relocations),
