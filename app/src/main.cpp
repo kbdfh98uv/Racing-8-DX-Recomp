@@ -65,7 +65,11 @@ int main(int argc, char** argv) {
         if (box.clickedButton() == standard) Storage::IgnoreChoice();
         else if (box.clickedButton() != retry) return 1;
     }
+#ifdef MK8DX_LITE_MODERN_UI
+    MainWindow window(nullptr, true);
+#else
     MainWindow window;
+#endif
     // --nolauncher (or --play): start the built game straight away with the saved settings, without showing the launcher, and
     // quit when the game exits. For playing from a TV or Steam (issue #17); the in-game menu (F10, L3+R3) has the settings.
     const QStringList args = QCoreApplication::arguments();
