@@ -8,6 +8,7 @@ import json
 import struct
 import zipfile
 from collections import Counter
+from pathlib import Path
 
 PREFIX = 'exefs_integration/'
 
@@ -61,7 +62,27 @@ def plt_got(text, pc):
     return page + off
 
 
-def audit(main, exefs):
+def compare_cfg(report, digests, expected):
+    need(report['format'] == 'kart-exefs-audit-1' and report['strict_cfg'] is True
+         and report['relocation_preflight']['status'] == 'validated', 'strict relocation audit required')
+    identities = unique((m['name'], m['input_sha256']) for m in report['modules'] if m['status'] != 'error')
+    need(identities == digests and report['modules_error'] == 0, 'CFG input identities differ')
+    sites = unique((r['pc'], r) for r in report['initial_plt_targets'] if r['module'] == 'main')
+    counts = Counter()
+    for pc, (module, target) in expected.items():
+        row = sites.get(pc)
+        if row is None:
+            counts['missing_site'] += 1
+        elif (row.get('target_module'), row.get('target_pc')) != (module, target):
+            counts['initial_target_mismatch'] += 1
+        else:
+            status = row.get('target_lowering')
+            need(status in ('supported', 'unlowered', 'unknown', 'not-decoded'), 'invalid CFG lowering status')
+            counts[status] += 1
+    return dict(counts)
+
+
+def audit(main, exefs, cfg_report=None):
     raw = read(exefs, PREFIX + 'original/main')
     need(raw == read(main, 'nso_extraction/main.nso'), 'MAIN bytes differ')
     meta = json.loads(read(main, 'input/metadata.json'))
@@ -84,8 +105,10 @@ def audit(main, exefs):
     provider_entries = {}
     provider_fdes = {}
     provider_text_sizes = {}
-    for name in sorted({r['provider'] for r in imports.values() if r['provider']}):
-        need(name in ('rtld', 'main', 'subsdk0', 'sdk'), 'unexpected provider module')
+    digests = {}
+    expected_targets = {}
+    need(set(modules) == {'rtld', 'main', 'subsdk0', 'sdk'}, 'unexpected module inventory')
+    for name in sorted(modules):
         module = modules[name]
         original = read(exefs, PREFIX + 'original/' + name)
         code = read(exefs, PREFIX + 'linked/' + name + '/text.bin')
@@ -95,6 +118,7 @@ def audit(main, exefs):
              and struct.unpack_from('<I', original, 12)[0] & 8
              and struct.unpack_from('<II', original, 20) == (0, len(code))
              and hashlib.sha256(code).digest() == original[0xa0:0xc0], 'provider identity or text mismatch')
+        digests[name] = module['sha256']
         provider_text_sizes[name] = len(code)
         provider_entries[name] = {(r['name'], int(r['value']))
                                   for r in rows(exefs, PREFIX + 'linked/' + name + '/symbols.tsv')
@@ -113,6 +137,7 @@ def audit(main, exefs):
             target = hx(imp['address']) - hx(modules[name]['base'])
             need((symbol, target) in provider_entries[name] and target % 4 == 0
                  and 0 <= target <= provider_text_sizes[name] - 4, 'provider function evidence mismatch')
+            expected_targets[pc] = (name, target)
             category = 'fde_start' if target in provider_fdes[name] else 'non_fde_function_symbol'
             provider_targets[name + ':' + category] += 1
     counts = Counter()
@@ -128,20 +153,31 @@ def audit(main, exefs):
     for r in rows(main, 'input/external_branches.tsv'):
         need(direct_target(text, hx(r['instruction'])) == hx(r['target']), 'external branch target mismatch')
         counts['external_branches_verified'] += 1
-    return dict(fde_ranges=len(fde), plt_entries=len(plt), plt_initial_provider_status=dict(providers),
-                plt_provider_entry_evidence=dict(provider_targets), call_evidence=dict(counts),
-                cfg_complete=False, production_ready=False)
+    result = dict(fde_ranges=len(fde), plt_entries=len(plt), plt_initial_provider_status=dict(providers),
+                  plt_provider_entry_evidence=dict(provider_targets), call_evidence=dict(counts),
+                  cfg_complete=False, production_ready=False)
+    if cfg_report is not None:
+        result['strict_cfg_initial_target_comparison'] = compare_cfg(cfg_report, digests, expected_targets)
+    return result
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('main_dossier'); p.add_argument('exefs_dossier')
+    p.add_argument('--cfg-report', type=Path, help='private strict audit_exefs JSON with relocation preflight (optional)')
     a = p.parse_args()
     try:
+        cfg_report = None
+        if a.cfg_report is not None:
+            need(a.cfg_report.is_file() and a.cfg_report.stat().st_size <= 256 << 20, 'CFG report too large or missing')
+            with a.cfg_report.open(encoding='utf-8') as stream:
+                cfg_report = json.load(stream)
         with zipfile.ZipFile(a.main_dossier) as m, zipfile.ZipFile(a.exefs_dossier) as e:
-            print(json.dumps(audit(m, e), indent=2, sort_keys=True))
-        return 0
-    except (ValueError, KeyError, OSError, struct.error, zipfile.BadZipFile, csv.Error):
+            result = audit(m, e, cfg_report)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        comparison = result.get('strict_cfg_initial_target_comparison', {})
+        return 1 if comparison.get('missing_site') or comparison.get('initial_target_mismatch') else 0
+    except (ValueError, KeyError, TypeError, OSError, struct.error, zipfile.BadZipFile, csv.Error):
         p.exit(2, 'private dossier verification failed\n')
 
 
