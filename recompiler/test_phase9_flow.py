@@ -10,7 +10,7 @@ from inspect_image import Image,Segment,ImageError
 class FlowTests(unittest.TestCase):
     def test_known_flow_keeps_emitter_blocked(self):
         for word,name in ((0xd53be020,'MRS_COUNTER_OR_CTR'),(0xd5033f9f,'DSB_SY'),
-                          (0xf9802110,'PRFM_UNSIGNED')):
+                          (0xf98023f0,'PRFM_UNSIGNED')):
             with self.subTest(word=hex(word)):
                 self.assertEqual(known_fallthrough(word),name)
                 self.assertEqual(decode(word,0).op,'UNSUPPORTED')

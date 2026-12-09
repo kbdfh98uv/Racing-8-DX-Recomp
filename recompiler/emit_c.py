@@ -194,6 +194,9 @@ def lower(ins):
     elif op=='VSHRN':
         out.append(f'aot_vec_narrow_shift(c,{o["rd"]},{o["rn"]},{o["lane"]},'
                    f'{o["shift"]},{int(o["upper"])});')
+    elif op=='VSQRSHRN':
+        out.append(f'aot_vec_sat_round_narrow(c,{o["rd"]},{o["rn"]},{o["lane"]},'
+                   f'{o["shift"]},{int(o["upper"])});')
     elif op=='VNARROW':
         kind=('XTN','SQXTN','UQXTN','SQXTUN').index(o['kind'])
         out.append(f'aot_vec_narrow(c,{o["rd"]},{o["rn"]},{o["lane"]},{int(o["upper"])},{kind});')
@@ -410,7 +413,9 @@ def lower(ins):
         if op=='BLR':out.append(f'c->x[30]={nextpc};')
         nextpc='target'
     elif op=='SVC':out.append(f'c->pending_svc={u(o["imm"])};')
-    elif op!='NOP':raise ImageError(f'unsupported instruction {ins["word"]:#010x} at {pc:#x}')
+    # Non-SP PRFM is a discardable Arm memory-system hint. Do not probe
+    # the guest address or invoke memory/MMIO callbacks to implement it.
+    elif op not in ('NOP','PRFM'):raise ImageError(f'unsupported instruction {ins["word"]:#010x} at {pc:#x}')
     out.append(f'c->pc={nextpc};')
     return ' '.join(out)
 

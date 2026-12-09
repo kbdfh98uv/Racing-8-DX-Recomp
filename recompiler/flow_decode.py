@@ -21,15 +21,12 @@ _MORE_FIXED={
 def known_fallthrough(w):
     if w&0xffffffe0 in (0xd53b0020,0xd53be020):return 'MRS_COUNTER_OR_CTR'
     if w==0xd5033f9f:return 'DSB_SY'
-    if w&0xffc00000==0xf9800000 and w&31 in (0,16):return 'PRFM_UNSIGNED'
+    if w&0xffc003e0==0xf98003e0 and w&31 in (0,3,16,19):return 'PRFM_UNSIGNED'
     # Additional observed ordinary fallthrough classes, not native lowering.
     key=w&0xfffffc00
     if key in _MORE_FIXED:return _MORE_FIXED[key]
     if w&0xffc0f400==0x0f802000:return 'SMLAL_ELEMENT_S'
     if w&0xffc0f400==0x4f808000:return 'MUL_ELEMENT_S'
-    if w&0xff80fc00==0x0f009c00 and 1<=((w>>19)&15)<=7:
-        return 'SQRSHRN'
-    if w&0xffc00000==0xf9800000 and w&31 in (3,19):return 'PRFM_UNSIGNED'
     if w&0xffffffe0 in (0xd50b7e20,0xd50b7b20):return 'DC_CACHE_MAINTENANCE'
     if w==0xd5033b9f:return 'DSB_ISH'
     if w&0xffffffe0==0xd50b7520:return 'IC_IVAU'

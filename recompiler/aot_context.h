@@ -391,6 +391,47 @@ static inline void aot_vec_narrow_shift(GuestContext*c,unsigned rd,unsigned rn,
     memcpy(c->vreg[rd],result,sizeof result);
 #endif
 }
+/* Signed rounded saturating shift and narrow. Compute the quotient and
+ * rounding bit separately: x + (1 << (shift-1)) could overflow a 64-bit lane. */
+static inline void aot_vec_sat_round_narrow(GuestContext*c,unsigned rd,unsigned rn,
+                                            unsigned bytes,unsigned shift,int upper) {
+#ifndef KART_AOT_SCALAR_VECTOR
+    if(bytes<=2){
+        const __m128i a=aot_vload(c->vreg[rn]);
+        __m128i v,clipped;
+        if(bytes==1){
+            const __m128i bit=_mm_and_si128(_mm_srli_epi16(a,shift-1),_mm_set1_epi16(1));
+            const __m128i q=_mm_add_epi16(_mm_srai_epi16(a,shift),bit);
+            clipped=_mm_or_si128(_mm_cmpgt_epi16(q,_mm_set1_epi16(127)),
+                                  _mm_cmpgt_epi16(_mm_set1_epi16(-128),q));
+            v=_mm_packs_epi16(q,q);
+        }else{
+            const __m128i bit=_mm_and_si128(_mm_srli_epi32(a,shift-1),_mm_set1_epi32(1));
+            const __m128i q=_mm_add_epi32(_mm_srai_epi32(a,shift),bit);
+            clipped=_mm_or_si128(_mm_cmpgt_epi32(q,_mm_set1_epi32(32767)),
+                                  _mm_cmpgt_epi32(_mm_set1_epi32(-32768),q));
+            v=_mm_packs_epi32(q,q);
+        }
+        if(upper)v=_mm_unpacklo_epi64(aot_vload(c->vreg[rd]),v);
+        aot_vwrite(c->vreg[rd],v,upper?16:8);
+        if(_mm_movemask_epi8(clipped))c->fpsr|=UINT64_C(1)<<27;
+        return;
+    }
+#endif
+    uint64_t result[2]={upper?c->vreg[rd][0]:0,0};
+    const unsigned count=8/bytes,bits=bytes*8;
+    const uint64_t sign=UINT64_C(1)<<(bits-1),order=UINT64_C(1)<<63;
+    int qc=0;
+    for(unsigned i=0;i<count;++i){
+        const uint64_t a=aot_lane(c->vreg[rn],2*bytes,i);
+        uint64_t v=aot_shift(aot_extend(a,2*bits,1),64,2,shift)+((a>>(shift-1))&1);
+        if((v^order)<((UINT64_C(0)-sign)^order)){v=sign;qc=1;}
+        else if((v^order)>((sign-1)^order)){v=sign-1;qc=1;}
+        aot_set_lane(result,bytes,i+(upper?count:0),v);
+    }
+    memcpy(c->vreg[rd],result,sizeof result);
+    if(qc)c->fpsr|=UINT64_C(1)<<27;
+}
 static inline void aot_vec_narrow(GuestContext*c,unsigned rd,unsigned rn,unsigned bytes,int upper,unsigned op) {
     uint64_t result[2]={upper?c->vreg[rd][0]:0,0};
     const unsigned count=8/bytes,bits=bytes*8;

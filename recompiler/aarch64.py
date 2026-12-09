@@ -174,6 +174,9 @@ def decode(w, pc):
     key=w&0x7ffffc00
     if key in unary and (sf or key!=0x5ac00c00):
         return Instruction(unary[key],{'rd':rd,'rn':rn,'width':width})
+    # Non-SP PRFM unsigned immediate: only the observed named guest hints.
+    if w&0xffc00000==0xf9800000 and rd in (0,3,16,19) and rn!=31:
+        return Instruction('PRFM',{'rn':rn,'offset':((w>>10)&0xfff)*8,'hint':rd})
     # Integer literal loads, excluding SIMD and prefetch.
     if w&0x3f000000==0x18000000:
         opc=(w>>30)&3
@@ -506,16 +509,17 @@ def decode(w, pc):
         if value is not None:
             if op and cmode<14:value^=MASK
             return Instruction('VMOV_IMM',{'rd':rd,'low':value,'high':value if q else 0})
-    # Non-saturating immediate shifts that widen or narrow vector lanes.
+    # Immediate shifts that widen or narrow vector lanes.
     # immh=0 belongs to modified immediates; immh<3>=1 is reserved.
     key=w&0xbf80fc00
-    if key in (0x0f008400,0x0f00a400,0x2f00a400):
+    if key in (0x0f008400,0x0f009c00,0x0f00a400,0x2f00a400):
         imm=(w>>16)&127
         if 8<=imm<64:
             bits=1<<(imm.bit_length()-1)
             args={'rd':rd,'rn':rn,'lane':bits//8,'upper':bool(w&(1<<30))}
-            if key==0x0f008400:
-                return Instruction('VSHRN',dict(args,shift=2*bits-imm))
+            if key in (0x0f008400,0x0f009c00):
+                return Instruction('VSHRN' if key==0x0f008400 else 'VSQRSHRN',
+                                   dict(args,shift=2*bits-imm))
             return Instruction('VSHLL',dict(args,shift=imm-bits,signed=key==0x0f00a400))
     # AdvSIMD byte table lookup/extension (1–4 consecutive V registers).
     if w&0xbfe08c00==0x0e000000:
