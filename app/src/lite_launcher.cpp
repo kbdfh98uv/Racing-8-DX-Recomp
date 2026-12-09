@@ -8,7 +8,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -144,7 +144,7 @@ private:
     void Refresh() {
         const bool busy = child.state() != QProcess::NotRunning;
         const bool tool = QFileInfo(SetupTool()).isExecutable();
-        const auto problem = Problem();
+        const auto problem = busy ? tr("Working...") : Problem();
         prepare->setEnabled(!busy && tool && !Storage::Missing());
         verify->setEnabled(!busy && tool && problem.isEmpty());
         play->setEnabled(!busy && problem.isEmpty());
@@ -263,7 +263,7 @@ int main(int argc, char** argv) {
     LiteWindow window;
     window.show();
     if (app.arguments().contains(QStringLiteral("--smoke-test"))) {
-        QTimer::singleShot(0, &app, &QApplication::quit);
+        QTimer::singleShot(0, [] { QApplication::quit(); });
     }
     return app.exec();
 }

@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <new>
 #if !defined(KART_NATIVE_BYTES_SCALAR) && (defined(__SSE2__) || defined(_M_X64))
 #include <emmintrin.h>
 #endif
@@ -69,6 +71,26 @@ template <class Page>
     if (!d) return PageResult::Invalid;
     std::memset(d,value,static_cast<std::size_t>(n));
     return PageResult::Done;
+}
+
+// Read the entire source into an uninitialized scratch allocation before
+// touching the destination. Preserve the existing snapshot semantics for
+// fragmented and aliased mappings, without zeroing bytes about to be written.
+// The read callback must initialize all n bytes and report success; no write
+// is allowed on allocation or read failure.
+template <class Read, class Write>
+[[nodiscard]] inline bool CopySnapshot(std::size_t n, Read&& read, Write&& write) {
+    if (!n) return true;
+    if (n > static_cast<std::size_t>(PTRDIFF_MAX)) return false;
+    std::unique_ptr<std::uint8_t[]> scratch;
+    try {
+        scratch = std::make_unique_for_overwrite<std::uint8_t[]>(n);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    if (!read(scratch.get(), n)) return false;
+    write(scratch.get(), n);
+    return true;
 }
 
 } // namespace KartRuntime::NativeBytes

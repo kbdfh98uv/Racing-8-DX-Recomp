@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../native_byte_ops.h"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdio>
@@ -63,7 +64,43 @@ void TestSinglePage() {
     std::puts("40000 randomized copy/fill cases plus invalid mappings/overflow passed");
 }
 
+void TestSnapshot() {
+    using KartRuntime::NativeBytes::CopySnapshot;
+    std::array<uint8_t, 32768> memory{}, expected{};
+    std::mt19937 rng(312);
+    for (unsigned k = 0; k < 2048; ++k) {
+        for (auto& x : memory) x = static_cast<uint8_t>(rng());
+        expected = memory;
+        const std::size_t n = rng() % 16385, src = rng() % (32769 - n), dst = rng() % (32769 - n);
+        std::memmove(expected.data()+dst, expected.data()+src,n);
+        bool read_done=false;
+        const bool ok=CopySnapshot(n,[&](uint8_t* tmp,std::size_t count) {
+            for(std::size_t i=0;i<count;) {
+                auto part=std::min<std::size_t>(count-i,4096-((src+i)&4095));
+                std::memcpy(tmp+i,memory.data()+src+i,part); i+=part;
+            }
+            read_done=true; return true;
+        },[&](const uint8_t* tmp,std::size_t count) {
+            assert(read_done);
+            for(std::size_t i=0;i<count;) {
+                auto part=std::min<std::size_t>(count-i,4096-((dst+i)&4095));
+                std::memcpy(memory.data()+dst+i,tmp+i,part); i+=part;
+            }
+        });
+        assert(ok && memory==expected);
+    }
+    bool wrote=false;
+    auto write=[&](const uint8_t*,std::size_t){wrote=true;};
+    assert(!CopySnapshot(4096,[](uint8_t* p,std::size_t){p[0]=1;return false;},write));
+    assert(!wrote);
+    assert(!CopySnapshot(SIZE_MAX,[](uint8_t*,std::size_t){assert(false);return false;},write));
+    assert(CopySnapshot(0,[](uint8_t*,std::size_t){assert(false);return false;},write));
+    assert(!wrote);
+    std::puts("2048 snapshot overlap/fragment cases plus no-write failure paths passed");
+}
+
 int main() {
+    TestSnapshot();
     TestSinglePage();
     std::array<uint8_t,256> a{}, b{};
     std::mt19937 rng(73);

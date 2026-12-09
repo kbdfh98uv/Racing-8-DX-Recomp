@@ -20,3 +20,7 @@ Other useful external evidence:
 - mk8-recomp reports an integrated-GPU compressed BC3 render fix and substantial texture-memory pressure. Preserve actual rendering correctness before memory-policy changes.
 
 The project remains aimed at low-end PCs across vendors. Phase 09 CFG acceptance remains open. The affinity change is a scoped performance experiment at the user's request; it does not close later phases. Full patched-engine build and game A/B remain necessary.
+
+## Additional native libc optimization
+
+Patch 0057 removes the redundant zero-initialization of the temporary snapshot used by large and overlapping SDK copies. Every byte is filled from the source before the destination is touched, preserving existing alias/fragmentation behavior. Allocation refusal or an incomplete read leaves the destination untouched and returns to the original compiled guest function; this is not interpreter/JIT fallback. It removes one full initialization pass over the temporary, not the allocation itself. Local worker policy validation: 280,962 policy assertions per configuration, GCC and Clang plus ASan/UBSan; actual affinity restricted to 1, 2 and 4 CPUs and all jobs processed once. Disabling the policy restored the former 16-participant test. Full engine and launcher CI remain required.

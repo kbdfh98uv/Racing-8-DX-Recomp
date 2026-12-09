@@ -1,0 +1,46 @@
+--- a/src/core/arm/recomp/native_libc.cpp
++++ b/src/core/arm/recomp/native_libc.cpp
+@@ -64,15 +64,19 @@
+ 
+ // memcpy/memmove: copy through a host buffer when the ranges overlap or are large and fragmented; one page piece at a time
+ // otherwise. Pieces of the source and destination may sit at different host addresses, so the copy walks both.
+-void Copy(Guest& g, u64 dst, u64 src, u64 n) {
++bool Copy(Guest& g, u64 dst, u64 src, u64 n) {
+     const bool overlap = src < dst + n && dst < src + n;
+     if (overlap || n > 4 * kPage) {
+-        std::vector<u8> tmp(n);
+-        u64 off = 0;
+-        g.Pieces(src, n, [&](u8* p, u64, u64 len) { std::memcpy(tmp.data() + off, p, len); off += len; });
+-        off = 0;
+-        g.Pieces(dst, n, [&](u8* p, u64, u64 len) { std::memcpy(p, tmp.data() + off, len); off += len; });
+-        return;
++        return KartRuntime::NativeBytes::CopySnapshot(n,
++            [&](u8* tmp, size_t size) {
++                u64 off = 0;
++                g.Pieces(src, size, [&](u8* p, u64, u64 len) { std::memcpy(tmp + off, p, len); off += len; });
++                return off == size;
++            },
++            [&](const u8* tmp, size_t size) {
++                u64 off = 0;
++                g.Pieces(dst, size, [&](u8* p, u64, u64 len) { std::memcpy(p, tmp + off, len); off += len; });
++            });
+     }
+     while (n) {
+         const u64 len = std::min({n, kPage - (src & (kPage - 1)), kPage - (dst & (kPage - 1))});
+@@ -81,6 +85,7 @@
+         src += len;
+         n -= len;
+     }
++    return true;
+ }
+ 
+ /// Length of the guest C string at va, or -1 when it runs into an unmapped page or past `limit` bytes.
+@@ -195,7 +200,7 @@
+         if (fast == KartRuntime::NativeBytes::PageResult::Done) return Return(ctx, dst);
+         if (fast == KartRuntime::NativeBytes::PageResult::Invalid) return false;
+         if (!g.Mapped(dst, n) || !g.Mapped(src, n)) return false;
+-        Copy(g, dst, src, n);
++        if (!Copy(g, dst, src, n)) return false;
+         return Return(ctx, dst);
+     };
+     for (const char* fn : {"memcpy", "__memcpy_device", "memmove", "__memmove_device"}) hook(fn, memcpy_hook);
