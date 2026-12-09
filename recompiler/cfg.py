@@ -177,9 +177,12 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     def switch_targets(pc, predecessors):
         # ADR or ADRP+ADD may materialize either address.
         for count in range(5,17):
-            pcs=list(range(pc-4*(count-1),pc+1,4))
-            # All supported guarded switches start at the compare.
-            if pcs[0] not in seen or seen[pcs[0]]['op']!='SUBS':continue
+            # All supported guarded switches start at the compare. Avoid
+            # constructing a candidate path for every nonmatching PC.
+            start=pc-4*(count-1)
+            cmp=seen.get(start)
+            if cmp is None or cmp['op']!='SUBS':continue
+            pcs=range(start,pc+1,4)
             if not all(p in seen for p in pcs):continue
             if relocations.overlap(pcs[0],4*count):continue
             if any(cur in roots or predecessors.only(cur)!=prev
@@ -202,9 +205,18 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
         # Either an unconditional jump or the in-range arm of a conditional
         # guard may enter a nonadjacent table sequence. Follow at most 16
         # unique predecessors and verify the exact incoming edge.
-        if (pc-4 not in seen or pc-8 not in seen or
-                seen[pc-4]['op'] not in ('ADD_REG','ADD_EXT') or seen[pc-8]['op']!='LDR'):
-            return None
+        # The final proof allows two scheduled nonbranching instructions
+        # between the load, addition and BR. Screen that same bounded shape
+        # before walking earlier edges; the screen alone proves nothing.
+        dest=seen[pc]['operands']['rn']
+        for add_pc in range(pc-4,pc-13,-4):
+            add_ins=seen.get(add_pc)
+            if add_ins is None or add_ins['flow']!='next':return None
+            if (add_ins['op'] in ('ADD_REG','ADD_EXT') and add_ins['operands']['rd']==dest and
+                    any((load_ins:=seen.get(at)) is not None and load_ins['op']=='LDR'
+                        for at in range(add_pc-4,add_pc-13,-4))):
+                break
+        else:return None
         trace=[pc];visited={pc};cur=pc;direct_jump=False
         if relocations.overlap(pc,4):return None
         while len(trace)<16 and cur not in roots:

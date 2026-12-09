@@ -900,6 +900,35 @@ class Phase9TargetTests(unittest.TestCase):
         relocated.relocations=[dict(target=4,type=1027,symbol_index=0,addend=0)]
         self.assertFalse(discover(relocated)['recovered_switches'])
 
+    def test_noncontiguous_switch_with_scheduled_tail(self):
+        for taken in (False,True):
+            # CMP; taken LS skips default, or not-taken HI reaches a B;
+            # ADR; LDRSW; FP write; UDIV; ADD; FP write; MOVZ; BR.
+            words=[0x7100081f,0x54000069 if taken else 0x54000228,
+                   0xd28009a0 if taken else 0x14000002,
+                   0xd65f03c0 if taken else 0xffffffff,
+                   0x10000781,0xb8a05823,0x1e232843,0x9ac20842,
+                   0x8b010063,0x1e232843,0xd2800022,0xd61f0060,
+                   0xd2800020,0xd65f03c0,0xd2800040,0xd65f03c0,
+                   0xd2800060,0xd65f03c0,0xd28009a0,0xd65f03c0]
+            targets=[48,56,64]
+            def make(ws=words, flags='r'):
+                text=struct.pack('<'+'I'*len(ws),*ws)
+                table=struct.pack('<iii',*(p-256 for p in targets))
+                return Image('ELF64',0,[Segment('text',0,text,len(text),'rx'),
+                                         Segment('table',256,table,len(table),flags)])
+            with self.subTest(taken=taken):
+                self.assertEqual(discover(make())['recovered_switches'],
+                                 [dict(pc=44,targets=targets)])
+                self.assertFalse(discover(make(),extra_roots=(24,))['recovered_switches'])
+                self.assertFalse(discover(make(flags='rw'))['recovered_switches'])
+                for slot,word in ((7,0x9ac20843),(7,0x9ac20841),(10,0x9e660043)):
+                    bad=words.copy();bad[slot]=word
+                    self.assertFalse(discover(make(bad))['recovered_switches'])
+                relocated=make()
+                relocated.relocations=[dict(target=36,type=1027,symbol_index=0,addend=0)]
+                self.assertFalse(discover(relocated)['recovered_switches'])
+
     def test_shared_switch_requires_upper_half_proof(self):
         # MOV W0,W0; CMP W0,#2; B.HI case1; ADRP X1,0;
         # ADD X1,X1,#256; LDRSW X3,[X1,X0,LSL #2]; ADD X3,X3,X1; BR X3.
