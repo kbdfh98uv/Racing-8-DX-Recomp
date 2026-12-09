@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import bisect
+import ctypes as C
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from dispatch_pages import page_windows
+from test_emit_c import image
+from emit_c import generate
+
+
+class DispatchPageTests(unittest.TestCase):
+    def test_windows_preserve_every_boundary_and_gap(self):
+        # Include runs crossing page boundaries and entirely empty pages.
+        runs = [(i * 4352 + 4080, i * 30, 30) for i in range(96)]
+        first, windows = page_windows(runs, 16)
+        starts = [r[0] for r in runs]
+        rng = random.Random(73)
+        pcs = [rng.randrange(0, starts[-1] + 8192) for _ in range(10000)]
+        pcs += [x + d for start, _, n in runs
+                for x in (start, start + n * 4) for d in (-4, -1, 0, 1, 4)]
+        def lookup(pc, lo, hi):
+            at = bisect.bisect_right(starts, pc, lo, hi) - 1
+            if at < 0:
+                return None
+            start, index, n = runs[at]
+            off = pc - start
+            return index + off // 4 if 0 <= off < 4 * n and off % 4 == 0 else None
+        for pc in pcs:
+            page = (pc >> 12) - first
+            got = lookup(pc, *windows[page]) if 0 <= page < len(windows) else None
+            self.assertEqual(got, lookup(pc, 0, len(runs)))
+
+    def test_sparse_and_small_layouts_keep_existing_search(self):
+        self.assertIsNone(page_windows([(0, 0, 64)], 12))
+        self.assertIsNone(page_windows([(i << 32, i * 8, 8) for i in range(32)], 16))
+        self.assertIsNone(page_windows([(i << 20, i * 8, 8) for i in range(32)], 16))
+
+    def test_compiled_native_lookup_all_slots_and_holes(self):
+        # 128 runs, each 16 reached instructions and one unreachable word.
+        # This crosses page boundaries and chooses the run representation.
+        words = ([0xd503201f] * 15 + [0xd65f03c0, 0xffffffff]) * 128
+        roots = list(range(0, len(words) * 4, 68))
+        code, graph = generate(image(words), roots=roots)
+        self.assertIn('static const PcPage pc_pages[]', code)
+        expected = {i['pc'] for i in graph['instructions']}
+        self.assertEqual(len(expected), 128 * 16)
+        compiler = shutil.which('cc')
+        self.assertIsNotNone(compiler)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p / 'image.c').write_text(code)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'), p / 'aot_context.h')
+            subprocess.run([compiler, '-std=c11', '-O2', '-shared', '-fPIC',
+                            str(p / 'image.c'), '-o', str(p / 'image.so')], check=True)
+            lib = C.CDLL(str(p / 'image.so'))
+            lib.recomp_image_set_base.argtypes = [C.c_uint64]
+            lib.recomp_image_lookup.argtypes = [C.c_uint64]
+            lib.recomp_image_lookup.restype = C.c_void_p
+            base = 0x100000000
+            lib.recomp_image_set_base(base)
+            for pc in range(-4, len(words) * 4 + 8):
+                self.assertEqual(bool(lib.recomp_image_lookup(base + pc)), pc in expected, hex(pc))
+
+
+if __name__ == '__main__':
+    unittest.main()
