@@ -36,6 +36,7 @@ def main():
         assert f'diff --git a/{RENDERER} b/{RENDERER}\n' not in second
         apply('telemetry.patch', (patches / '0003-low-spec-present-telemetry.patch').read_text())
         apply('workers.patch', (patches / '0004-low-spec-render-workers.patch').read_text())
+        apply('affinity-budget.patch', (patches / '0056-low-spec-affinity-budget.patch').read_text())
         apply('membership.patch', (patches / '0005-low-spec-render-membership.patch').read_text())
         apply('keys.patch', (patches / '0006-low-spec-render-keys.patch').read_text())
         apply('texture-lifetime.patch', (patches / '0007-low-spec-texture-lifetime.patch').read_text())
@@ -1014,7 +1015,18 @@ int main() {
 #include <set>
 
 int main() {
-    using KartRecomp::LowSpec::RunJobs;
+    using namespace KartRecomp::LowSpec;
+    for (unsigned available = 0; available <= 128; ++available)
+        for (std::size_t requested = 0; requested <= 32; ++requested)
+            for (std::size_t jobs = 0; jobs <= 32; ++jobs) {
+                auto budget = std::max(1u, available);
+                if (budget <= 8) budget = std::max(1u, budget / 2);
+                assert(WorkerCount(jobs, requested, available, true) ==
+                    std::min({jobs, std::max<std::size_t>(1, requested), std::size_t(budget)}));
+                assert(WorkerCount(jobs, requested, available, false) ==
+                    std::min(jobs, std::max<std::size_t>(1, requested)));
+            }
+    assert(AvailableCpus() >= 1);
     const auto caller = std::this_thread::get_id();
     RunJobs(0, 4, [](std::size_t) { assert(false); });
     for (std::size_t limit : {0, 1, 2, 4, 16}) {
@@ -1032,6 +1044,21 @@ int main() {
             if (limit <= 1) assert(participants.count(caller) == 1);
         }
     }
+#if defined(__linux__)
+    cpu_set_t old_mask, small;
+    if (sched_getaffinity(0, sizeof(old_mask), &old_mask) == 0) {
+        CPU_ZERO(&small);
+        for (int i = 0; i < CPU_SETSIZE; ++i) {
+            if (CPU_ISSET(i, &old_mask)) { CPU_SET(i, &small); break; }
+        }
+        if (sched_setaffinity(0, sizeof(small), &small) == 0) {
+            assert(AvailableCpus() == 1);
+            if (AffinityBudgetEnabled())
+                RunJobs(257, 16, [&](std::size_t) { assert(std::this_thread::get_id() == caller); });
+            assert(sched_setaffinity(0, sizeof(old_mask), &old_mask) == 0);
+        }
+    }
+#endif
     // A single job must execute on the caller even at a high worker limit.
     RunJobs(1, 16, [&](std::size_t i) {
         assert(i == 0 && std::this_thread::get_id() == caller);

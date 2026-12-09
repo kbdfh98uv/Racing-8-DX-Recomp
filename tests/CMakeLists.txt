@@ -38,3 +38,7 @@ target_include_directories(test_storage_page PRIVATE ../app/src)
 target_link_libraries(test_storage_page PRIVATE Qt6::Widgets Qt6::Network Qt6::Test kartrecomp_build)
 add_test(NAME storage_page COMMAND test_storage_page)
 set_tests_properties(storage_page PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
+# Exercise the actual lightweight UI without game data or a visible display.
+add_test(NAME lite_launcher_smoke COMMAND mk8dx-lite --smoke-test)
+set_tests_properties(lite_launcher_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/lite-smoke-data;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/lite-smoke-config;XDG_CACHE_HOME=${CMAKE_CURRENT_BINARY_DIR}/lite-smoke-cache")

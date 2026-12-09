@@ -10,6 +10,7 @@ fi
 # The engine needs SSE4.1; the game itself is built by Setup for the CPU it runs on (x86-64-v3, v2 or the baseline, issue #56).
 grep -m1 -qw sse4_1 /proc/cpuinfo || { echo "This CPU lacks SSE4.1: the game needs an x86-64 CPU from about 2008 on (Intel Penryn / AMD Bulldozer or newer)." >&2; exit 1; }
 case "${1:-}" in
+  lite|--lite) shift; exec "$here/usr/bin/mk8dx-lite" "$@";;
   setup|build|export) tool="kartrecomp-$1"; shift; exec "$here/usr/bin/$tool" "$@";;
   engine) shift; exec "$here/usr/bin/mk8d-engine" "$@";;
   logs|--collect-logs) shift; exec bash "$here/usr/lib/kartrecomp/collect-logs.sh" "$@";;

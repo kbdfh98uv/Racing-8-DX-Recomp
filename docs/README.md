@@ -13,6 +13,8 @@ Start with the **[current roadmap](ULTIMATE_N100_ROADMAP.md)**. Only it defines 
 
 ## Build, run and configure
 
+[Basic launcher](LITE_LAUNCHER.md) · [External project comparison and optimization notes](EXTERNAL_RECOMP_REVIEW.md)
+
 [Build pipeline](PIPELINE.md) · [Existing hardware-specific source/CLI kit](ULTIMATE_N100.md) · [CLI](LOW_SPEC_CLI.md) · [Windows handoff](HANDOFF-WINDOWS.md) · [Windows plugins](WINDOWS_PLUGINS.md) · [Precompilation](PRECOMPILE.md) · [Graphics startup](graphics-startup-n100.md)
 
 ## Architecture and development

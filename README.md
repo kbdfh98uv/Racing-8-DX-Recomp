@@ -25,15 +25,17 @@ The independent pipeline lives in `recompiler/` and `runtime/kart_runtime/`. Pro
 
 ## Build and use
 
-Build the existing Qt 6 launcher (CMake 3.22+, Ninja, Qt Widgets/Network and Zlib development dependencies):
+Build the basic first-party Qt 6 launcher (CMake 3.22+, Ninja, Qt Widgets/Network and Zlib development dependencies):
 
 ```sh
 cmake -S . -B build -G Ninja
-cmake --build build
-./build/app/kartrecomp
+cmake --build build --target mk8dx-lite
+./build/app/mk8dx-lite
 ```
 
-This builds the launcher, not a complete playable game. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md), [low-spec CLI guide](docs/LOW_SPEC_CLI.md) and [existing experimental kit](docs/ULTIMATE_N100.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
+This builds the lightweight launcher and setup helper, not a complete playable game. The legacy launcher remains available as the separate `kartrecomp` target. The existing setup workflow accepts a legally obtained base game, supported update (3.0.4 or 4.0.1), keys and firmware supplied by the user. See the [build pipeline](docs/PIPELINE.md), [low-spec CLI guide](docs/LOW_SPEC_CLI.md) and [existing experimental kit](docs/ULTIMATE_N100.md). Windows is a secondary platform: [handoff](docs/HANDOFF-WINDOWS.md).
+
+See [basic launcher](docs/LITE_LAUNCHER.md) and [comparison with other recompilation projects](docs/EXTERNAL_RECOMP_REVIEW.md).
 
 For independent development and tests, see the [recompiler quickstart](recompiler/README.md).
 

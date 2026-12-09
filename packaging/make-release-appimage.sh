@@ -20,7 +20,7 @@ rm -rf "$appdir"; mkdir -p "$appdir/usr/bin/plugins" "$appdir/usr/lib/kartrecomp
 export NO_STRIP=1 QMAKE="${QMAKE:-$(command -v qmake6 || command -v qmake)}" LD_LIBRARY_PATH="$tools:${LD_LIBRARY_PATH:-}" APPIMAGE_EXTRACT_AND_RUN=1
 export PATH="$tools:$PATH" EXTRA_PLATFORM_PLUGINS="$(qtplug="$("$QMAKE" -query QT_INSTALL_PLUGINS 2>/dev/null)/platforms"; [ -e "$qtplug/libqwayland.so" ] && echo libqwayland.so || echo "libqwayland-egl.so;libqwayland-generic.so")" EXTRA_QT_PLUGINS="wayland-decoration-client;wayland-graphics-integration-client;wayland-shell-integration"
 echo "[1/4] Bundling the programs and their libraries"
-"$tools/linuxdeploy-x86_64.AppImage" --appdir "$appdir" -e "$b/app/kartrecomp" -e "$b/app/kartrecomp-setup" -e "$b/app/kartrecomp-build" \
+"$tools/linuxdeploy-x86_64.AppImage" --appdir "$appdir" -e "$b/app/kartrecomp" -e "$b/app/mk8dx-lite" -e "$b/app/kartrecomp-setup" -e "$b/app/kartrecomp-build" \
   -e "$eng/engine/mk8d-engine" -e "$exporter" -d "$here/kartrecomp-launcher.desktop" -i "$here/kartrecomp.png" --plugin qt \
   >"$work/linuxdeploy.log" 2>&1 || { tail -25 "$work/linuxdeploy.log"; exit 1; }
 cp "$eng/engine/ENGINE_VERSION" "$appdir/usr/bin/"

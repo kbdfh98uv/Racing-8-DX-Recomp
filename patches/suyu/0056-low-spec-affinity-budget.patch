@@ -1,0 +1,67 @@
+diff --git a/src/suyu_cmd/native_gpu/low_spec_parallel.h b/src/suyu_cmd/native_gpu/low_spec_parallel.h
+--- a/src/suyu_cmd/native_gpu/low_spec_parallel.h
++++ b/src/suyu_cmd/native_gpu/low_spec_parallel.h
+@@ -6,14 +6,62 @@
+ #include <system_error>
+ #include <thread>
+ #include <vector>
++#include <cstdlib>
++#if defined(__linux__)
++#include <sched.h>
++#elif defined(_WIN32)
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++#include <bit>
++#endif
+ 
+ namespace KartRecomp::LowSpec {
++// Count the CPUs available to this execution context, not the host's total.
++// Linux workers inherit the caller's affinity. Windows uses the process mask
++// (single processor-group case); unknown masks retain a conservative fallback.
++inline unsigned AvailableCpus() noexcept {
++#if defined(__linux__)
++    cpu_set_t mask;
++    CPU_ZERO(&mask);
++    if (sched_getaffinity(0, sizeof(mask), &mask) == 0) {
++        const int n = CPU_COUNT(&mask);
++        if (n > 0) return static_cast<unsigned>(n);
++    }
++#elif defined(_WIN32)
++    DWORD_PTR process = 0, system = 0;
++    if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process)
++        return static_cast<unsigned>(std::popcount(static_cast<ULONG_PTR>(process)));
++#endif
++    return std::max(1u, std::thread::hardware_concurrency());
++}
++
++// The caller is part of the batch. Leave CPU capacity for the game's other
++// threads on small machines, including machines restricted by affinity.
++constexpr std::size_t WorkerCount(std::size_t jobs, std::size_t requested,
++                                  unsigned available, bool limit_affinity) noexcept {
++    if (!jobs) return 0;
++    auto limit = std::max<std::size_t>(1, requested);
++    if (limit_affinity) {
++        available = std::max(1u, available);
++        const unsigned budget = available <= 8 ? std::max(1u, available / 2) : available;
++        limit = std::min<std::size_t>(limit, budget);
++    }
++    return std::min(jobs, limit);
++}
++inline bool AffinityBudgetEnabled() noexcept {
++    const char* v = std::getenv("KARTRECOMP_NATIVE_AFFINITY_BUDGET");
++    return !(v && v[0] == '0' && v[1] == '\0');
++}
++
+ // The caller already waits for the batch. Use it as one worker rather than
+ // creating an extra OS thread and leaving the caller blocked in join().
+ template <class Fn>
+ void RunJobs(std::size_t jobs, std::size_t limit, const Fn& fn) {
+     if (!jobs) return;
+-    const auto count = std::min(jobs, std::max<std::size_t>(1, limit));
++    const bool cap = jobs > 1 && limit > 1 && AffinityBudgetEnabled();
++    const auto count = WorkerCount(jobs, limit, cap ? AvailableCpus() : 1, cap);
+     if (count == 1) {
+         for (std::size_t i = 0; i < jobs; ++i) fn(i);
+         return;

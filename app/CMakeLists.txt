@@ -80,3 +80,9 @@ target_link_libraries(kartrecomp-build PRIVATE kartrecomp_build)
 # The Setup page's pipeline from a shell.
 add_executable(kartrecomp-setup src/setup_cli.cpp)
 target_link_libraries(kartrecomp-setup PRIVATE kartrecomp_build)
+
+# Minimal first-party launcher. Reuse the validated build pipeline, not MainWindow.
+qt_add_executable(mk8dx-lite src/lite_launcher.cpp)
+target_link_libraries(mk8dx-lite PRIVATE Qt6::Widgets kartrecomp_build)
+set_target_properties(mk8dx-lite PROPERTIES WIN32_EXECUTABLE ON)
+add_dependencies(mk8dx-lite kartrecomp-setup)
