@@ -25,43 +25,32 @@
          return true;
      }
  
-@@ -185,6 +190,17 @@
+@@ -185,6 +190,10 @@
      const auto memcpy_hook = [sys](RecompHooks::HookContext& ctx) {
          Guest g{sys->ApplicationMemory()};
          const u64 dst = ctx.x[0], src = ctx.x[1], n = ctx.x[2];
-+        if (!n) return Return(ctx, dst);
-+        if (n > ~u64{0} - dst || n > ~u64{0} - src) return false;
-+        // Most small copies fit in two mapped pages. Avoid walking the same
-+        // mappings twice, and preserve overlapping ranges with memmove.
-+        if (n <= kPage - (dst & (kPage - 1)) && n <= kPage - (src & (kPage - 1))) {
-+            u8* const pd = g.Page(dst);
-+            const u8* const ps = g.Page(src);
-+            if (!pd || !ps) return false;
-+            std::memmove(pd, ps, n);
-+            return Return(ctx, dst);
-+        }
++        const auto fast = KartRuntime::NativeBytes::CopySinglePage(
++            [&](u64 va) { return g.Page(va); }, dst, src, n);
++        if (fast == KartRuntime::NativeBytes::PageResult::Done) return Return(ctx, dst);
++        if (fast == KartRuntime::NativeBytes::PageResult::Invalid) return false;
          if (!g.Mapped(dst, n) || !g.Mapped(src, n)) return false;
          Copy(g, dst, src, n);
          return Return(ctx, dst);
-@@ -194,8 +210,16 @@
+@@ -194,8 +203,12 @@
      hook("memset", [sys](RecompHooks::HookContext& ctx) {
          Guest g{sys->ApplicationMemory()};
          const u64 dst = ctx.x[0], n = ctx.x[2];
 -        if (!g.Mapped(dst, n)) return false;
          const int c = static_cast<int>(ctx.x[1] & 0xFF);
-+        if (!n) return Return(ctx, dst);
-+        if (n > ~u64{0} - dst) return false;
-+        if (n <= kPage - (dst & (kPage - 1))) {
-+            u8* const pd = g.Page(dst);
-+            if (!pd) return false;
-+            std::memset(pd, c, n);
-+            return Return(ctx, dst);
-+        }
++        const auto fast = KartRuntime::NativeBytes::FillSinglePage(
++            [&](u64 va) { return g.Page(va); }, dst, c, n);
++        if (fast == KartRuntime::NativeBytes::PageResult::Done) return Return(ctx, dst);
++        if (fast == KartRuntime::NativeBytes::PageResult::Invalid) return false;
 +        if (!g.Mapped(dst, n)) return false;
  #if defined(__linux__)
          if (ZeroPunch() && c == 0 && n >= (256u << 10)) { // large zero fills still give their pages back
              ZeroFill(g, dst, n);
-@@ -214,8 +238,8 @@
+@@ -214,8 +227,8 @@
              const u64 len = std::min({n, kPage - (a & (kPage - 1)), kPage - (b & (kPage - 1))});
              const u8* pa = g.Page(a);
              const u8* pb = g.Page(b);
@@ -72,7 +61,7 @@
              a += len;
              b += len;
              n -= len;
-@@ -238,8 +262,8 @@
+@@ -238,8 +251,8 @@
              const u8* pb = g.Page(b);
              if (!pa || !pb) return false;
              const u64 len = std::min(kPage - (a & (kPage - 1)), kPage - (b & (kPage - 1))); // bytes left in both pages
