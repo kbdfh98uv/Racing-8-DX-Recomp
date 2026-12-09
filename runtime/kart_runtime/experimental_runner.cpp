@@ -220,6 +220,53 @@ static bool Setup(AotDispatch& dispatch,const NativeModule* modules,size_t count
     return dispatch.Configure(static_cast<AotDispatch::ModuleMask>(expected),
                           std::span(entries.data(),count))==AotDispatch::Setup::Ready;
 }
+// Offline acceptance for a full-text bundle: prove registry membership and
+// callback identity for every aligned address, and reject every byte offset.
+// Do not run a guest instruction or report semantic equivalence here.
+API unsigned kart_experimental_verify_dispatch_v1(const NativeModule* modules,size_t count,
+    unsigned expected,const Region* regions,size_t region_count,
+    uint8_t* bytes,uint64_t base,uint64_t size,uint64_t return_pc,uint64_t* checked) {
+    AotDispatch dispatch;
+    if(!checked||!Setup(dispatch,modules,count,expected,regions,region_count,bytes,base,size,return_pc))return 0;
+    constexpr uint64_t max_slots=16'000'000;
+    uint64_t slots=0;
+    for(size_t i=0;i<count;++i){
+        if(modules[i].size/4>max_slots-slots)return 0;
+        slots+=modules[i].size/4;
+    }
+    uint64_t total=0;
+    for(size_t i=0;i<count;++i){
+        const auto& m=modules[i];
+        const auto end=m.begin+m.size;
+        for(uint64_t pc=m.begin;pc<end;pc+=4){
+            const auto direct=m.lookup(pc);
+            const auto found=dispatch.Resolve(pc);
+            if(!direct||found.status!=AotDispatch::Status::Found||found.block!=direct||found.slice!=m.slice)return 0;
+            ++total;
+            for(unsigned offset=1;offset<4;++offset){
+                const auto invalid=dispatch.Resolve(pc+offset);
+                if(invalid.status!=AotDispatch::Status::Misaligned||invalid.block||invalid.slice)return 0;
+                ++total;
+            }
+        }
+        for(const uint64_t pc:{m.begin-4,end}){
+            bool inside=false;
+            for(size_t j=0;j<count;++j){
+                const auto& other=modules[j];
+                if(pc>=other.begin&&pc-other.begin<other.size){inside=true;break;}
+            }
+            if(inside)continue;
+            const auto miss=dispatch.Resolve(pc);
+            const auto wanted=pc?AotDispatch::Status::OutsideCode:AotDispatch::Status::NullTarget;
+            if(miss.status!=wanted||miss.block||miss.slice)return 0;
+            ++total;
+        }
+    }
+    if(dispatch.Resolve(0).status!=AotDispatch::Status::NullTarget||
+       dispatch.Resolve(return_pc).status!=AotDispatch::Status::OutsideCode)return 0;
+    *checked=total+2;
+    return 1;
+}
 API int kart_experimental_run(const NativeModule* modules,size_t count,
     unsigned expected,const Region* regions,size_t region_count,
     GuestContextView* ctx,uint8_t* bytes,uint64_t base,uint64_t size,
