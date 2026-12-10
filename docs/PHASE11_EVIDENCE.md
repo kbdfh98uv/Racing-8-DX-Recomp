@@ -4,7 +4,7 @@ Status: active; no closure or production-ready claim.
 
 ## Exit checklist
 
-- [ ] Inventory exact private title instruction forms and required architectural state, distinguishing decoded coverage from runtime semantic support.
+- [x] Inventory exact private title instruction forms and required architectural state, distinguishing decoded coverage from runtime semantic support. Repeated exact inventory: 4,832,742 aligned text slots, 149 opcode classes, 78 explicit hosted undefined events and zero unclassified slots; dynamic states/reachability remain distinct from static inventory.
 - [ ] Validate scalar integer and control/flag behavior against independent references, including edge cases and aliases.
 - [ ] Validate NEON lane semantics and FPSR sticky flags, reserved encodings and destination aliasing.
 - [ ] Complete required FP32/FP64 rounding, NaN, subnormal, FPCR/FPSR and exception behavior; document any architecturally valid state that still fails closed.
@@ -135,3 +135,30 @@ The pinned upstream source at `5949cab3ba93233ddd1c319bfc6f010f6cfa910a` was ins
 ### Revised private compilation progress
 
 The local exact compiler revision `e293748` was rebuilt from verified source blobs with Clang, ABI6/SE1, Cortex-A57, full-text candidates, embedded/relocation roots, relative entry maps, split compilation and four workers. RTLD and MAIN were compiled and linked (MAIN: 466 C compilation units). The local build was stopped before SUBSDK0/SDK and before running the full certificate. No private binaries, words or addresses were uploaded. Do not use this partial build or the older complete certificate as a current full-title certificate. The exit checklist is unchanged; Phase 11 remains open.
+
+
+### Exact revised full private compilation and extended native certificate
+
+Recovered the previously linked RTLD and MAIN candidates from the local partial build of compiler revision `e293748`. Both context headers match the verified translator header. A private resume wrapper retained those two artifacts and recomputed their input/source/context/native/metadata hashes, then used the unchanged builder's generation/compilation path for SUBSDK0 and SDK (Clang 17, portable x86-64, O0 certification, 4 MiB split units, 4 workers, relative entries, lld). It emitted the ordinary candidate manifests without a production acceptance stamp. Twenty-one key local generator, loader/certificate and ABI source blobs matched GitHub `a8370f0` before the certificate-only update. No original bytes, raw addresses or native libraries published. The independent certificate from `45dcb70` (exact verified certificate source/test blobs) passed on all four linked libraries:
+
+| Module | Aligned native entries | Direct sites | Indirect cases | Alignment faults |
+|---|---:|---:|---:|---:|
+| RTLD | 1,528 | 130 | 540 | 0 |
+| MAIN | 2,971,324 | 249,586 | 1,263,900 | 4,715 |
+| SUBSDK0 | 796,682 | 76,839 | 308,280 | 37 |
+| SDK | 1,063,208 | 91,208 | 606,015 | 1,844 |
+| Total | 4,832,742 | 417,763 | 2,178,735 | 6,596 |
+
+207,399 relocation writes, 32 cross-module cases, 24 invalid targets, 78 explicit undefined events, 20 other SE1 events; required features 227, `production_ready=false`. The new independent raw-mask alignment scan exercises every eligible occurrence in the actual compiled private modules with a mapped, misaligned address and compares the complete architectural context plus exact fault metadata. The certificate is scoped to full-text native coverage, control transfers and SE1 transport (not complete runtime semantics, Horizon delivery or private game boot). This supersedes the prior partial build and pre-fix full-text certificate for the unchanged compiler source.
+
+### Expanded scalar integer differential
+
+Commit `a8370f0` adds a bounded independently computed reference for UDIV/SDIV, LSL/LSR/ASR/ROR, EXTR, bit/byte reversal, CLZ/CLS and conditional selection/increment/invert/negate. The synthetic test passed with GCC/Clang and exact published blob identity. On the actual four original NSOs, both compilers passed 32 full-context comparisons per unique word: 887 division, 424 extraction, 243 unary, 2,567 shift and 10,686 selection encodings (14,807 total, 947,648 comparisons). Includes divide by zero, signed minimum divided by minus one, all NZCV combinations, zero register and destination aliasing, width truncation and edge/random operands. Other scalar families and complete NEON reserved/edge-state coverage remain separate; this is not a claim that every architectural state was tested.
+
+### Real engine acceptance at 9378fc0 and native shared-memory correction
+
+All eleven applicable push workflows at `9378fc0` passed. Real engine run 48546980750 passed the pinned monitor (1,000 two-core races), ABI6 exporter/preflight, exclusive-status/unmapped, LDAR/STLR translation/permission fault cases, and all six mapped misaligned ordered/exclusive scalar/pair fixtures (each eight native blocks, precise terminal SE1 event, zero fallback transitions). It also built the query-cache write patch 0068. This is exact synthetic production-backend evidence for that revision, not actual-title GPU coherence.
+
+An attempted patch 0069 targeted the upstream legacy KPageTableBase copy functions. CI at `a8370f0` correctly failed patch application: historical patch 0002 deletes that file for the runtime-kernel-only build. The obsolete patch was removed, not bypassed. The generic concurrent copy-lease fixture remains valid (10,000 cross-granule concurrent copies per GCC/Clang, early-exit invalidation), but those seven legacy sites are not part of the production motor and must not be counted as fixed production writers. Inspection of the native service path instead found an actual permission escalation: AddSharedMemory granted read/write for every service backing object and GameKernel::MapShared ignored its permission ceiling. Commit `2a12c0d` adds the actual KSharedMemory user-permission getter, passes the ceiling to the runtime, and rejects mappings exceeding granted rights. The runtime keeps its existing read/read-write subset and treats DontCare as that subset. The actual GameKernel SVC test passed locally with GCC/Clang: RW request on RO backing denied before mapping, RO exclusive load allowed and exclusive store permission-faulted, explicitly RW backing remains writable. Exact updated source blobs match GitHub. This protects read-only service-owned backing; it is not a proof of all raw writers, full service permission parity, or real GPU/device coherence. Engine run 48552939181 and the exact latest applicable workflows are pending.
+
+Phase 11 remains active. Do not mark production memory/coherence or the combined final CI gate closed until the remaining writer/semantic audit and exact current engine acceptance are available. No timing or performance improvements asserted.
