@@ -99,3 +99,20 @@ with 207,399 relocation writes validated. Independent raw word inventory
 matches prior evidence: 78 explicit undefined entries and 20 system
 instructions (15 DSB SY, 1 each DSB ISH, ISB, DC CIVAC, DC CVAU, IC IVAU).
 This is not a new whole-title compiled native coverage certificate.
+
+The complete private RTLD module was compiled as an SE1 candidate at -O2
+under both GCC and Clang (all 1,528 aligned slots, 1,532 lookup checks per
+compiler, four negative probes). With native word guards enabled, all 18
+original undefined instruction entries produced an exact event and stopped
+at the original PC, preserving other context fields. This is real RTLD
+native entry acceptance for the candidate subset, not a four-module or
+Horizon exception delivery certificate.
+
+The first-party C++ SystemEventHost owns a per-thread precise fault mailbox
+and explicitly delegates synchronization, address translation, cache-line
+maintenance and alias invalidation to authoritative backend callbacks.
+Missing callbacks and a pending mailbox reject further execution. The
+native integration fixture exercises the C++ ABI6 layout, successful cache
+maintenance, generation invalidation, translation and permission faults,
+and precise undefined events. The fixture models synchronous coherent RAM,
+not the production engine's complete cache/exception backend.
