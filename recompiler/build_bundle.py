@@ -55,8 +55,8 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
     require(type(compile_jobs) is int and 1<=compile_jobs<=8,'invalid split compiler job count')
     require(not unit_source_bytes or (full_text_candidates and (candidate is None or candidate_system_events)),
             'split compilation requires full-text candidates and explicit candidate system events for ABI6')
-    require(not certification_build or (unit_source_bytes and hosted_system and candidate is None),
-            'certification build requires experimental hosted split compilation')
+    require(not certification_build or (unit_source_bytes and ((hosted_system and candidate is None) or candidate_system_events)),
+            'certification build requires hosted or explicit SE1 candidate split compilation')
     require(not relative_entries or unit_source_bytes,'relative entries require split compilation')
     require(split_linker in (None,'lld') and (split_linker is None or unit_source_bytes),'invalid split linker')
     require(relocation_roots in (None,'plt','all'),'invalid relocation root policy')
@@ -257,7 +257,7 @@ def main():
     p.add_argument('--candidate-system-events',action='store_true',help='opt-in SE1 ABI6 event candidates; unsupported by legacy engine')
     p.add_argument('--unit-source-bytes',type=int,default=0,help='opt-in bounded Linux experimental C units (0 = monolithic)')
     p.add_argument('--compile-jobs',type=int,default=1,help='maximum simultaneous bounded unit compilations (1-8)')
-    p.add_argument('--certification-build',action='store_true',help='experimental hosted split binary verification with -O0, not a performance build')
+    p.add_argument('--certification-build',action='store_true',help='hosted or SE1 candidate split verification with -O0, not a performance build')
     p.add_argument('--relative-entries',action='store_true',help='split ELF signed PC-relative table entries; link fails if out of range')
     p.add_argument('--split-linker',choices=('lld',),help='explicit linker for experimental split builds')
     p.add_argument('--negligence-catalog',type=Path,help='private NEGLIGENCE catalog JSON or integration ZIP')
