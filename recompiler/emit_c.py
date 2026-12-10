@@ -400,13 +400,19 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
         out.append(wr(o['rt'],'count'))
     elif op in ('MRS','MSR'):
         name=o['register']
+        # A57 exposes only implemented register fields. In particular, its FP
+        # exception enable bits are RES0, not a reason to stop execution.
+        mask={'fpcr':'UINT64_C(0x07c00000)','fpsr':'UINT64_C(0xf800009f)'}.get(name) if guest_cpu=='cortex-a57' else None
         if op=='MRS':
             value='((uint64_t)c->n<<31)|((uint64_t)c->z<<30)|((uint64_t)c->c<<29)|((uint64_t)c->v<<28)' if name=='nzcv' else 'c->'+name
+            if mask:value=f'({value}&{mask})'
             out.append(wr(o['rt'],'('+value+')'))
         elif name=='nzcv':
             out.append(f'uint64_t bits={reg(o["rt"])};c->n=(bits>>31)&1;c->z=(bits>>30)&1;c->c=(bits>>29)&1;c->v=(bits>>28)&1;')
         else:
-            out.append(f'c->{name}={reg(o["rt"])};')
+            value=reg(o['rt'])
+            if mask:value=f'({value}&{mask})'
+            out.append(f'c->{name}={value};')
     elif op in ('ADD_EXT','SUB_EXT'):
         w=o['width']; flags=o['set_flags']
         value=f'aot_extreg({reg(o["rm"])},{o["option"]},{o["amount"]})'

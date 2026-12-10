@@ -40,3 +40,7 @@ The title inventory contains 3,211 vector fused forms. Preserve FMA3 on supporte
 ### Conversion and min/max controls
 
 Defined Cortex-A57 FP controls now apply to FMIN/FMAX and NM variants, integer/fixed-point and precision conversion, and FRINT, including FZ/IDC, DN and directed rounding. Local focused GCC/Clang generated-code suite: 13 tests passed (19.645 s). Source blob identities must match the tested files; exact-revision CI still required. Reserved FPCR register write semantics, reciprocal instructions and production exclusive/atomic verification remain open.
+
+### Reciprocal operations and A57 register fields
+
+FRECPE/FRSQRTE and FRECPS/FRSQRTS honor defined controls (FZ/IDC, DN and directed rounding where applicable); default step retains integer fast path. Added exact rational comparisons and boundary vectors. Cortex-A57-specific MRS/MSR masks for FPCR (0x07c00000) and FPSR (0xf800009f) follow ARM DDI0488G §14.4, figures 14-1/14-2; AArch32-compatible FPSR flags remain separate from AArch64 PSTATE. A57 has no trapped FP exceptions (§14.1.2). Generic experimental profile behavior unchanged. Local focused GCC/Clang tests: 3 passed in 7.395 s. Exact source verification and CI pending; exclusive/atomic host proof and full title rebuild remain open.

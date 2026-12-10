@@ -25,15 +25,24 @@ def fp_value(word):
     return Fraction(struct.unpack('<f',struct.pack('<I',word))[0])
 
 
-def reference(a,b,sqrt):
+def reference(a,b,sqrt,fpcr=0):
+    flags=0
+    if fpcr&(1<<24):
+        if 0<(a&~SIGN)<0x800000:a&=SIGN;flags|=128
+        if 0<(b&~SIGN)<0x800000:b&=SIGN;flags|=128
     amag,bmag=a&~SIGN,b&~SIGN
     nans=[x for x in (a^SIGN,b) if x&~SIGN>INF]
     signaling=[x for x in nans if not x&QUIET]
-    if signaling:return signaling[0]|QUIET,1
-    if nans:return nans[0],0
-    if not amag or not bmag:return (0x3fc00000 if sqrt else 0x40000000),0
-    if INF in (amag,bmag):return INF|((a^b^SIGN)&SIGN),0
+    if signaling:return (INF|QUIET if fpcr&(1<<25) else signaling[0]|QUIET),flags|1
+    if nans:return (INF|QUIET if fpcr&(1<<25) else nans[0]),flags
+    if not amag or not bmag:return (0x3fc00000 if sqrt else 0x40000000),flags
+    if INF in (amag,bmag):return INF|((a^b^SIGN)&SIGN),flags
     exact=(3-fp_value(a)*fp_value(b))/2 if sqrt else 2-fp_value(a)*fp_value(b)
+    if fpcr:
+        from test_fp_arith_modes import round_value
+        rm=(fpcr>>22)&3
+        result,extra=round_value(exact,32,rm,False,SIGN if rm==2 else 0)
+        return result,flags|extra
     if not exact:return 0,0
     sign=SIGN if exact<0 else 0
     mag=abs(exact)
@@ -99,17 +108,21 @@ class FpRecipStepTests(unittest.TestCase):
                     c.vreg[rm][:]=struct.unpack('<2Q',struct.pack('<4I',*b))
                     c.vreg[rn][:]=struct.unpack('<2Q',struct.pack('<4I',*a))
                     before=[tuple(x) for x in c.vreg];flags=c.fpsr
-                    if not fpcr:
+                    if not fpcr&0x100:
                         result=[]
                         for x,y in zip(a,a if rn==rm else b):
-                            v,new=reference(x,y,sqrt);result.append(v);flags|=new
+                            v,new=reference(x,y,sqrt,fpcr);result.append(v);flags|=new
                         before[rd]=struct.unpack('<2Q',struct.pack('<4I',*result))
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual([tuple(x) for x in c.vreg],before,(sqrt,rd,rn,rm,lanes))
                     self.assertEqual((c.pc,c.halted,c.n,c.z,c.c,c.v,c.fpsr,c.fpcr),
-                                     (pc if fpcr else pc+4,2 if fpcr else 0,1,0,1,0,flags,fpcr))
+                                     (pc if fpcr&0x100 else pc+4,2 if fpcr&0x100 else 0,1,0,1,0,flags,fpcr))
 
                 for case in cases:
                     for i in range(0,len(pairs),4):
                         run(*case,pairs[i:i+4])
+                    for mode in range(1,16):
+                        for i in range(0,len(pairs),64):
+                            run(*case,pairs[i:i+4],fpcr=mode<<22)
+                        run(*case,[(0x40000000,0x3f800000),(0x40400000,0x3f800000),(1,INF),(0x7f800001,1)],fpcr=mode<<22)
                     run(*case,[(1,1),(INF,0),(0x7f800001,0),(0,0)],fpcr=0x100)

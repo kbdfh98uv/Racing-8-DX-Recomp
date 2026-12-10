@@ -30,14 +30,18 @@ def root_bucket(divisor):
     return (k+1)//2
 
 
-def reference(x,sqrt):
+def reference(x,sqrt,fpcr=0):
     sign,mag=x&SIGN,x&~SIGN
-    if mag>INF:return x|QUIET,0 if x&QUIET else 1
+    if mag>INF:return (INF|QUIET if fpcr&(1<<25) else x|QUIET),0 if x&QUIET else 1
+    if fpcr&(1<<24) and 0<mag<0x800000:return sign|INF,0x82
     if not mag:return sign|INF,2
     if sqrt and sign:return INF|QUIET,1
     if mag==INF:return sign,0
     value=struct.unpack('<f',struct.pack('<I',mag))[0]
-    if not sqrt and value<2.0**-128:return sign|INF,0x14
+    if not sqrt and value<2.0**-128:
+        rm=(fpcr>>22)&3;to_inf=rm==0 or (rm==1 and not sign) or (rm==2 and sign)
+        return sign|(INF if to_inf else INF-1),0x14
+    if not sqrt and fpcr&(1<<24) and value>=2.0**126:return sign,8
     frac,fe=math.frexp(value)
     e=fe+126
     if sqrt:
@@ -99,17 +103,22 @@ class FpRecipEstimateTests(unittest.TestCase):
                     c.vreg[rd][:]=(0x1234567890abcdef,0xfedcba0987654321)
                     c.vreg[rn][:]=struct.unpack('<2Q',struct.pack('<4I',*lanes))
                     before=[tuple(x) for x in c.vreg];flags=c.fpsr
-                    if not fpcr:
+                    if not fpcr&0x100:
                         result=[]
                         for word in lanes:
-                            v,new=reference(word,sqrt);result.append(v);flags|=new
+                            v,new=reference(word,sqrt,fpcr);result.append(v);flags|=new
                         before[rd]=struct.unpack('<2Q',struct.pack('<4I',*result))
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual([tuple(x) for x in c.vreg],before,(sqrt,rd,rn,lanes))
                     self.assertEqual((c.pc,c.halted,c.n,c.z,c.c,c.v,c.fpsr,c.fpcr),
-                                     (pc if fpcr else pc+4,2 if fpcr else 0,1,0,1,0,flags,fpcr))
+                                     (pc if fpcr&0x100 else pc+4,2 if fpcr&0x100 else 0,1,0,1,0,flags,fpcr))
 
                 for case in cases:
                     for i in range(0,len(samples),4):
                         run(*case,samples[i:i+4])
-                    run(*case,[0,1,0x7f800001,SIGN|INF],fpcr=1<<24)
+                    for mode in range(16):
+                        for i in range(0,len(samples),64):
+                            run(*case,samples[i:i+4],fpcr=mode<<22)
+                        for lanes in ([0,1,SIGN|1,0x7f800001],[0x7e800000,0xfe800000,0x1fffff,0x801fffff]):
+                            run(*case,lanes,fpcr=mode<<22)
+                    run(*case,[0,1,0x7f800001,SIGN|INF],fpcr=0x100)

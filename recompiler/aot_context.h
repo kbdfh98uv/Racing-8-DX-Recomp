@@ -1610,20 +1610,24 @@ static const uint8_t aot_rsqrte_frac[256]={
     0x11,0x11,0x10,0x10,0x0f,0x0e,0x0e,0x0d,0x0d,0x0c,0x0b,0x0b,0x0a,0x0a,0x09,0x09,
     0x08,0x08,0x07,0x06,0x06,0x05,0x05,0x04,0x04,0x03,0x03,0x02,0x02,0x01,0x01,0x00,
 };
-static inline uint32_t aot_fp32_recip_est(uint32_t x,int sqrt,uint64_t*fpsr) {
-    const uint32_t sign=x&UINT32_C(0x80000000),mag=x&UINT32_C(0x7fffffff);
+static inline uint32_t aot_fp32_recip_est(uint32_t x,int sqrt,uint64_t fpcr,uint64_t*fpsr) {
+    const uint32_t sign=x&UINT32_C(0x80000000);
+    uint32_t mag=x&UINT32_C(0x7fffffff);
     const uint32_t inf=UINT32_C(0x7f800000),quiet=UINT32_C(0x00400000);
+    const unsigned rm=(unsigned)(fpcr>>22)&3;
+    if((fpcr&UINT64_C(0x01000000))&&mag&&mag<UINT32_C(0x00800000)){mag=0;*fpsr|=0x80;}
     if(mag>inf){
         if(!(mag&quiet))*fpsr|=1;
-        return x|quiet;
+        return fpcr&UINT64_C(0x02000000)?inf|quiet:x|quiet;
     }
     if(!mag){*fpsr|=2;return sign|inf;} /* DZC */
     if(sqrt&&sign){*fpsr|=1;return inf|quiet;}
     if(mag==inf)return sign;
     if(!sqrt&&mag<UINT32_C(0x00200000)){
         *fpsr|=0x14; /* OFC | IXC */
-        return sign|inf;
+        return sign|((rm==0||(rm==1&&!sign)||(rm==2&&sign))?inf:inf-1);
     }
+    if(!sqrt&&(fpcr&UINT64_C(0x01000000))&&mag>=UINT32_C(0x7e800000)){*fpsr|=8;return sign;}
     unsigned frac=mag&UINT32_C(0x007fffff);
     int exp=(int)(mag>>23);
     if(!exp){
@@ -1641,11 +1645,11 @@ static inline uint32_t aot_fp32_recip_est(uint32_t x,int sqrt,uint64_t*fpsr) {
     return sign|((uint32_t)out_exp<<23)|out_frac;
 }
 static inline int aot_vec_fp32_recip_est(GuestContext*c,unsigned rd,unsigned rn,int sqrt) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     uint64_t out[2]={0,0},flags=c->fpsr;
     for(unsigned i=0;i<4;++i){
         const uint32_t word=(uint32_t)aot_lane(c->vreg[rn],4,i);
-        aot_set_lane(out,4,i,aot_fp32_recip_est(word,sqrt,&flags));
+        aot_set_lane(out,4,i,aot_fp32_recip_est(word,sqrt,c->fpcr,&flags));
     }
     memcpy(c->vreg[rd],out,16);c->fpsr=flags;
     return 1;
@@ -1707,12 +1711,44 @@ static inline uint32_t aot_fp32_recip_step(uint32_t a,uint32_t b,int sqrt,uint64
     if(prod>bias)return aot_fp32_step_round(prod-bias,scale-sqrt,signbit,fpsr);
     return aot_fp32_step_round(bias-prod,scale-sqrt,0,fpsr);
 }
+/* Nondefault control path: exact aligned integer product and bias, rounded
+ * once after scaling. Keep the original nearest-even fast path. */
+static inline uint32_t aot_fp32_recip_step_control(uint32_t a,uint32_t b,int sqrt,
+                                                   uint64_t fpcr,uint64_t*fpsr){
+    const uint32_t sign=UINT32_C(0x80000000),inf=UINT32_C(0x7f800000),q=UINT32_C(0x00400000);
+    const unsigned rm=(unsigned)(fpcr>>22)&3;
+    const int dn=(fpcr&UINT64_C(0x02000000))!=0;
+    if(fpcr&UINT64_C(0x01000000)){
+        if((a&~sign)&&((a&~sign)<UINT32_C(0x00800000))){a&=sign;*fpsr|=0x80;}
+        if((b&~sign)&&((b&~sign)<UINT32_C(0x00800000))){b&=sign;*fpsr|=0x80;}
+    }
+    a^=sign;
+    const uint32_t ax=a&~sign,bx=b&~sign,ps=(a^b)&sign;
+    if(ax>inf||bx>inf){
+        uint32_t v=ax>inf?a:b;
+        if(ax>inf&&!(a&q)){*fpsr|=1;v=a|q;}
+        else if(bx>inf&&!(b&q)){*fpsr|=1;v=b|q;}
+        return dn?inf|q:v;
+    }
+    if(!ax||!bx)return sqrt?UINT32_C(0x3fc00000):UINT32_C(0x40000000);
+    if(ax==inf||bx==inf)return ps|inf;
+    const int ae=(int)(ax>>23),be=(int)(bx>>23);
+    const uint32_t ma=(ax&0x007fffff)|(ae?0x00800000:0),mb=(bx&0x007fffff)|(be?0x00800000:0);
+    const uint64_t p=(uint64_t)ma*mb;
+    const int e=(ae?ae:1)+(be?be:1)-300;
+    const int top=(int)aot_u128_top(p)+e,scale=(top>1?top:1)-126;
+    const __uint128_t prod=aot_u128_align(p,e-scale),bias=aot_u128_align(sqrt?3:2,-scale);
+    if(!ps)return (uint32_t)aot_fp_round128(bias+prod,scale-sqrt,0,32,rm,0,fpsr);
+    if(prod==bias)return rm==2?sign:0;
+    return prod>bias?(uint32_t)aot_fp_round128(prod-bias,scale-sqrt,sign,32,rm,0,fpsr):
+        (uint32_t)aot_fp_round128(bias-prod,scale-sqrt,0,32,rm,0,fpsr);
+}
 static inline int aot_vec_fp32_recip_step(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,int sqrt) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     uint64_t result[2]={0,0},flags=c->fpsr;
     for(unsigned i=0;i<4;++i){
         const uint32_t a=(uint32_t)aot_lane(c->vreg[rn],4,i),b=(uint32_t)aot_lane(c->vreg[rm],4,i);
-        aot_set_lane(result,4,i,aot_fp32_recip_step(a,b,sqrt,&flags));
+        aot_set_lane(result,4,i,c->fpcr?aot_fp32_recip_step_control(a,b,sqrt,c->fpcr,&flags):aot_fp32_recip_step(a,b,sqrt,&flags));
     }
     memcpy(c->vreg[rd],result,16);c->fpsr=flags;
     return 1;
