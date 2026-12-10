@@ -44,3 +44,7 @@ Defined Cortex-A57 FP controls now apply to FMIN/FMAX and NM variants, integer/f
 ### Reciprocal operations and A57 register fields
 
 FRECPE/FRSQRTE and FRECPS/FRSQRTS honor defined controls (FZ/IDC, DN and directed rounding where applicable); default step retains integer fast path. Added exact rational comparisons and boundary vectors. Cortex-A57-specific MRS/MSR masks for FPCR (0x07c00000) and FPSR (0xf800009f) follow ARM DDI0488G §14.4, figures 14-1/14-2; AArch32-compatible FPSR flags remain separate from AArch64 PSTATE. A57 has no trapped FP exceptions (§14.1.2). Generic experimental profile behavior unchanged. Local focused GCC/Clang tests: 3 passed in 7.395 s. Exact source verification and CI pending; exclusive/atomic host proof and full title rebuild remain open.
+
+### Full-suite correction
+
+Run 48461953497 at 7270d40 executed 329 tests; one legacy test still expected a deliberate FZ rejection in vector FCVTZ. The revised test checks output and sticky IDC for FZ, cycles all RMode/FZ/DN combinations, and continues to assert fail-closed state for unsupported injected trap controls. The prior FMA and arithmetic runs (48461269371, 48460746544) passed. Exact current suite remains pending.

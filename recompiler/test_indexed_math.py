@@ -105,12 +105,15 @@ class IndexedMathTests(unittest.TestCase):
                         c.fpsr=0x8000000|(j&1);c.n=1;c.v=1
                         c.vreg[rd][:]=(MASK,MASK);c.vreg[rn][:]=pack(src,bits)
                         before=tuple(c.vreg[rd]);flags=c.fpsr
+                        c.fpcr=(j%16)<<22
+                        if j%11==0:c.fpcr|=1<<8
                         outputs=[]
                         for raw in src[:active]:
-                            n,exc=trunc_reference(bits,raw,sgn);outputs.append(n);flags|=exc
-                        c.fpcr=(1<<24) if j%11==0 else 0
+                            n,exc=trunc_reference(bits,raw,sgn)
+                            if c.fpcr&(1<<24) and 0<(raw&~sign)<1<<(23 if bits==32 else 52):n,exc=0,128
+                            outputs.append(n);flags|=exc
                         lib.recomp_image_run_slice(C.byref(c))
-                        if c.fpcr:
+                        if c.fpcr&(1<<8):
                             self.assertEqual((c.halted,c.pc,c.fpsr,tuple(c.vreg[rd])),
                                              (2,BASE+off,0x8000000|(j&1),before))
                         else:
