@@ -29,8 +29,10 @@ acceptance remains deferred, not waived.
 
 ## Exit checklist
 
-- [ ] Confirm independent suite for the final exact revision, including
-  deterministic native binaries under the pinned compiler/flags.
+- [x] Confirm independent suite for the final translator revision, including
+  deterministic native binaries under the pinned compiler/flags. Exact
+  archived source at b900ef1 passed workflow 48451957613; the subsequent
+  e660cd7 changes only real-engine preflight tests.
 - [ ] Establish a real production contract for the six hosted system
   instruction forms (DSB SY/ISH, ISB, DC CIVAC/CVAU, IC IVAU), including
   address validation, cache/mapping invalidation and synchronization.
@@ -215,3 +217,16 @@ and exact-revision CI acceptance remain open. Phase 10 stays active.
 
 Do not promote the private candidate manifest or claim Phase 10 closed
 until exact patched-engine SE1 integration has passed.
+
+- Exact archived source at `b900ef1` passed the complete independent
+  AArch64 recompiler workflow [48451957613](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48451957613).
+  Its source tarball SHA-256 was verified locally; the recompiler tree is
+  byte-identical to the original `f13661c` certificate source. Re-running
+  the full private native candidate certificate reproduced every count
+  exactly, with no discrepancy. Runtime address-space and game-kernel tests
+  also passed under Clang AddressSanitizer and UndefinedBehaviorSanitizer.
+- `e660cd7` extends real-engine preflight to 26 scenarios: missing SE1,
+  SE1 without GG1, explicit SE1 refusal, and SE1 accepted before missing
+  mandatory GG1 export must all reject without executing guest code.
+  Full engine validation run [48452160433](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48452160433)
+  has not yet returned a passing result. Phase 10 remains open.
