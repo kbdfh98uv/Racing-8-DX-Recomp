@@ -383,7 +383,7 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
     elif op in HOSTED_SYSTEM_OPS:
         address=reg(o['rt']) if 'rt' in o else '0'
         if production_candidate:
-            out.append(f'if(!aot_candidate_event(c,candidate_event_host,{HOSTED_SYSTEM_OPS[op]},UINT32_C({ins["word"]}),{address}))return;')
+            out.append(f'if(!aot_candidate_event(c,candidate_event_host,{HOSTED_SYSTEM_OPS[op]},UINT32_C({ins["word"]}),{address})){{return;}}')
         else:
             out.append(f'if(!aot_hosted_system(c,system_host,{HOSTED_SYSTEM_OPS[op]},{address})){{return;}};')
     elif op=='HOSTED_UNDEFINED':

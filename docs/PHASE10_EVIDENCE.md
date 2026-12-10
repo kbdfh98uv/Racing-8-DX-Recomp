@@ -76,3 +76,26 @@ undefined stop uses 3, which must not be presented to that host as genuine
 undefined-instruction delivery. The existing IC IVAU handler is not proof of
 complete address-translation/cache-maintenance semantics. Keep production
 hosted-system lowering blocked until the explicit contracts are implemented.
+
+## SE1 system and exception event candidate
+
+Commit `79ff981` adds explicit opt-in `--candidate-system-events` (ABI6 candidate,
+Cortex-A57 model only). Required feature bit 7; the legacy production loader
+must reject it until it implements the host contract. Six system forms and
+undefined instructions now have separate native candidate lowering. The
+callback receives operation, precise guest PC, original word and effective
+address. Result 1 retires a system operation, 2 accepts a synchronous fault
+event (halt 5, original PC preserved), and 0 rejects. Undefined cannot retire
+and does not use the legacy breakpoint halt 3. No ABI layout changes or
+production stamp. Split full-text candidate compilation is opt-in. These
+changes are native event transport, not actual Horizon exception delivery.
+
+Local exact archive for 79ff981 was checked against its Actions SHA-256;
+GCC initially rejected a missing brace in system-event C emission with
+-Werror=misleading-indentation. Fixed in the following revision; both
+SE1 focused tests passed locally under GCC and Clang. The four original
+private NSOs were recovered from user-provided files, parsed as NSO0,
+with 207,399 relocation writes validated. Independent raw word inventory
+matches prior evidence: 78 explicit undefined entries and 20 system
+instructions (15 DSB SY, 1 each DSB ISH, ISB, DC CIVAC, DC CVAU, IC IVAU).
+This is not a new whole-title compiled native coverage certificate.
