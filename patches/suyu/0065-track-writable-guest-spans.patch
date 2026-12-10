@@ -1,0 +1,44 @@
+diff --git a/src/core/guest_memory.h b/src/core/guest_memory.h
+--- a/src/core/guest_memory.h
++++ b/src/core/guest_memory.h
+@@ -11,5 +11,7 @@
+ 
+ #include "common/assert.h"
+-#include "common/scratch_buffer.h"
++#include "common/scratch_buffer.h"
++#include "kart_runtime/reservation_journal.h"
++#include <type_traits>
+ 
+ namespace Core::Memory {
+@@ -120,6 +122,7 @@
+         m_addr = addr;
+         m_size = size;
+-        if (m_size == 0) {
+-            m_is_data_copy = true;
++        if (m_size == 0) {
++            if constexpr (FLAGS & GuestMemoryFlags::Write) m_write_lease.reset();
++            m_is_data_copy = true;
+             return {};
+         }
+@@ -158,6 +161,9 @@
+     }
+ 
+-    bool TrySetSpan() noexcept {
+-        if (u8* ptr = m_memory->GetSpan(m_addr, this->size_bytes()); ptr) {
++    bool TrySetSpan() noexcept {
++        if constexpr (FLAGS & GuestMemoryFlags::Write) m_write_lease.reset();
++        if (u8* ptr = m_memory->GetSpan(m_addr, this->size_bytes()); ptr) {
++            if constexpr (FLAGS & GuestMemoryFlags::Write)
++                m_write_lease.emplace(KartRuntime::ReservationJournal::Process().BeginWrite(ptr, this->size_bytes()));
+             m_data_span = {reinterpret_cast<T*>(ptr), this->size()};
+             m_span_valid = true;
+@@ -184,5 +190,8 @@
+     bool m_span_valid{false};
+     bool m_is_data_copy{false};
+-    bool m_addr_changed{false};
++    bool m_addr_changed{false};
++    struct NoWriteLease {};
++    [[no_unique_address]] std::conditional_t<(FLAGS & GuestMemoryFlags::Write) != 0,
++        std::optional<KartRuntime::ReservationJournal::Lease>, NoWriteLease> m_write_lease;
+ };
+ 

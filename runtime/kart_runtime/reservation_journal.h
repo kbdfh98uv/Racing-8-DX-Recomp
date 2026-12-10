@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <mutex>
+#include <utility>
 
 namespace KartRuntime {
 // Host backing-address journal shared by the native monitor and participating
@@ -18,6 +19,18 @@ class ReservationJournal final {
     std::recursive_mutex mutex_;
     uint64_t global_=1;
     std::array<uint64_t,Buckets> versions_{};
+    static constexpr size_t LeaseSlots=64;
+    struct Range { uintptr_t first=0,last=0;bool active=false; };
+    std::array<Range,LeaseSlots> leases_{};
+    size_t overflow_leases_=0;
+    size_t active_leases_=0;
+    bool Leased(uintptr_t key) const noexcept {
+        if(overflow_leases_)return true;
+        if(!active_leases_)return false;
+        const auto g=key/Granule;
+        for(const auto& r:leases_)if(r.active&&g>=r.first&&g<=r.last)return true;
+        return false;
+    }
     static size_t Bucket(uintptr_t granule) noexcept {
         return (granule^(granule>>13))&(Buckets-1);
     }
@@ -30,6 +43,7 @@ public:
     public:
         explicit Guard(ReservationJournal& journal):journal_(journal),lock_(journal.mutex_){}
         Stamp Capture(uintptr_t key) const noexcept {
+            if(!key||journal_.Leased(key))return {};
             return {journal_.global_,journal_.versions_[Bucket(key/Granule)],key};
         }
         bool Matches(Stamp stamp,uintptr_t key) const noexcept {
@@ -48,7 +62,50 @@ public:
             for(auto g=first;;++g){Bump(journal_.versions_[Bucket(g)]);if(g==last)break;}
         }
     };
+    // A direct writable host span may be modified without a callback. Its
+    // lifetime prevents successful overlapping reservations; entry and exit
+    // invalidate old stamps. No lock is held across the span user's work.
+    class Lease final {
+        ReservationJournal* journal_=nullptr;
+        const void* pointer_=nullptr;
+        size_t size_=0, slot_=LeaseSlots;
+        void Release() noexcept {
+            if(!journal_)return;
+            Guard guard(*journal_);
+            guard.RecordWrite(pointer_,size_);
+            if(slot_==LeaseSlots)--journal_->overflow_leases_;
+            else journal_->leases_[slot_].active=false;
+            --journal_->active_leases_;
+            journal_=nullptr;
+        }
+    public:
+        Lease(ReservationJournal& journal,const void* pointer,size_t size)
+            :pointer_(pointer),size_(size) {
+            if(!size)return;
+            Guard guard(journal);
+            journal_=&journal;
+            guard.RecordWrite(pointer,size);
+            const auto key=reinterpret_cast<uintptr_t>(pointer);
+            if(key&&size-1<=std::numeric_limits<uintptr_t>::max()-key){
+                for(size_t i=0;i<LeaseSlots;++i)if(!journal.leases_[i].active){
+                    journal.leases_[i]={key/Granule,(key+size-1)/Granule,true};slot_=i;break;
+                }
+            }
+            if(slot_==LeaseSlots)++journal.overflow_leases_;
+            ++journal.active_leases_;
+        }
+        Lease(const Lease&)=delete;
+        Lease& operator=(const Lease&)=delete;
+        Lease(Lease&& other) noexcept
+            :journal_(std::exchange(other.journal_,nullptr)),pointer_(other.pointer_),size_(other.size_),slot_(other.slot_){}
+        Lease& operator=(Lease&& other) noexcept {
+            if(this!=&other){Release();journal_=std::exchange(other.journal_,nullptr);pointer_=other.pointer_;size_=other.size_;slot_=other.slot_;}
+            return *this;
+        }
+        ~Lease(){Release();}
+    };
     Guard Acquire(){return Guard(*this);}
+    Lease BeginWrite(const void* pointer,size_t size){return Lease(*this,pointer,size);}
     static ReservationJournal& Process(){static ReservationJournal journal;return journal;}
 };
 } // namespace KartRuntime
