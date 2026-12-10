@@ -569,6 +569,10 @@ private:
         if (!shm) return KernelResult::InvalidHandle;
         if (size != shm->size) return MemResult::InvalidSize;
         if (perm != MemPerm::Read && perm != MemPerm::ReadWrite) return MemResult::InvalidNewMemoryPermission;
+        // Service-owned backing memory must not acquire guest write access
+        // beyond the rights granted by the service. In particular, CPU
+        // exclusive stores must not target read-only host-written pages.
+        if ((perm & shm->owner_perm) != perm) return MemResult::InvalidNewMemoryPermission;
         const auto& l = mem.GetLayout();
         if (addr >= l.heap_start && addr < l.heap_start + l.heap_size) return MemResult::InvalidMemoryRegion;
         return mem.MapPhysical(addr, size, shm->phys, MemState::Shared, perm);

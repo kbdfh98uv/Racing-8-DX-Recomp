@@ -366,6 +366,14 @@ int main() {
     gk = &kernel;
     sync.Unlock(0); // (no-op: keeps the arbiter's lazy state initialised the same way in every run)
 
+    // A service owns these physical pages and grants different access ceilings.
+    const auto shared_ro_phys=phys.Allocate(Page),shared_rw_phys=phys.Allocate(Page);
+    assert(shared_ro_phys&&shared_rw_phys);
+    const auto shared_ro=handles.Add(std::make_shared<GameKernel::SharedMemory>(*shared_ro_phys,Page,MemPerm::Read));
+    const auto shared_rw=handles.Add(std::make_shared<GameKernel::SharedMemory>(*shared_rw_phys,Page,MemPerm::ReadWrite));
+    assert(shared_ro&&shared_rw);
+    constexpr uint64_t shared_va=0x9000'0000;
+
     // Shared state the scripts record into.
     std::atomic<int> child_ran{0};
     std::atomic<uint64_t> heap{0}, child_handle{0}, word{0}, info_total{0}, main_core{9}, moved_core{9};
@@ -400,7 +408,33 @@ int main() {
         },
     };
     exec.programs[cfg.entry] = {
-        [&](ThreadContext& c) { // the main thread's handle came in x1
+        [&](ThreadContext& c) {
+            c.x[0]=shared_ro;c.x[1]=shared_va;c.x[2]=Page;c.x[3]=MemPerm::ReadWrite;
+            return 0x13; // MapSharedMemory: reject permission escalation.
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0]==MemResult::InvalidNewMemoryPermission);
+            assert(mem.Query(shared_va).state==MemState::Free);
+            c.x[0]=shared_ro;c.x[1]=shared_va;c.x[2]=Page;c.x[3]=MemPerm::Read;
+            return 0x13;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0]==0);
+            using R=AddressSpace::ExclusiveAccessResult;
+            auto access=[](uint64_t,uint64_t,uint64_t){return true;};
+            assert(mem.WithExclusiveAccess(shared_va,8,false,access)==R::Completed);
+            assert(mem.WithExclusiveAccess(shared_va,8,true,access)==R::PermissionFault);
+            c.x[0]=shared_rw;c.x[1]=shared_va+Page;c.x[2]=Page;c.x[3]=MemPerm::ReadWrite;
+            return 0x13;
+        },
+        [&](ThreadContext& c) {
+            assert(c.x[0]==0);
+            using R=AddressSpace::ExclusiveAccessResult;
+            assert(mem.WithExclusiveAccess(shared_va+Page,8,true,[](uint64_t,uint64_t,uint64_t){return true;})==R::Completed);
+            c.x[1]=GameKernel::CurrentThreadHandle;
+            return 0x25;
+        },
+        [&](ThreadContext& c) { // original main-thread handle query
             c.x[1] = GameKernel::CurrentThreadHandle;
             return 0x25;
         },

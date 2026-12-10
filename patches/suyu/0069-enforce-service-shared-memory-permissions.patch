@@ -1,0 +1,29 @@
+diff --git a/src/core/hle/kernel/k_shared_memory.h b/src/core/hle/kernel/k_shared_memory.h
+--- a/src/core/hle/kernel/k_shared_memory.h
++++ b/src/core/hle/kernel/k_shared_memory.h
+@@ -59,6 +59,11 @@ public:
+     /// kart-recomp: the block's size (the runtime's kernel maps it for the game).
+     std::size_t GetSize() const {
+         return m_size;
+     }
++
++    /// Guest-facing permission of service-owned shared memory.
++    Svc::MemoryPermission GetUserPermission() const {
++        return m_user_permission;
++    }
+ 
+     u8* GetPointer(std::size_t offset = 0) {
+diff --git a/src/core/hle/kernel/native_game.cpp b/src/core/hle/kernel/native_game.cpp
+--- a/src/core/hle/kernel/native_game.cpp
++++ b/src/core/hle/kernel/native_game.cpp
+@@ -1,6 +1,9 @@
+ u32 AddSharedMemory(KSharedMemory& memory) {
+     auto& system = *g_system;
+     const u64 phys = GetInteger(system.DeviceMemory().GetPhysicalAddr(memory.GetPointer()));
++    const auto permission = memory.GetUserPermission();
++    const u32 ceiling = permission == Svc::MemoryPermission::DontCare
++                            ? MemPerm::ReadWrite : static_cast<u32>(permission);
+     return NativeServices::Runtime(system.Kernel())
+-        .Add(std::make_shared<GameKernel::SharedMemory>(phys, memory.GetSize(), MemPerm::ReadWrite));
++        .Add(std::make_shared<GameKernel::SharedMemory>(phys, memory.GetSize(), ceiling));
+ }
