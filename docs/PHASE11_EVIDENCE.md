@@ -48,3 +48,7 @@ FRECPE/FRSQRTE and FRECPS/FRSQRTS honor defined controls (FZ/IDC, DN and directe
 ### Full-suite correction
 
 Run 48461953497 at 7270d40 executed 329 tests; one legacy test still expected a deliberate FZ rejection in vector FCVTZ. The revised test checks output and sticky IDC for FZ, cycles all RMode/FZ/DN combinations, and continues to assert fail-closed state for unsupported injected trap controls. The prior FMA and arithmetic runs (48461269371, 48460746544) passed. Exact current suite remains pending.
+
+### Production exclusive monitor hardening
+
+Removed ordinary load/store fallback from scalar and pair native exclusive callbacks. Missing monitor, invalid size/alignment or invalid mapping stops without committing a destination; NativeGame checks its authoritative permission snapshot. Standalone monitor records reservation width, consumes mismatched store attempts, and conservatively clears matching virtual 64-byte granules. This is a targeted hardening increment, not proof of physical-alias invalidation, all ordinary/device writers, mapping race exclusion or precise architectural data-abort delivery. Engine build and real synthetic exclusive tests still required.

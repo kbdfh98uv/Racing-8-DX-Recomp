@@ -1,0 +1,299 @@
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -908,84 +908,109 @@
+     }
+ 
+-    // The monitor is per-core, and core_index is what distinguishes one guest
+-    // thread's reservation from another's. Without a monitor (no owning process,
+-    // so no fallback either) these degrade to plain accesses with STXR always
+-    // succeeding - the old behaviour, and wrong under threads, but that
+-    // configuration cannot run a real title anyway.
+-    static u64 HostExclusiveLoad(void* user, u64 va, u32 size) {
+-        auto* self = static_cast<Impl*>(user);
+-        if (!self->exclusive_monitor) {
+-            return HostLoad(user, va, size);
+-        }
+-        const auto core = self->core_index;
+-        switch (size) {
+-        case 1: return self->exclusive_monitor->ExclusiveRead8(core, va);
+-        case 2: return self->exclusive_monitor->ExclusiveRead16(core, va);
+-        case 4: return self->exclusive_monitor->ExclusiveRead32(core, va);
+-        case 8: return self->exclusive_monitor->ExclusiveRead64(core, va);
+-        default: return HostLoad(user, va, size);
+-        }
+-    }
+-
+-    /// Returns 0 on success, 1 when the reservation was lost - the sense of the
+-    /// status register STXR writes.
+-    static u32 HostExclusiveStore(void* user, u64 va, u32 size, u64 value) {
+-        auto* self = static_cast<Impl*>(user);
+-        if (!self->exclusive_monitor) {
+-            HostStore(user, va, size, value);
+-            return 0;
+-        }
+-        const auto core = self->core_index;
+-        bool ok = false;
+-        switch (size) {
+-        case 1: ok = self->exclusive_monitor->ExclusiveWrite8(core, va, static_cast<u8>(value)); break;
+-        case 2: ok = self->exclusive_monitor->ExclusiveWrite16(core, va, static_cast<u16>(value)); break;
+-        case 4: ok = self->exclusive_monitor->ExclusiveWrite32(core, va, static_cast<u32>(value)); break;
+-        case 8: ok = self->exclusive_monitor->ExclusiveWrite64(core, va, value); break;
+-        default: HostStore(user, va, size, value); return 0;
+-        }
+-        return ok ? 0u : 1u;
+-    }
+-
+-    /// LDXP/LDAXP. The 64-bit pair takes a real 128-bit reservation; the
+-    /// 32-bit pair is a 64-bit reservation whose two words are the registers,
+-    /// which is what the architecture specifies rather than a shortcut.
+-    static void HostExclusiveLoadPair(void* user, u64 va, u32 size, u64* lo, u64* hi) {
+-        auto* self = static_cast<Impl*>(user);
+-        if (!self->exclusive_monitor) {
+-            *lo = HostLoad(user, va, size);
+-            *hi = HostLoad(user, va + size, size);
+-            return;
+-        }
+-        const auto core = self->core_index;
+-        if (size == 8) {
+-            const u128 v = self->exclusive_monitor->ExclusiveRead128(core, va);
+-            *lo = v[0];
+-            *hi = v[1];
+-        } else {
+-            const u64 v = self->exclusive_monitor->ExclusiveRead64(core, va);
+-            *lo = static_cast<u32>(v);
+-            *hi = static_cast<u32>(v >> 32);
+-        }
+-    }
+-
+-    /// STXP/STLXP. Returns 0 on success, matching STXR's status sense.
+-    static u32 HostExclusiveStorePair(void* user, u64 va, u32 size, u64 lo, u64 hi) {
+-        auto* self = static_cast<Impl*>(user);
+-        if (!self->exclusive_monitor) {
+-            HostStore(user, va, size, lo);
+-            HostStore(user, va + size, size, hi);
+-            return 0;
+-        }
+-        const auto core = self->core_index;
+-        bool ok = false;
+-        if (size == 8) {
+-            ok = self->exclusive_monitor->ExclusiveWrite128(core, va, u128{lo, hi});
+-        } else {
+-            ok = self->exclusive_monitor->ExclusiveWrite64(
+-                core, va, static_cast<u32>(lo) | (static_cast<u64>(static_cast<u32>(hi)) << 32));
+-        }
+-        return ok ? 0u : 1u;
+-    }
++    // Never degrade an exclusive operation into an ordinary access. A
++    // missing monitor or invalid mapping is a terminal strict-native error.
++    static bool ValidateExclusive(Impl* self, u64 va, u32 size, bool write) {
++        if (!self->exclusive_monitor || !self->owner_process ||
++            (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) ||
++            (va & (size - 1)) || va >= (u64{1} << 39) ||
++            size > (u64{1} << 39) - va ||
++            !self->owner_process->GetMemory().IsValidVirtualAddressRange(va, size)) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        if (Kernel::NativeGame::OnGameThread()) {
++            auto* space = Kernel::NativeGame::Memory();
++            if (!space) {
++                self->ctx.halted = 2;
++                return false;
++            }
++            const auto info = space->Query(va);
++            const auto perm = write ? KartRuntime::MemPerm::Write : KartRuntime::MemPerm::Read;
++            if (info.size < size || va < info.base_address ||
++                va - info.base_address > info.size - size || !(info.permission & perm) ||
++                info.state == KartRuntime::MemState::Free ||
++                info.state == KartRuntime::MemState::Inaccessible ||
++                info.state == KartRuntime::MemState::Io ||
++                info.state == KartRuntime::MemState::Kernel) {
++                self->ctx.halted = 2;
++                return false;
++            }
++        }
++        return true;
++    }
++    static u64 HostExclusiveLoad(void* user, u64 va, u32 size) {
++        auto* self = static_cast<Impl*>(user);
++        if (size > 8 || !ValidateExclusive(self, va, size, false)) {
++            self->ctx.halted = 2;
++            return 0;
++        }
++        const auto core = self->core_index;
++        switch (size) {
++        case 1: return self->exclusive_monitor->ExclusiveRead8(core, va);
++        case 2: return self->exclusive_monitor->ExclusiveRead16(core, va);
++        case 4: return self->exclusive_monitor->ExclusiveRead32(core, va);
++        case 8: return self->exclusive_monitor->ExclusiveRead64(core, va);
++        default: self->ctx.halted = 2; return 0;
++        }
++    }
++
++    /// Returns 0 on success, 1 when the reservation was lost - the sense of the
++    /// status register STXR writes.
++    static u32 HostExclusiveStore(void* user, u64 va, u32 size, u64 value) {
++        auto* self = static_cast<Impl*>(user);
++        if (size > 8 || !ValidateExclusive(self, va, size, true)) {
++            self->ctx.halted = 2;
++            return 1;
++        }
++        const auto core = self->core_index;
++        bool ok = false;
++        switch (size) {
++        case 1: ok = self->exclusive_monitor->ExclusiveWrite8(core, va, static_cast<u8>(value)); break;
++        case 2: ok = self->exclusive_monitor->ExclusiveWrite16(core, va, static_cast<u16>(value)); break;
++        case 4: ok = self->exclusive_monitor->ExclusiveWrite32(core, va, static_cast<u32>(value)); break;
++        case 8: ok = self->exclusive_monitor->ExclusiveWrite64(core, va, value); break;
++        default: self->ctx.halted = 2; return 1;
++        }
++        return ok ? 0u : 1u;
++    }
++
++    /// LDXP/LDAXP. The 64-bit pair takes a real 128-bit reservation; the
++    /// 32-bit pair is a 64-bit reservation whose two words are the registers,
++    /// which is what the architecture specifies rather than a shortcut.
++    static void HostExclusiveLoadPair(void* user, u64 va, u32 size, u64* lo, u64* hi) {
++        auto* self = static_cast<Impl*>(user);
++        if ((size != 4 && size != 8) || !ValidateExclusive(self, va, size * 2, false)) {
++            self->ctx.halted = 2;
++            return;
++        }
++        const auto core = self->core_index;
++        if (size == 8) {
++            const u128 v = self->exclusive_monitor->ExclusiveRead128(core, va);
++            *lo = v[0];
++            *hi = v[1];
++        } else {
++            const u64 v = self->exclusive_monitor->ExclusiveRead64(core, va);
++            *lo = static_cast<u32>(v);
++            *hi = static_cast<u32>(v >> 32);
++        }
++    }
++
++    /// STXP/STLXP. Returns 0 on success, matching STXR's status sense.
++    static u32 HostExclusiveStorePair(void* user, u64 va, u32 size, u64 lo, u64 hi) {
++        auto* self = static_cast<Impl*>(user);
++        if ((size != 4 && size != 8) || !ValidateExclusive(self, va, size * 2, true)) {
++            self->ctx.halted = 2;
++            return 1;
++        }
++        const auto core = self->core_index;
++        bool ok = false;
++        if (size == 8) {
++            ok = self->exclusive_monitor->ExclusiveWrite128(core, va, u128{lo, hi});
++        } else {
++            ok = self->exclusive_monitor->ExclusiveWrite64(
++                core, va, static_cast<u32>(lo) | (static_cast<u64>(static_cast<u32>(hi)) << 32));
++        }
++        return ok ? 0u : 1u;
++    }
+ 
+     /// Re-read the page table description into the bridge.
+@@ -1061,7 +1086,9 @@
+     static void HostClearExclusive(void* user) {
+         auto* self = static_cast<Impl*>(user);
+-        if (self->exclusive_monitor) {
+-            self->exclusive_monitor->ClearExclusive(self->core_index);
+-        }
++        if (!self->exclusive_monitor) {
++            self->ctx.halted = 2;
++            return;
++        }
++        self->exclusive_monitor->ClearExclusive(self->core_index);
+     }
+ 
+diff --git a/src/core/arm/standalone_exclusive_monitor.cpp b/src/core/arm/standalone_exclusive_monitor.cpp
+--- a/src/core/arm/standalone_exclusive_monitor.cpp
++++ b/src/core/arm/standalone_exclusive_monitor.cpp
+@@ -13,4 +13,4 @@
+                                                        std::size_t core_count_)
+-    : exclusive_addresses(core_count_, kInvalidAddress), exclusive_values(core_count_),
+-      memory{memory_} {}
++    : exclusive_addresses(core_count_, kInvalidAddress), exclusive_values(core_count_),
++      exclusive_sizes(core_count_, 0), memory{memory_} {}
+ 
+@@ -22,4 +22,5 @@
+     lock.lock();
+-    exclusive_addresses[core_index] = addr;
+-    const T value = op();
++    exclusive_addresses[core_index] = addr;
++    exclusive_sizes[core_index] = sizeof(T);
++    const T value = op();
+     std::memcpy(exclusive_values[core_index].data(), &value, sizeof(T));
+@@ -29,19 +30,24 @@
+ 
+-bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr) {
+-    lock.lock();
+-    if (exclusive_addresses[core_index] != addr) {
+-        lock.unlock();
+-        return false;
+-    }
+-    // Every core reserving this address loses its reservation, not just the one
+-    // storing: that is what makes a competing store-exclusive fail rather than
+-    // both succeeding.
+-    for (VAddr& other : exclusive_addresses) {
+-        if (other == addr) {
+-            other = kInvalidAddress;
+-        }
+-    }
+-    // Returns holding the lock. The caller unlocks once its store is done.
+-    return true;
+-}
++bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr,
++                                               std::size_t size) {
++    lock.lock();
++    const bool matches = exclusive_sizes[core_index] == size &&
++                         exclusive_addresses[core_index] == addr;
++    // A store-exclusive attempt consumes the local reservation even on mismatch.
++    exclusive_addresses[core_index] = kInvalidAddress;
++    exclusive_sizes[core_index] = 0;
++    if (!matches) {
++        lock.unlock();
++        return false;
++    }
++    // Conservative same-virtual-granule invalidation (A57 64-byte ERG).
++    // Physical alias and other host-writer invalidation require a separate proof.
++    for (std::size_t i = 0; i < exclusive_addresses.size(); ++i) {
++        if (exclusive_sizes[i] && (exclusive_addresses[i] >> 6) == (addr >> 6)) {
++            exclusive_addresses[i] = kInvalidAddress;
++            exclusive_sizes[i] = 0;
++        }
++    }
++    return true;
++}
+ 
+@@ -51,3 +57,3 @@
+     static_assert(std::is_trivially_copyable_v<T>);
+-    if (!CheckAndClear(core_index, addr)) {
++    if (!CheckAndClear(core_index, addr, sizeof(T))) {
+         return false;
+@@ -87,4 +93,5 @@
+ void StandaloneExclusiveMonitor::ClearExclusive(std::size_t core_index) {
+-    std::scoped_lock guard{lock};
+-    exclusive_addresses[core_index] = kInvalidAddress;
++    std::scoped_lock guard{lock};
++    exclusive_addresses[core_index] = kInvalidAddress;
++    exclusive_sizes[core_index] = 0;
+ }
+diff --git a/src/core/arm/standalone_exclusive_monitor.h b/src/core/arm/standalone_exclusive_monitor.h
+--- a/src/core/arm/standalone_exclusive_monitor.h
++++ b/src/core/arm/standalone_exclusive_monitor.h
+@@ -55,5 +55,5 @@
+     /// caller must complete its store and then unlock. False with the lock
+     /// released.
+-    bool CheckAndClear(std::size_t core_index, VAddr addr);
++    bool CheckAndClear(std::size_t core_index, VAddr addr, std::size_t size);
+ 
+     template <typename T, typename Function>
+@@ -64,6 +64,7 @@
+     std::mutex lock;
+     std::vector<VAddr> exclusive_addresses;
+-    std::vector<std::array<u64, 2>> exclusive_values;
+-    Memory::Memory& memory;
++    std::vector<std::array<u64, 2>> exclusive_values;
++    std::vector<std::size_t> exclusive_sizes;
++    Memory::Memory& memory;
+ };
+ 
