@@ -48,6 +48,25 @@ static inline int aot_hosted_system(GuestContext*c,AotSystemCallback callback,un
     if(!callback(user,op,addr)||c->halted){if(!c->halted)c->halted=2;return 0;}
     return 1;
 }
+/* SE1: candidate-only negotiated native system/exception event ABI.
+ * The host owns address translation, device ordering, cache invalidation
+ * and exception queuing. It must not mutate the executing context or
+ * revoke bindings while a native entry is active. No tail ABI access.
+ * Return 1 only after retiring a system operation, 2 after accepting a
+ * precise synchronous exception event, 0 on rejection. Undefined never
+ * retires. Halt 5 is deliberately distinct from the legacy breakpoint (3).
+ * Old engines must reject the feature bit, not call a candidate anyway. */
+typedef unsigned (*AotSystemEventCallback)(void*,unsigned,uint64_t,uint32_t,uint64_t);
+static inline int aot_candidate_event(GuestContext*c,AotSystemEventCallback callback,
+                                     unsigned op,uint32_t word,uint64_t addr){
+    if(!callback||!c->host_mem){c->halted=2;return 0;}
+    void* user;memcpy(&user,c->host_mem,sizeof user);
+    const unsigned result=callback(user,op,c->pc,word,addr);
+    if(c->halted)return 0;
+    if(result==2){c->halted=5;return 0;}
+    if(result!=1||op==7){c->halted=2;return 0;}
+    return 1;
+}
 static inline int aot_read_cntpct(GuestContext*c,AotCntpctCallback read,uint64_t*out) {
     if(!read||!c->host_mem){c->halted=2;return 0;}
     // Only the existing prefix is read. The separately negotiated function

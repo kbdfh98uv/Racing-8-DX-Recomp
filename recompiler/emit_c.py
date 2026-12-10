@@ -20,6 +20,7 @@ from flow_decode import GUEST_CTR_EL0, HOSTED_SYSTEM_OPS
 CANDIDATE_BASE_FEATURES=3  # FM1 | GG1
 CANDIDATE_COUNTER1=1<<5
 CANDIDATE_CACHE_GEOMETRY1=1<<6
+CANDIDATE_SYSTEM_EVENTS1=1<<7
 
 def u(n): return f'UINT64_C(0x{n&MASK:x})'
 def reg(r,width=64,sp=False):
@@ -380,11 +381,14 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
     elif op=='CLREX':out.append('aot_clear_excl(c);if(c->halted)return;')
     elif op=='DMB':out.append('atomic_thread_fence(memory_order_seq_cst);')
     elif op in HOSTED_SYSTEM_OPS:
-        require(not production_candidate,'hosted system operations have no production contract')
         address=reg(o['rt']) if 'rt' in o else '0'
-        out.append(f'if(!aot_hosted_system(c,system_host,{HOSTED_SYSTEM_OPS[op]},{address})){{return;}};')
+        if production_candidate:
+            out.append(f'if(!aot_candidate_event(c,candidate_event_host,{HOSTED_SYSTEM_OPS[op]},UINT32_C({ins["word"]}),{address}))return;')
+        else:
+            out.append(f'if(!aot_hosted_system(c,system_host,{HOSTED_SYSTEM_OPS[op]},{address})){{return;}};')
     elif op=='HOSTED_UNDEFINED':
-        require(not production_candidate,'hosted undefined stop has no production contract')
+        if production_candidate:
+            return f'(void)aot_candidate_event(c,candidate_event_host,7,UINT32_C({ins["word"]}),0);return;'
         return 'c->halted=3;return;'
     elif op=='MRS_CTR_EL0':
         require(guest_cpu in GUEST_CTR_EL0,'CTR_EL0 requires an explicit guest CPU profile')
@@ -631,7 +635,7 @@ def _guard_index(instructions):
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
              compact_graph=False, source_stream=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False,
-             candidate_entry_gate=None):
+             candidate_entry_gate=None, candidate_system_events=False):
     """Return native source and graph, or write source to a supplied text stream.
 
     The caller owns and closes the stream. Bundle builds can discard partial
@@ -639,8 +643,10 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     """
     if candidate_entry_gate is None:candidate_entry_gate=local_chains
     require(not (production_candidate and hosted_system),'hosted system is experimental only')
+    require(not candidate_system_events or (production_candidate and guest_cpu=='cortex-a57'),
+            'candidate system events require ABI6 candidate and Cortex-A57 profile')
     graph=discover(image,max_instructions=max_instructions,extra_roots=roots,
-                   guest_cpu=guest_cpu,compact_records=compact_graph,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system)
+                   guest_cpu=guest_cpu,compact_records=compact_graph,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system or candidate_system_events)
     instructions=graph['instructions']
     if graph['unsupported']:
         bad=(i for i in instructions if i['op']=='UNSUPPORTED')
@@ -656,7 +662,9 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
     ops={ins['op'] for ins in instructions}
     has_system=bool(ops&HOSTED_SYSTEM_OPS.keys())
-    if has_system:code.append('static AotSystemCallback system_host;')
+    has_events=production_candidate and (has_system or 'HOSTED_UNDEFINED' in ops)
+    if has_events:code.append('static AotSystemEventCallback candidate_event_host;')
+    elif has_system:code.append('static AotSystemCallback system_host;')
     has_lse=bool(ops&{'LSE_RMW','LSE_CAS'})
     require(not (production_candidate and has_lse),'LSE requires experimental atomic extension; no production ABI contract')
     if has_lse:code.append('static AotLseCallback lse_host;')
@@ -672,6 +680,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     if production_candidate:
         code.append('static unsigned candidate_gg, candidate_fm, candidate_base;')
     profile_gates=('!candidate_cntpct||' if has_cntpct else '')+('!candidate_ctr||' if has_ctr else '')
+    if has_events:profile_gates+='!candidate_event_host||'
     body_guard='    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;'
     candidate_gate='if('+profile_gates+'!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;}'
     # ABI negotiation and rebasing are quiescent host operations. Check the
@@ -798,7 +807,9 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
            '        Block b=recomp_image_lookup(c->pc);if(!b)return;',
            '        b(raw);',
            '    }','}']
-    if has_system:
+    if has_events:
+        code.append('API unsigned recomp_image_system_events_v1(unsigned version,AotSystemEventCallback callback){candidate_event_host=version==1?callback:NULL;return candidate_event_host!=NULL;}')
+    elif has_system:
         code.append('API unsigned kart_aot_experimental_system_v1(unsigned version,AotSystemCallback callback){system_host=version==1?callback:NULL;return system_host!=NULL;}')
     if has_lse:
         code.append('API unsigned kart_aot_experimental_lse_v1(unsigned version,AotLseCallback callback){lse_host=version==1?callback:NULL;return lse_host!=NULL;}')
@@ -814,6 +825,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         # No claim of complete FPX1/DM1 or GW1 no-per-block-check mode.
         # Candidate modules keep GG1 checks active, even with whole-image verification.
         required=CANDIDATE_BASE_FEATURES
+        if has_events:required|=CANDIDATE_SYSTEM_EVENTS1
         if has_cntpct:required|=CANDIDATE_COUNTER1
         if has_ctr:
             required|=CANDIDATE_CACHE_GEOMETRY1

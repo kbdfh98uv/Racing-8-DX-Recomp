@@ -19,7 +19,7 @@ MAX_UNITS=16_384
 MAX_ENTRIES=16_000_000
 BODY=re.compile(r'^static void body_[0-9a-f]{16}\(GuestContext\*c,unsigned entry\) \{\n$')
 WRAPPER=re.compile(r'^static void (blk_[0-9a-f]{16})\(void\* raw\)\{body_[0-9a-f]{16}\(\(GuestContext\*\)raw,\d+\);\}\n$')
-GLOBAL=re.compile(r'^static (?:uint64_t|uint32_t|unsigned|AotSystemCallback|AotCntpctCallback|AotLseCallback) [^;]+;\n$')
+GLOBAL=re.compile(r'^static (?:uint64_t|uint32_t|unsigned|AotSystemCallback|AotSystemEventCallback|AotCntpctCallback|AotLseCallback) [^;]+;\n$')
 POINTER=re.compile(r'^    (blk_[0-9a-f]{16}),\n$')
 WORD=re.compile(r'^    UINT32_C\(([0-9]+)\),\n$')
 

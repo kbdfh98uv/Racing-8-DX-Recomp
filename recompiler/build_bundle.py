@@ -44,14 +44,17 @@ def read_module(path):
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
-          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1, certification_build=False, relative_entries=False, split_linker=None, negligence_catalog=None, negligence_profile=None):
+          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1, certification_build=False, relative_entries=False, split_linker=None, negligence_catalog=None, negligence_profile=None, candidate_system_events=False):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
     require(not hosted_system or candidate is None,'hosted system is experimental only')
+    require(not candidate_system_events or (candidate is not None and guest_cpu=='cortex-a57'),
+            'candidate system events require ABI6 candidate and Cortex-A57 profile')
     require(type(unit_source_bytes) is int and (unit_source_bytes==0 or MIN_UNIT<=unit_source_bytes<=MAX_UNIT),'invalid compile unit byte bound')
     require(type(compile_jobs) is int and 1<=compile_jobs<=8,'invalid split compiler job count')
-    require(not unit_source_bytes or (candidate is None and full_text_candidates),'split compilation requires experimental full-text candidates')
+    require(not unit_source_bytes or (full_text_candidates and (candidate is None or candidate_system_events)),
+            'split compilation requires full-text candidates and explicit candidate system events for ABI6')
     require(not certification_build or (unit_source_bytes and hosted_system and candidate is None),
             'certification build requires experimental hosted split compilation')
     require(not relative_entries or unit_source_bytes,'relative entries require split compilation')
@@ -165,7 +168,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             with c.open('w',encoding='utf-8',newline='\n') as stream:
                 _,graph=generate(im,seeds,production_candidate=candidate is not None,
                                  local_chains=profile=='n100',max_instructions=max_instructions,
-                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system)
+                                 guest_cpu=guest_cpu,compact_graph=True,source_stream=stream,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system,candidate_system_events=candidate_system_events)
             if candidate is not None:candidate_features|=graph['candidate_required_features']
             translated,blocks=len(graph['instructions']),len(graph['blocks'])
             entry=im.entry
@@ -207,6 +210,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         if abi_switch_roots:manifest['abi_switch_roots']=True
         if full_text_candidates:manifest['full_text_candidates']=True
         if hosted_system:manifest['hosted_system']=True
+        if candidate_system_events:manifest['candidate_system_events']=True
         if unit_source_bytes:manifest['compile_units']=dict(source_bytes=unit_source_bytes,jobs=compile_jobs,relative_entries=relative_entries,linker=split_linker or 'default')
         if certification_build:manifest['certification_build']=True
         if relocation_report is not None:manifest['relocation_preflight']=relocation_report
@@ -250,6 +254,7 @@ def main():
     p.add_argument('--abi-switch-roots',action='store_true',help='include independent ABI-hypothesis switch entries in the native dispatcher; no edge proof')
     p.add_argument('--full-text-candidates',action='store_true',help='compile all decoder-supported aligned text entries, without claiming runtime reachability')
     p.add_argument('--hosted-system',action='store_true',help='experimental coherent RAM and terminal undefined-instruction model; not production')
+    p.add_argument('--candidate-system-events',action='store_true',help='opt-in SE1 ABI6 event candidates; unsupported by legacy engine')
     p.add_argument('--unit-source-bytes',type=int,default=0,help='opt-in bounded Linux experimental C units (0 = monolithic)')
     p.add_argument('--compile-jobs',type=int,default=1,help='maximum simultaneous bounded unit compilations (1-8)')
     p.add_argument('--certification-build',action='store_true',help='experimental hosted split binary verification with -O0, not a performance build')
@@ -274,7 +279,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs,certification_build=a.certification_build,relative_entries=a.relative_entries,split_linker=a.split_linker,negligence_catalog=a.negligence_catalog,negligence_profile=a.negligence_profile)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs,certification_build=a.certification_build,relative_entries=a.relative_entries,split_linker=a.split_linker,negligence_catalog=a.negligence_catalog,negligence_profile=a.negligence_profile,candidate_system_events=a.candidate_system_events)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')
