@@ -123,13 +123,17 @@ class NativeEntryMapTests(unittest.TestCase):
         import json
         from build_bundle import build, digest
         from run_bundle import Bundle, compile_runner
+        from unittest.mock import Mock, patch
         from test_audit_exefs import nso_with_exception_landing_pad
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);exefs=root/'exefs';exefs.mkdir()
             (exefs/'main').write_bytes(nso_with_exception_landing_pad())
             output=root/'bundle';build(exefs,output,embedded_roots=True,full_text_candidates=True)
             runner=root/'runner.so';compile_runner(runner)
-            bundle=Bundle(exefs,output,runner)
+            validator=Mock(wraps=validated_parts)
+            with patch('run_bundle.validated_parts',validator), patch('native_entry_map.validated_parts',validator):
+                bundle=Bundle(exefs,output,runner)
+            self.assertEqual(validator.call_count,1)
             self.assertEqual(bundle.entry_map_checks['main']['supported'],5)
             self.assertEqual(bundle.entry_map_checks['main']['aligned_slots'],6)
             # Simulate a build defect rather than a damaged artifact: preserve
@@ -142,5 +146,13 @@ class NativeEntryMapTests(unittest.TestCase):
             manifest.write_text(json.dumps(m))
             with self.assertRaisesRegex(ImageError,'native entry map mismatch'):
                 Bundle(exefs,output,runner)
+
+            meta['native_entry_map']['spans'][0]['bits']='3E'
+            report.write_text(json.dumps(meta))
+            m['modules'][0]['metadata_sha256']=digest(report)
+            manifest.write_text(json.dumps(m))
+            with patch('run_bundle.C.CDLL',side_effect=AssertionError('native library opened before preflight')):
+                with self.assertRaisesRegex(ImageError,'invalid entry bitmap encoding'):
+                    Bundle(exefs,output,runner)
 
 if __name__=='__main__':unittest.main()

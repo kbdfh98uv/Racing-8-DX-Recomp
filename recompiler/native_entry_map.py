@@ -74,15 +74,20 @@ def validated_parts(image, record, expected_count):
 
 
 def verify_lookup(image, record, expected_count, bias, lookup, *, check_span=None):
+    parts=validated_parts(image,record,expected_count)
+    return verify_validated_lookup(parts,expected_count,bias,lookup,check_span=check_span)
+
+
+def verify_validated_lookup(parts, expected_count, bias, lookup, *, check_span=None):
     """Compare every aligned text address to the real native lookup function.
 
-    No guest code runs; additionally reject unaligned and boundary addresses.
+    Pass the exact parts and count from validated_parts. No guest code
+    runs; additionally reject unaligned and boundary addresses.
     A runner may check aligned spans in one call and return the first
     mismatching PC, or None. Boundary probes still use the scalar lookup.
     A checked map is not a proof of correctness of the native function body.
     """
     require(type(bias) is int and 0<=bias<=U64 and bias%4==0,'invalid entry bitmap load bias')
-    parts=validated_parts(image,record,expected_count)
     checked=0
     def check(pc,expected):
         nonlocal checked

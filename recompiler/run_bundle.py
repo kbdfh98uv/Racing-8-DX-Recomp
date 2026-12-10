@@ -13,7 +13,7 @@ import subprocess
 from build_bundle import NAMES, digest, read_module
 from inspect_image import parse, require, LIMIT, ImageError, U64
 from relocate import prepare
-from native_entry_map import validated_parts, verify_lookup
+from native_entry_map import validated_parts, verify_validated_lookup
 from negligence import selected_plan
 
 U64T=C.c_uint64
@@ -103,13 +103,15 @@ class Bundle:
                 artifact=folder/filename
                 require(artifact.is_file() and not artifact.is_symlink() and
                         digest(artifact)==record[key],f'artifact mismatch: {name}/{filename}')
-            record_map=None
+            verified_parts=None
             if full_text:
                 report=folder/'image.json'
                 require(report.stat().st_size<=LIMIT,'oversized native entry metadata')
-                record_map=json.loads(report.read_text()).get('native_entry_map')
-                validated_parts(im,record_map,record['translated'])
-            entry_maps.append(record_map)
+                # Retain the compact, already validated bitmap, not the hex
+                # report. All modules are checked before opening libraries.
+                verified_parts=validated_parts(im,json.loads(report.read_text()).get('native_entry_map'),
+                                               record['translated'])
+            entry_maps.append(verified_parts)
             images.append((name,im));paths.append(path)
             del raw
         self.maps,self.memory,regions,self.relocations=prepare(images,base)
@@ -134,7 +136,7 @@ class Bundle:
         self.libs=[];modules=[];self.expected=0
         self.entry_map_checks={}
         check_span=native_span_checker(self.runner) if full_text else None
-        for m,path,record,record_map in zip(self.maps,paths,records,entry_maps):
+        for m,path,record,verified_parts in zip(self.maps,paths,records,entry_maps):
             lib=C.CDLL(str(path));self.libs.append(lib)
             require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
             validate_layout(lib)
@@ -171,8 +173,8 @@ class Bundle:
             require(verify(C.addressof(self.mem)+(m.bias+seg.va-base),seg.va,len(seg.data))==1,'translated code mismatch: '+m.name)
             if full_text:
                 lookup=bind(lib,'recomp_image_lookup',P,[U64T])
-                self.entry_map_checks[m.name]=verify_lookup(m.image,record_map,record['translated'],m.bias,lookup,
-                                                                check_span=check_span)
+                self.entry_map_checks[m.name]=verify_validated_lookup(verified_parts,record['translated'],m.bias,lookup,
+                                                                          check_span=check_span)
             slot=NAMES.index(m.name);self.expected|=1<<slot
             modules.append(Module(slot,m.bias+seg.va,len(seg.data),
                                   C.cast(lib.recomp_image_lookup,P),C.cast(lib.recomp_image_run_slice,P)))
