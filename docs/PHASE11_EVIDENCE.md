@@ -96,3 +96,7 @@ Exact compiler revision `b2dc7fc`: all four private original modules compiled an
 ### Exact revised ordered-access regression
 
 Revision `22415d7`: downloaded exact Actions source archive, verified checksum and source identity. Generated-code ordered-access regression passed locally with GCC and Clang at O0 and O2, four access widths, direct and callback paths (32 configurations, 800,000 message-publication handshakes, no torn values observed). Test uses an atomic-memory test double, not final engine fallback. Full revised engine CI and private recertification remain outstanding. Precise generated misalignment and ordered-memory fault delivery, unscoped raw writers and actual device-coherence validation remain open. Phase 11 is not closed.
+
+### Exact private atomic form differential (22415d7)
+
+An independent bit-mask inventory selected 609 distinct scalar exclusive/ordered/clear/barrier encodings from the four local NSOs. `python recompiler/certify_atomic_forms.py --exefs PRIVATE_EXEFS` compiled every distinct form into guarded ABI6 native code. GCC and Clang each passed 1,982 cases (3,964 total), comparing the entire guest context, callback arguments, and memory against independent expected state. Covered successful loads/stores, lost reservations, injected callback faults and pre-callback misalignment rejection. This validates actual title encodings, not actual engine fault delivery or device coherence. No title bytes or private addresses were published. Rebuild of the corrected full modules remains a separate gate.
