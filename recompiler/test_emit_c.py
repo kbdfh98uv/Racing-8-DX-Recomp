@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import ctypes as C
+import hashlib
+import json
 from io import StringIO
 from pathlib import Path
 import shutil
@@ -7,8 +9,9 @@ import struct
 import subprocess
 import tempfile
 import unittest
-from inspect_image import Image, Segment, ImageError
-from emit_c import generate, _guard_index
+from unittest.mock import patch
+from inspect_image import Image, Segment, ImageError, parse
+from emit_c import generate, _guard_index, emit_directory
 
 U64=C.c_uint64
 class Context(C.Structure):
@@ -29,6 +32,34 @@ class NativeTests(unittest.TestCase):
                     self.assertEqual([index(pc) for pc in pcs],list(range(len(pcs))))
                     for pc in (base-4,base+1,base+16,base+32):
                         with self.assertRaises(KeyError):index(pc)
+
+    def test_standalone_directory_streams_exact_bytes_and_cleans_failed_output(self):
+        from test_inspect_image import nso
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)
+            raw=nso()
+            source=root/'original.nso';source.write_bytes(raw)
+            out=root/'translated'
+            expected,graph=generate(parse(raw),compact_graph=True,guest_cpu='cortex-a57')
+            emit_directory(source,out,guest_cpu='cortex-a57')
+            self.assertEqual((out/'image.c').read_bytes(),expected.encode())
+            self.assertEqual(json.loads((out/'translation.json').read_text()),dict(
+                input_sha256=hashlib.sha256(raw).hexdigest(),
+                source_sha256=hashlib.sha256(expected.encode()).hexdigest(),
+                translated=len(graph['instructions']),unresolved=graph['unresolved'],
+                complete=False,engine_compatible=False,guest_cpu='cortex-a57'))
+            with self.assertRaisesRegex(ImageError,'output already exists'):
+                emit_directory(source,out)
+            self.assertEqual((out/'image.c').read_bytes(),expected.encode())
+            fail=root/'interrupted'
+            def partial(*_args,source_stream,**_kw):
+                source_stream.write('partial C')
+                raise OSError('synthetic failure')
+            with patch('emit_c.generate',side_effect=partial):
+                with self.assertRaisesRegex(OSError,'synthetic failure'):
+                    emit_directory(source,fail)
+            self.assertFalse(fail.exists())
+            self.assertEqual(source.read_bytes(),raw)
 
     def test_unsupported(self):
         with self.assertRaises(ImageError):generate(image([0xffffffff]))

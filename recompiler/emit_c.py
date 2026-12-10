@@ -6,6 +6,7 @@ No runtime opcode decoding, interpreter or JIT.
 """
 import argparse
 from array import array
+from contextlib import suppress
 import hashlib
 import json
 from itertools import chain, islice
@@ -896,6 +897,42 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     flush_body()
     return None,graph
 
+def emit_directory(image_path,output,roots=(),*,max_instructions=DEFAULT_MAX_INSTRUCTIONS,guest_cpu=None):
+    """Stream standalone C without retaining a second copy of the output."""
+    require(image_path.stat().st_size<=LIMIT,'input too large')
+    with image_path.open('rb') as stream:raw=stream.read(LIMIT+1)
+    require(len(raw)<=LIMIT,'input too large')
+    input_hash=hashlib.sha256(raw).hexdigest()
+    image=parse(raw)
+    del raw
+    require(not output.exists() and not output.is_symlink(),'output already exists; choose new directory')
+    output.mkdir(parents=True)
+    try:
+        source_hash=hashlib.sha256()
+        with (output/'image.c').open('xb') as stream:
+            class Source:
+                def write(self,line):
+                    data=line.encode('utf-8')
+                    stream.write(data)
+                    source_hash.update(data)
+            _,graph=generate(image,roots,max_instructions=max_instructions,guest_cpu=guest_cpu,
+                             compact_graph=True,source_stream=Source())
+        shutil.copyfile(Path(__file__).with_name('aot_context.h'),output/'aot_context.h')
+        metadata=dict(input_sha256=input_hash,source_sha256=source_hash.hexdigest(),
+                      translated=len(graph['instructions']),unresolved=graph['unresolved'],
+                      complete=False,engine_compatible=False)
+        if guest_cpu is not None:metadata['guest_cpu']=guest_cpu
+        del image,graph
+        (output/'translation.json').write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',
+                                              encoding='utf-8')
+    except BaseException:
+        # Clean our outputs without recursively removing unrelated entries.
+        for name in ('image.c','aot_context.h','translation.json'):
+            with suppress(OSError):(output/name).unlink()
+        with suppress(OSError):output.rmdir()
+        raise
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('image',type=Path);p.add_argument('--out',required=True,type=Path);p.add_argument('--root',type=lambda s:int(s,0),action='append',default=[])
     p.add_argument('--max-instructions',type=int,default=DEFAULT_MAX_INSTRUCTIONS,
@@ -903,16 +940,7 @@ def main():
     p.add_argument('--guest-cpu',choices=GUEST_CTR_EL0,help='explicit guest cache type')
     a=p.parse_args()
     try:
-        require(a.image.stat().st_size<=LIMIT,'input too large')
-        raw=a.image.read_bytes()
-        source,graph=generate(parse(raw),a.root,max_instructions=a.max_instructions,guest_cpu=a.guest_cpu,compact_graph=True)
-        require(not a.out.exists(),'output already exists; choose new directory')
-        a.out.mkdir(parents=True)
-        (a.out/'image.c').write_text(source)
-        shutil.copyfile(Path(__file__).with_name('aot_context.h'),a.out/'aot_context.h')
-        metadata=dict(input_sha256=hashlib.sha256(raw).hexdigest(),source_sha256=hashlib.sha256(source.encode()).hexdigest(),translated=len(graph['instructions']),unresolved=graph['unresolved'],complete=False,engine_compatible=False)
-        if a.guest_cpu is not None:metadata['guest_cpu']=a.guest_cpu
-        (a.out/'translation.json').write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n')
+        emit_directory(a.image,a.out,a.root,max_instructions=a.max_instructions,guest_cpu=a.guest_cpu)
     except (OSError,ImageError) as exc:p.exit(2,f'emit: {exc}\n')
 
 if __name__=='__main__':main()
