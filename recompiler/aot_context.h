@@ -2006,6 +2006,45 @@ static inline void aot_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t
     if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||addr-c->mem_base_vaddr>c->mem_size-size){c->halted=2;return;}
     memcpy(c->mem+(addr-c->mem_base_vaddr),&value,size);
 }
+/* LDAR must perform one naturally aligned atomic load, not memcpy with a
+ * runtime byte count: unoptimized compilers may lower that to byte copies.
+ * The pinned host's ordinary scalar callbacks likewise use single-copy
+ * atomic accesses for naturally aligned memory. */
+static inline const uint8_t* aot_ordered_ptr(GuestContext*c,uint64_t addr,unsigned size) {
+    if(c->host_mem)return aot_fm_read_ptr(c,addr,size);
+    if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||
+       addr-c->mem_base_vaddr>c->mem_size-size)return NULL;
+    return c->mem+(addr-c->mem_base_vaddr);
+}
+static inline uint64_t aot_ordered_load(GuestContext*c,uint64_t addr,unsigned size) {
+    if(!(size==1||size==2||size==4||size==8)||(addr&(size-1))){c->halted=2;return 0;}
+    const uint8_t*p=aot_ordered_ptr(c,addr,size);
+    if(p&&!((uintptr_t)p&(size-1))){
+        switch(size){
+        case 1:return __atomic_load_n((const uint8_t*)p,__ATOMIC_ACQUIRE);
+        case 2:return __atomic_load_n((const uint16_t*)p,__ATOMIC_ACQUIRE);
+        case 4:return __atomic_load_n((const uint32_t*)p,__ATOMIC_ACQUIRE);
+        default:return __atomic_load_n((const uint64_t*)p,__ATOMIC_ACQUIRE);
+        }
+    }
+    if(!c->host_mem){c->halted=2;return 0;}
+    const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
+    if(!h->load){c->halted=2;return 0;}
+    uint64_t v=h->load(h->user,addr,size);
+    atomic_thread_fence(memory_order_acquire);return v;
+}
+static inline void aot_ordered_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t value) {
+    if(!(size==1||size==2||size==4||size==8)||(addr&(size-1))){c->halted=2;return;}
+    if(c->host_mem){atomic_thread_fence(memory_order_release);aot_store(c,addr,size,value);return;}
+    uint8_t*p=(uint8_t*)aot_ordered_ptr(c,addr,size);
+    if(!p||((uintptr_t)p&(size-1))){c->halted=2;return;}
+    switch(size){
+    case 1:__atomic_store_n((uint8_t*)p,(uint8_t)value,__ATOMIC_RELEASE);break;
+    case 2:__atomic_store_n((uint16_t*)p,(uint16_t)value,__ATOMIC_RELEASE);break;
+    case 4:__atomic_store_n((uint32_t*)p,(uint32_t)value,__ATOMIC_RELEASE);break;
+    default:__atomic_store_n((uint64_t*)p,value,__ATOMIC_RELEASE);break;
+    }
+}
 /* LD2 commits each lane in memory order. Only a proven wholly readable FM1
  * page can bypass the ordered fault/callback path. */
 static inline int aot_load_interleaved_pair(GuestContext*c,uint64_t addr,unsigned rt,

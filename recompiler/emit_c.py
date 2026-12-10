@@ -367,14 +367,14 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
         size=o['bytes'];width=64 if size==8 else 32
         out.append(f'uint64_t address={reg(o["rn"],64,True)}; if(address&{size-1}){{c->halted=2;return;}}')
         if op in ('LDXR','LDAXR','LDAR'):
-            load='aot_load' if op=='LDAR' else 'aot_excl_load'
+            load='aot_ordered_load' if op=='LDAR' else 'aot_excl_load'
             out.append(f'uint64_t value={load}(c,address,{size});if(c->halted)return;')
-            if op in ('LDAXR','LDAR'):out.append('atomic_thread_fence(memory_order_acquire);')
+            if op=='LDAXR':out.append('atomic_thread_fence(memory_order_acquire);')
             out.append(wr(o['rt'],f'aot_extend(value,{size*8},0)',width))
         else:
-            if op in ('STLXR','STLR'):out.append('atomic_thread_fence(memory_order_release);')
+            if op=='STLXR':out.append('atomic_thread_fence(memory_order_release);')
             if op=='STLR':
-                out.append(f'aot_store(c,address,{size},{reg(o["rt"],width)});if(c->halted)return;')
+                out.append(f'aot_ordered_store(c,address,{size},{reg(o["rt"],width)});if(c->halted)return;')
             else:
                 out.append(f'uint32_t status=aot_excl_store(c,address,{size},{reg(o["rt"],width)});if(c->halted)return;')
                 out.append(wr(o['rs'],'status',32))

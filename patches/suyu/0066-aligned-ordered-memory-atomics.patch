@@ -1,0 +1,84 @@
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -687,3 +687,40 @@
+ 
+-    /// @brief Reads a particular data type out of memory at the given virtual address.
++    // A naturally aligned scalar callback must be single-copy atomic even
++    // if compiled without optimization. Do not depend on memcpy lowering.
++    template <typename T>
++    static T LoadScalar(u8* ptr) noexcept {
++        T result{};
++        if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8) {
++            using U = std::conditional_t<sizeof(T) == 1, u8,
++                      std::conditional_t<sizeof(T) == 2, u16,
++                      std::conditional_t<sizeof(T) == 4, u32, u64>>>;
++            static_assert(std::atomic_ref<U>::is_always_lock_free);
++            if ((reinterpret_cast<std::uintptr_t>(ptr) & (sizeof(T) - 1)) == 0) {
++                const U raw = std::atomic_ref<U>(*reinterpret_cast<U*>(ptr)).load(std::memory_order_relaxed);
++                std::memcpy(&result, &raw, sizeof(T));
++                return result;
++            }
++        }
++        std::memcpy(&result, ptr, sizeof(T));
++        return result;
++    }
++
++    template <typename T>
++    static void StoreScalar(u8* ptr, T data) noexcept {
++        if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8) {
++            using U = std::conditional_t<sizeof(T) == 1, u8,
++                      std::conditional_t<sizeof(T) == 2, u16,
++                      std::conditional_t<sizeof(T) == 4, u32, u64>>>;
++            static_assert(std::atomic_ref<U>::is_always_lock_free);
++            if ((reinterpret_cast<std::uintptr_t>(ptr) & (sizeof(T) - 1)) == 0) {
++                U raw{};
++                std::memcpy(&raw, &data, sizeof(T));
++                std::atomic_ref<U>(*reinterpret_cast<U*>(ptr)).store(raw, std::memory_order_relaxed);
++                return;
++            }
++        }
++        std::memcpy(ptr, &data, sizeof(T));
++    }
++
++    /// @brief Reads a particular data type out of memory at the given virtual address.
+     /// @param vaddr The virtual address to read the data type from.
+@@ -702,5 +739,3 @@
+             // Remember, alignment. memcpy() will deal with all the alignment extremely fast.
+-            T result{};
+-            std::memcpy(&result, ptr, sizeof(T));
+-            return result;
++            return LoadScalar<T>(ptr);
+         }
+@@ -715,4 +750,4 @@
+             (GetInteger(addr) & (size - 1))) return false;
+-        const u8* ptr = GetPointerImpl(GetInteger(addr), []() {},
+-            [&]() { HandleRasterizerDownload(GetInteger(addr), size); });
++        u8* ptr = GetPointerImpl(GetInteger(addr), []() {},
++            [&]() { HandleRasterizerDownload(GetInteger(addr), size); });
+         if (!ptr) return false;
+@@ -719,4 +754,15 @@
+         auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+-        std::memcpy(out, ptr, size);
+-        stamp = journal.Capture(reinterpret_cast<std::uintptr_t>(ptr));
++        // Scalar exclusives also read one naturally aligned machine word.
++        auto copy = [&]<typename T>() {
++            const auto value = LoadScalar<T>(ptr);
++            std::memcpy(out, &value, sizeof(T));
++        };
++        switch (size) {
++        case 1: copy.template operator()<u8>(); break;
++        case 2: copy.template operator()<u16>(); break;
++        case 4: copy.template operator()<u32>(); break;
++        case 8: copy.template operator()<u64>(); break;
++        default: std::memcpy(out, ptr, size); break;
++        }
++        stamp = journal.Capture(reinterpret_cast<std::uintptr_t>(ptr));
+         return true;
+@@ -771,4 +817,4 @@
+                 auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+-                std::memcpy(ptr, &data, sizeof(T));
+-                journal.RecordWrite(ptr, sizeof(T));
++                StoreScalar(ptr, data);
++                journal.RecordWrite(ptr, sizeof(T));
+             }
