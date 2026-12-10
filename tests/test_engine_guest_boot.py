@@ -319,7 +319,22 @@ def main():
         # SE1 exercises real loader negotiation, authoritative cache callbacks,
         # guard invalidation and retail terminal process delivery. Both
         # fixtures are compiled by the first-party translator, not the fork.
+        # clang --target=aarch64-linux-gnu assembled these original guest
+        # instructions. Every failed assertion branches to a distinct UDF PC.
+        # The terminal success event therefore proves observed guest memory
+        # values and status registers, not merely compilation or boot.
+        exclusive_words = (
+            0x14000002, 0x1000, adr(1,8,0x2060),
+            0xd2800122, 0xf9000022, 0xc85ffc23, 0xf100247f, 0x54000481,
+            0x91000463, 0xc804fc23, 0x35000424, 0xc8dffc25, 0xf10028bf,
+            0x540003c1, 0xc85f7c23, 0xd5033f5f, 0xc8047c22, 0x34000344,
+            0xf9400025, 0xf10028bf, 0x540002e1, 0xc85f7c23, 0x91002026,
+            0xc8047cc2, 0x34000264, 0xc8047c22, 0x34000224, 0xf9400025,
+            0xf10028bf, 0x540001c1, 0xc85f7c23, 0xd2800227, 0xf9000027,
+            0xc8047c22, 0x34000124, 0xf9400025, 0xf10044bf, 0x540000c1,
+            0xc89ffc22, 0xc8dffc25, 0xf10024bf, 0x54000041, 0, 1)
         cases = (
+            ('candidate-exclusive-status', exclusive_words, (168,0,0,7,0)),
             ('candidate-se1-all', (
                 0x14000002, 0x1000, adr(1,8,0x2061),
                 0xd5033f9f, 0xd50b7e21, 0xd50b7b21,

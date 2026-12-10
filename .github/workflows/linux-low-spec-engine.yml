@@ -20,6 +20,7 @@ on:
       - 'tests/test_exported_nso_pipeline.py'
       - 'tests/test_exported_fast_features.py'
       - 'tests/test_engine_guest_boot.py'
+      - 'tests/test_pinned_exclusive_monitor.py'
       - 'recompiler/build_bundle.py'
       - 'tests/test_module_guard.ps1'
       - 'tests/test_fetch_fork_safety.sh'
@@ -46,6 +47,8 @@ jobs:
       - name: Apply pinned patches
         shell: bash
         run: bash packaging/windows/fetch-fork.sh fork
+      - name: Exercise actual patched standalone exclusive monitor
+        run: CXX=g++-12 python3 tests/test_pinned_exclusive_monitor.py fork
       - name: Configure strict static engine
         shell: bash
         run: |

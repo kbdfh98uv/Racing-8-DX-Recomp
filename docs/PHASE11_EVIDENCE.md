@@ -52,3 +52,7 @@ Run 48461953497 at 7270d40 executed 329 tests; one legacy test still expected a 
 ### Production exclusive monitor hardening
 
 Removed ordinary load/store fallback from scalar and pair native exclusive callbacks. Missing monitor, invalid size/alignment or invalid mapping stops without committing a destination; NativeGame checks its authoritative permission snapshot. Standalone monitor records reservation width, consumes mismatched store attempts, and conservatively clears matching virtual 64-byte granules. This is a targeted hardening increment, not proof of physical-alias invalidation, all ordinary/device writers, mapping race exclusion or precise architectural data-abort delivery. Engine build and real synthetic exclusive tests still required.
+
+### Exclusive tests
+
+Added a strict synthetic guest boot scenario whose success UDF can be reached only after checking LDAXR/STLXR, LDAR/STLR, CLREX, mismatched STXR consumption and CAS failure on changed memory. Every incorrect result selects a different terminal PC. Added a separate exact patched monitor C++20 fixture with two host threads, 1,000 contested reservations and a bounded atomic-memory test double. Both are wired into Linux engine CI. Neither fixture alone proves external ordinary/device-writer invalidation or precise data abort behavior.
