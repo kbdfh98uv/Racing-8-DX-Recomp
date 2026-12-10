@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <mutex>
 #include <utility>
+#include <type_traits>
 
 namespace KartRuntime {
 // Host backing-address journal shared by the native monitor and participating
@@ -50,6 +53,22 @@ public:
             const auto now=Capture(key);
             return key&&stamp.key==key&&now.global!=Saturated&&now.version!=Saturated&&
                    stamp.global==now.global&&stamp.version==now.version;
+        }
+        // Known live backing pointer, e.g. a GPU query report. Keep the
+        // actual store and its invalidation in the same transaction. The
+        // caller owns pointer lifetime; no rasterizer callbacks under lock.
+        template<class T> void StoreScalar(void* pointer,T value) noexcept {
+            static_assert(std::is_unsigned_v<T> && std::is_integral_v<T> && sizeof(T)<=8);
+            static_assert(std::atomic_ref<T>::is_always_lock_free);
+            if(reinterpret_cast<uintptr_t>(pointer)%std::atomic_ref<T>::required_alignment==0){
+                std::atomic_ref<T>(*static_cast<T*>(pointer)).store(value,std::memory_order_relaxed);
+            }else{
+                const auto bytes=std::bit_cast<std::array<unsigned char,sizeof(T)>>(value);
+                auto* dst=static_cast<unsigned char*>(pointer);
+                for(size_t i=0;i<sizeof(T);++i)
+                    std::atomic_ref<unsigned char>(dst[i]).store(bytes[i],std::memory_order_relaxed);
+            }
+            RecordWrite(pointer,sizeof(T));
         }
         // Call after the actual write, before releasing the guard. A large
         // span uses a conservative global invalidation; wrap never reuses a stamp.
