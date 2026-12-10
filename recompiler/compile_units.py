@@ -5,7 +5,8 @@ Keep each native region with all of its entry wrappers. Share one hidden
 module state and preserve the generated dispatcher. Put the large pointer
 and instruction-word arrays in assembler, not in a C compiler's AST.
 """
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from itertools import islice
 from pathlib import Path
 import os
 import re
@@ -118,6 +119,29 @@ def split(source, directory, unit_bytes, *, relative_entries=False):
     return [*parts,directory/'dispatch.c',assembly]
 
 
+def _compile_pending(compile_one, pairs, jobs):
+    if jobs == 1:
+        for pair in pairs:
+            compile_one(pair)
+        return
+    pairs=iter(pairs)
+    # Executor.map eagerly submits every unit on older Python versions.
+    # Keep at most one outstanding Future per worker, without serializing
+    # independent units behind the slowest compile in the initial batch.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending={pool.submit(compile_one,pair) for pair in islice(pairs,jobs)}
+        try:
+            while pending:
+                done,pending=wait(pending,return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()
+                pending.update(pool.submit(compile_one,pair)
+                               for pair in islice(pairs,len(done)))
+        finally:
+            for future in pending:
+                future.cancel()
+
+
 def compile_split(source, output, compiler, flags, unit_bytes, jobs=1, *, relative_entries=False, linker=None):
     """One bounded compile per body unit, then one shared-library link."""
     require(type(jobs) is int and 1<=jobs<=8,'invalid split compiler job count')
@@ -133,8 +157,7 @@ def compile_split(source, output, compiler, flags, unit_bytes, jobs=1, *, relati
             p,obj=pair
             args=compile_flags if p.suffix=='.c' else ['-fPIC']
             subprocess.run([compiler,*args,'-I'+str(source.parent),'-c',p.name,'-o',obj.name],cwd=directory,check=True,timeout=600)
-        with ThreadPoolExecutor(max_workers=min(jobs,len(parts))) as pool:
-            for _ in pool.map(compile_one,zip(parts,objects)):pass
+        _compile_pending(compile_one,zip(parts,objects),min(jobs,len(parts)))
         # A response file avoids platform argv limits on thousands of units.
         (directory/'objects.rsp').write_text('\n'.join(p.name for p in objects)+'\n')
         subprocess.run([compiler,'-shared',*(['-fuse-ld=lld'] if linker=='lld' else []),'-Wl,-z,defs','@objects.rsp','-o',str(output)],cwd=directory,check=True,timeout=600)

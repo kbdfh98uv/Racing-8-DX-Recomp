@@ -4,8 +4,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from threading import Event, Lock
 import unittest
-from compile_units import compile_split,split,MIN_UNIT
+from compile_units import _compile_pending,compile_split,split,MIN_UNIT
 from emit_c import generate
 from inspect_image import ImageError
 from native_entry_map import entry_map,verify_lookup
@@ -93,6 +94,42 @@ class CompileUnitsTests(unittest.TestCase):
                         import hashlib
                         results.append((count,hashlib.sha256(output.read_bytes()).hexdigest()))
                     self.assertEqual(results[0],results[1])
+
+    def test_scheduler_is_bounded_and_does_not_wait_for_slow_first_unit(self):
+        started_third=Event()
+        lock=Lock()
+        submitted=0
+        completed=[]
+        def items():
+            nonlocal submitted
+            for unit in range(30):
+                with lock:
+                    self.assertLess(submitted-len(completed),2)
+                    submitted+=1
+                yield unit
+        def work(unit):
+            if unit==0:
+                self.assertTrue(started_third.wait(5))
+            elif unit==2:
+                started_third.set()
+            with lock:
+                completed.append(unit)
+        _compile_pending(work,items(),2)
+        self.assertEqual(sorted(completed),list(range(30)))
+
+    def test_scheduler_stops_submitting_when_a_compile_fails(self):
+        for jobs in (1,3):
+            with self.subTest(jobs=jobs):
+                attempted=[]
+                def items():
+                    for unit in range(100):
+                        attempted.append(unit)
+                        yield unit
+                def fail(unit):
+                    raise subprocess.CalledProcessError(1,['cc',str(unit)])
+                with self.assertRaises(subprocess.CalledProcessError):
+                    _compile_pending(fail,items(),jobs)
+                self.assertEqual(attempted,list(range(jobs)))
 
     def test_sparse_and_malformed_tables_rejected(self):
         with tempfile.TemporaryDirectory() as d:
