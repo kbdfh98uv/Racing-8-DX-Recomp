@@ -1,7 +1,7 @@
 diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
 --- a/src/core/arm/recomp/arm_recomp.cpp
 +++ b/src/core/arm/recomp/arm_recomp.cpp
-@@ -908,84 +908,109 @@
+@@ -1073,136 +1073,109 @@
      }
  
 -    // The monitor is per-core, and core_index is what distinguishes one guest
@@ -9,8 +9,47 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 -    // so no fallback either) these degrade to plain accesses with STXR always
 -    // succeeding - the old behaviour, and wrong under threads, but that
 -    // configuration cannot run a real title anyway.
+-    // Fast exclusives (KARTRECOMP_FAST_EXCLUSIVE=0 turns them off): each game thread keeps its own reservation (address, size, the
+-    // value it read) and STXR is a compare-and-swap on the game's memory, which succeeds only if the memory still holds that value.
+-    // The monitor took one process-wide lock and two page-table walks for every LDXR/STXR (about 3% of the main thread, the
+-    // game's locks and reference counts). A competing STXR still fails (the first CAS changes the value); the only difference is
+-    // a store of the very same value in between, which a real monitor would notice and value-based lock code does not care about.
+-    static bool FastExclusives() {
+-        static const bool on = [] { const char* v = std::getenv("KARTRECOMP_FAST_EXCLUSIVE"); return !(v && *v == '0'); }();
+-        return on;
+-    }
+-    template <typename T>
+-    static bool FastExclLoad(Impl* self, u64 va, u64& out) {
+-        if (va & (sizeof(T) - 1)) return false; // unaligned exclusives fault on hardware; leave them to the monitor
+-        u8* p = self->system.ApplicationMemory().GetPointerSilent(va);
+-        if (!p) return false;
+-        const T v = std::atomic_ref<T>(*reinterpret_cast<T*>(p)).load(std::memory_order_acquire);
+-        self->excl_va = va;
+-        self->excl_size = sizeof(T);
+-        self->excl_value = v;
+-        self->excl_state = 1;
+-        out = v;
+-        return true;
+-    }
+-    template <typename T>
+-    static u32 FastExclStore(Impl* self, u64 va, u64 value) {
+-        u8* p = self->system.ApplicationMemory().GetPointerSilent(va);
+-        T expected = static_cast<T>(self->excl_value);
+-        self->excl_state = 0;
+-        if (!p) return 1;
+-        return std::atomic_ref<T>(*reinterpret_cast<T*>(p)).compare_exchange_strong(expected, static_cast<T>(value), std::memory_order_seq_cst)
+-                   ? 0u : 1u;
+-    }
+-
 -    static u64 HostExclusiveLoad(void* user, u64 va, u32 size) {
 -        auto* self = static_cast<Impl*>(user);
+-        if (FastExclusives()) {
+-            u64 v = 0;
+-            const bool ok = size == 4 ? FastExclLoad<u32>(self, va, v) : size == 8 ? FastExclLoad<u64>(self, va, v)
+-                          : size == 1 ? FastExclLoad<u8>(self, va, v) : size == 2 ? FastExclLoad<u16>(self, va, v) : false;
+-            if (ok) return v;
+-            self->excl_state = 2; // this reservation is the monitor's
+-        }
 -        if (!self->exclusive_monitor) {
 -            return HostLoad(user, va, size);
 -        }
@@ -28,6 +67,19 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 -    /// status register STXR writes.
 -    static u32 HostExclusiveStore(void* user, u64 va, u32 size, u64 value) {
 -        auto* self = static_cast<Impl*>(user);
+-        if (FastExclusives() && self->excl_state != 2) {
+-            if (self->excl_state != 1 || self->excl_va != va || self->excl_size != size) {
+-                self->excl_state = 0;
+-                return 1; // no reservation for this address: fails, as on hardware
+-            }
+-            switch (size) {
+-            case 1: return FastExclStore<u8>(self, va, value);
+-            case 2: return FastExclStore<u16>(self, va, value);
+-            case 4: return FastExclStore<u32>(self, va, value);
+-            default: return FastExclStore<u64>(self, va, value);
+-            }
+-        }
+-        if (FastExclusives()) self->excl_state = 0;
 -        if (!self->exclusive_monitor) {
 -            HostStore(user, va, size, value);
 -            return 0;
@@ -191,9 +243,10 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 +    }
  
      /// Re-read the page table description into the bridge.
-@@ -1061,7 +1086,9 @@
+@@ -1280,8 +1253,10 @@
      static void HostClearExclusive(void* user) {
          auto* self = static_cast<Impl*>(user);
+         self->excl_state = 0;
 -        if (self->exclusive_monitor) {
 -            self->exclusive_monitor->ClearExclusive(self->core_index);
 -        }

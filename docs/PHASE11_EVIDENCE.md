@@ -56,3 +56,5 @@ Removed ordinary load/store fallback from scalar and pair native exclusive callb
 ### Exclusive tests
 
 Added a strict synthetic guest boot scenario whose success UDF can be reached only after checking LDAXR/STLXR, LDAR/STLR, CLREX, mismatched STXR consumption and CAS failure on changed memory. Every incorrect result selects a different terminal PC. Added a separate exact patched monitor C++20 fixture with two host threads, 1,000 contested reservations and a bounded atomic-memory test double. Both are wired into Linux engine CI. Neither fixture alone proves external ordinary/device-writer invalidation or precise data abort behavior.
+
+The initial 0059 patch failed at apply because historical patch 0002 already inserts a default-on value-only fast-exclusive path. Rebased 0059 against the actual post-0002 context and removed that path from the native callbacks as well: it bypassed reservation invalidation and mapping permission checks. This correctness-first change may cost performance; do not claim a speedup before measurement. The retained legacy state field is cleared by the existing context-switch code. Exact engine validation remains pending.
