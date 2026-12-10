@@ -37,11 +37,13 @@ acceptance remains deferred, not waived.
 - [ ] Establish real guest undefined-instruction exception delivery;
   the 78 explicit terminal entries in the experimental certificate cannot
   simply be silently skipped or marked as real delivered exceptions.
-- [ ] Rebuild the exact private four-module candidate with required ABI
-  contracts, and verify native entry coverage and cross-module integration.
+- [x] Rebuild the exact private four-module candidate with the SE1 ABI
+  and verify native entry coverage and cross-module integration in the
+  independent certification host (see exact evidence below). This does
+  not certify legacy-engine compatibility.
 - [ ] Validate production host negotiation and memory/guard lifecycle
   against the pinned engine and reject any incomplete contract.
-- [ ] Record measured native A/B results and exact limitations. No game FPS
+- [x] Record measured native A/B results and exact limitations. No game FPS
   claims from synthetic workloads, no production manifest before acceptance.
 
 The phase 11 complete architectural semantics gate stays separate; any
@@ -116,3 +118,59 @@ native integration fixture exercises the C++ ABI6 layout, successful cache
 maintenance, generation invalidation, translation and permission faults,
 and precise undefined events. The fixture models synchronous coherent RAM,
 not the production engine's complete cache/exception backend.
+
+
+## Complete private SE1 candidate rebuild and native certificate
+
+Exact source: `f13661c041dbd7e99374e239527b1b4c4decf76a` (all five changed
+file blob identities checked against the local build/test sources).
+Linux x86-64, Clang, split 2 MiB C translation units, three compile jobs,
+relative entry tables, lld, certification-only -O0 build. The original
+four private NSOs were rebuilt into actual native shared libraries.
+No private inputs, generated code, addresses, native libraries or raw
+reports are published. The candidate manifest is not a production stamp.
+
+The new native C++ CandidateAbi registry checks all module identities,
+mapping ranges, original translated text, features, mandatory handshakes,
+guard generation and every aligned entry before publishing dispatch.
+Incomplete setup fails closed and revokes partially negotiated modules.
+The independent certification driver executed the following on the
+complete four-module native build; all checks passed:
+
+| Module | Native entries | Direct B/BL sites | Raw indirect execution cases | Precise undefined events | Other SE1 events |
+|---|---:|---:|---:|---:|---:|
+| RTLD | 1,528 | 130 | 540 | 18 | 0 |
+| MAIN | 2,971,324 | 249,586 | 1,263,900 | 8 | 0 |
+| SUBSDK0 | 796,682 | 76,839 | 308,280 | 10 | 12 |
+| SDK | 1,063,208 | 91,208 | 606,015 | 42 | 8 |
+| Total | 4,832,742 | 417,763 | 2,178,735 | 78 | 20 |
+
+Raw indirect instruction inventory: 145,249 BR/BLR/RET instructions
+(including RET; not the Phase 09 unresolved-site denominator).
+32 successful two-instruction native dispatch cases across the module
+inventory and 24 invalid-target rejection cases. 207,399 relocations
+validated. Required feature union 227 (FM1, GG1, CT1, CG1, SE1).
+The complete local certificate exited successfully, with
+`production_ready=false`. The two-module synthetic certificate and
+negative inventory/feature/artifact checks also passed.
+
+Reproduction (paths are deliberately private):
+
+```sh
+python recompiler/build_bundle.py --exefs PRIVATE_EXEFS --out PRIVATE_CANDIDATE \
+  --cc clang --candidate --engine-version phase10-se1-audit --update 4.0.1 \
+  --expected-module rtld --expected-module main --expected-module subsdk0 \
+  --expected-module sdk --embedded-roots --relocation-roots all \
+  --guest-cpu cortex-a57 --abi-switch-roots --full-text-candidates \
+  --candidate-system-events --unit-source-bytes 2097152 --compile-jobs 3 \
+  --relative-entries --split-linker lld --certification-build
+python recompiler/certify_candidate.py --exefs PRIVATE_EXEFS \
+  --bundle PRIVATE_CANDIDATE --expected-module rtld --expected-module main \
+  --expected-module subsdk0 --expected-module sdk
+```
+
+The verification host uses immutable coherent RAM, code-word checks and
+a precise fault mailbox. It is not a device-capable production memory
+backend or a Horizon exception dispatcher. Real production system/cache
+semantics, actual guest exception delivery, pinned engine integration
+and exact-revision CI acceptance remain open. Phase 10 stays active.
