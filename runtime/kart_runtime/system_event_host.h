@@ -17,7 +17,7 @@ public:
     static constexpr int FaultHalt = 5;
     static constexpr uint64_t Limit = uint64_t{1} << 39;
     static constexpr uint64_t CacheLine = 64; // negotiated Cortex-A57 CTR_EL0
-    enum class Operation : unsigned { DsbSy=1, DsbIsh, Isb, DcCivac, DcCvau, IcIvau, Undefined, ExclusiveLoad, ExclusiveStore };
+    enum class Operation : unsigned { DsbSy=1, DsbIsh, Isb, DcCivac, DcCvau, IcIvau, Undefined, ExclusiveLoad, ExclusiveStore, DataLoad, DataStore };
     enum class Status : unsigned { Rejected=0, Retired=1, FaultQueued=2 };
     enum class CacheResult { Completed, TranslationFault, PermissionFault, Rejected };
     enum class FaultKind { UndefinedInstruction, Translation, Permission, Alignment };
@@ -79,6 +79,14 @@ public:
         if(pending_||pc>=Limit||(pc&3)||
            (op!=Operation::ExclusiveLoad&&op!=Operation::ExclusiveStore)||
            (kind!=FaultKind::Translation&&kind!=FaultKind::Permission&&kind!=FaultKind::Alignment))
+            return Status::Rejected;
+        return Queue(kind,op,pc,word,address);
+    }
+    [[nodiscard]] Status RecordDataFault(FaultKind kind,Operation op,uint64_t pc,
+                                           uint32_t word,uint64_t address) noexcept {
+        if(pending_||pc>=Limit||(pc&3)||
+           (op!=Operation::DataLoad&&op!=Operation::DataStore)||
+           (kind!=FaultKind::Translation&&kind!=FaultKind::Permission))
             return Status::Rejected;
         return Queue(kind,op,pc,word,address);
     }

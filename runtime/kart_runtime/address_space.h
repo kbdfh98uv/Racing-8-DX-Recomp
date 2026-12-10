@@ -441,6 +441,40 @@ public:
         if(size>b.size||offset>b.size-size||b.phys>UINT64_MAX-offset)return R::Rejected;
         return access(addr,b.phys+offset,mapping_epoch)?R::Completed:R::Rejected;
     }
+    struct ScalarAccess {
+        ExclusiveAccessResult result;
+        uint64_t fault_address;
+    };
+    // Slow scalar data callbacks: validate the complete span before any
+    // access, including an unaligned span across two differently mapped pages.
+    // Keep mapping ownership until the callback completes.
+    template<class Access>
+    [[nodiscard]] ScalarAccess WithScalarAccess(uint64_t addr, uint32_t size,
+                                                bool write, Access&& access) {
+        using R=ExclusiveAccessResult;
+        if(size!=1&&size!=2&&size!=4&&size!=8)return {R::Rejected,addr};
+        std::scoped_lock lk{mutex};
+        if(addr>=SystemEventHost::Limit||addr<layout.space_start||
+           addr-layout.space_start>=layout.space_size)
+            return {R::TranslationFault,addr};
+        if(size>SystemEventHost::Limit-addr)
+            return {R::TranslationFault,SystemEventHost::Limit};
+        if(size>layout.space_size-(addr-layout.space_start))
+            return {R::TranslationFault,layout.space_start+layout.space_size};
+        const uint64_t end=addr+size;
+        const auto perm=write?MemPerm::Write:MemPerm::Read;
+        for(uint64_t at=addr;at<end;){
+            auto it=Find(at);
+            const auto& b=it->second;
+            if(b.state==MemState::Free||b.state==MemState::Inaccessible)
+                return {R::TranslationFault,at};
+            if(b.state==MemState::Io||b.state==MemState::Kernel)
+                return {R::Rejected,at};
+            if(!(b.perm&perm))return {R::PermissionFault,at};
+            at=it->first+b.size;
+        }
+        return {access(addr)?R::Completed:R::Rejected,addr};
+    }
     /// The physical offset behind a guest address (nullopt when not mapped).
     std::optional<uint64_t> PhysicalOf(uint64_t addr) {
         std::scoped_lock lk{mutex};

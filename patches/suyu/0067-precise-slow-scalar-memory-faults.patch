@@ -1,0 +1,194 @@
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -1100,69 +1100,123 @@
+-    static u64 HostLoad(void* user, u64 va, u32 size) {
+-        va &= 0xffffffffffffULL;
+-        const u32 bytes = size == 0 ? 4 : size;
+-        // Size zero is the negotiated guard-v2 instruction read. All other
+-        // widths must be architectural scalar sizes, with no 48-bit wrap.
+-        if ((size != 0 && size != 1 && size != 2 && size != 4 && size != 8) ||
+-            bytes > 0x1000000000000ULL - va) {
+-            return 0;
+-        }
+-        auto* self = static_cast<Impl*>(user);
+-        auto& memory = self->system.ApplicationMemory();
+-        if (size == 0) {
+-            // Validity is per guest page, so the word's first and last bytes
+-            // cover it; they are the same page unless the word straddles one.
+-            if (!memory.IsValidVirtualAddress(va) ||
+-                !memory.IsValidVirtualAddress(va + bytes - 1)) {
+-                return 0;
+-            }
+-            return (u64{1} << 32) | memory.Read32(va);
+-        }
+-        if (!memory.IsValidVirtualAddress(va)) {
+-            ReportUnmapped(self, va, size, "read");
+-        }
+-        // Memory's scalar accessors split unaligned accesses across guest
+-        // pages. Preserve them rather than imposing byte loads on all reads.
+-        switch (size) {
+-        case 1: return memory.Read8(va);
+-        case 2: return memory.Read16(va);
+-        case 4: return memory.Read32(va);
+-        default: return memory.Read64(va); // Validated size == 8.
+-        }
+-    }
+-
+-    static void HostStore(void* user, u64 va, u32 size, u64 value) {
+-        va &= 0xffffffffffffULL;
+-        if ((size != 1 && size != 2 && size != 4 && size != 8) ||
+-            size > 0x1000000000000ULL - va) {
+-            return;
+-        }
+-        if (kTrapStoreLo != 0 && va >= kTrapStoreLo && va < kTrapStoreHi) {
+-            auto* self = static_cast<Impl*>(user);
+-            std::string trail;
+-            const size_t count = std::min<size_t>(self->trail_pos, Impl::kTrail);
+-            for (size_t i = 0; i < count; ++i) {
+-                trail += fmt::format("{:#x} ",
+-                                     self->trail[(self->trail_pos - count + i) & (Impl::kTrail - 1)]);
+-            }
+-            LOG_ERROR(Core_ARM,
+-                      "recomp TRAP store {:#x} size={} value={:#x} from block pc={:#x} blocks={} "
+-                      "x19={:#x} x0={:#x} x1={:#x} x8={:#x} lr={:#x} trail={}",
+-                      va, size, value, self->ctx.pc, TotalStaticBlocks(), self->ctx.x[19],
+-                      self->ctx.x[0], self->ctx.x[1], self->ctx.x[8], self->ctx.x[30], trail);
+-        }
+-        auto* self = static_cast<Impl*>(user);
+-        auto& memory = self->system.ApplicationMemory();
+-        if (!memory.IsValidVirtualAddress(va)) {
+-            ReportUnmapped(self, va, size, "write");
+-        }
+-        if (self->exclusive_monitor && self->exclusive_monitor->StoreOrdinary(va, size, value))
+-            return;
+-        switch (size) {
+-        case 1: memory.Write8(va, static_cast<u8>(value)); break;
+-        case 2: memory.Write16(va, static_cast<u16>(value)); break;
+-        case 4: memory.Write32(va, static_cast<u32>(value)); break;
+-        default: memory.Write64(va, value); break;
+-        }
+-    }
++    template<class Access>
++    static bool PerformScalarAccess(Impl* self, u64 va, u32 size, bool write, Access&& access) {
++        if (!self->owner_process || !Kernel::NativeGame::OnGameThread()) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        auto* space = Kernel::NativeGame::Memory();
++        if (!space) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        auto& memory = self->owner_process->GetMemory();
++        using R = KartRuntime::AddressSpace::ExclusiveAccessResult;
++        const auto result = space->WithScalarAccess(va, size, write, [&](u64 address) {
++            if (!memory.IsValidVirtualAddressRange(address, size)) return false;
++            access(memory, address);
++            return true;
++        });
++        if (result.result == R::Completed) return true;
++        if ((result.result == R::TranslationFault || result.result == R::PermissionFault) &&
++            memory.IsValidVirtualAddressRange(self->ctx.pc, 4)) {
++            const auto kind = result.result == R::TranslationFault ?
++                EventHost::FaultKind::Translation : EventHost::FaultKind::Permission;
++            const auto op = write ? EventHost::Operation::DataStore : EventHost::Operation::DataLoad;
++            if (self->system_events.RecordDataFault(kind, op, self->ctx.pc,
++                    memory.Read32(self->ctx.pc), result.fault_address) == EventHost::Status::FaultQueued) {
++                self->ctx.halted = EventHost::FaultHalt;
++                return false;
++            }
++        }
++        self->ctx.halted = 2;
++        return false;
++    }
++
++    static u64 HostLoad(void* user, u64 va, u32 size) {
++        auto* self = static_cast<Impl*>(user);
++        auto& memory = self->system.ApplicationMemory();
++        // Guard-v2 code reads have their own negotiated contract.
++        if (size == 0) {
++            va &= 0xffffffffffffULL;
++            if (va > 0xfffffffffffcULL || !memory.IsValidVirtualAddress(va) ||
++                !memory.IsValidVirtualAddress(va + 3)) return 0;
++            return (u64{1} << 32) | memory.Read32(va);
++        }
++        if (size != 1 && size != 2 && size != 4 && size != 8) {
++            self->ctx.halted = 2;
++            return 0;
++        }
++        u64 value = 0;
++        auto read = [&](auto& mem, u64 address) {
++            switch (size) {
++            case 1: value = mem.Read8(address); break;
++            case 2: value = mem.Read16(address); break;
++            case 4: value = mem.Read32(address); break;
++            case 8: value = mem.Read64(address); break;
++            }
++        };
++        if (Kernel::NativeGame::OnGameThread()) {
++            PerformScalarAccess(self, va, size, false, read);
++            return value;
++        }
++        va &= 0xffffffffffffULL;
++        if (size > 0x1000000000000ULL - va) {
++            self->ctx.halted = 2;
++            return 0;
++        }
++        if (!memory.IsValidVirtualAddressRange(va, size)) {
++            ReportUnmapped(self, va, size, "read");
++            self->ctx.halted = 2;
++            return 0;
++        }
++        read(memory, va);
++        return value;
++    }
++
++    static void HostStore(void* user, u64 va, u32 size, u64 value) {
++        auto* self = static_cast<Impl*>(user);
++        if (size != 1 && size != 2 && size != 4 && size != 8) {
++            self->ctx.halted = 2;
++            return;
++        }
++        if (kTrapStoreLo != 0 && va >= kTrapStoreLo && va < kTrapStoreHi) {
++            std::string trail;
++            const size_t count = std::min<size_t>(self->trail_pos, Impl::kTrail);
++            for (size_t i = 0; i < count; ++i) {
++                trail += fmt::format("{:#x} ",
++                                     self->trail[(self->trail_pos - count + i) & (Impl::kTrail - 1)]);
++            }
++            LOG_ERROR(Core_ARM,
++                      "recomp TRAP store {:#x} size={} value={:#x} from block pc={:#x} blocks={} "
++                      "x19={:#x} x0={:#x} x1={:#x} x8={:#x} lr={:#x} trail={}",
++                      va, size, value, self->ctx.pc, TotalStaticBlocks(), self->ctx.x[19],
++                      self->ctx.x[0], self->ctx.x[1], self->ctx.x[8], self->ctx.x[30], trail);
++        }
++        auto write = [&](auto& memory, u64 address) {
++            if (self->exclusive_monitor && self->exclusive_monitor->StoreOrdinary(address, size, value))
++                return;
++            switch (size) {
++            case 1: memory.Write8(address, static_cast<u8>(value)); break;
++            case 2: memory.Write16(address, static_cast<u16>(value)); break;
++            case 4: memory.Write32(address, static_cast<u32>(value)); break;
++            case 8: memory.Write64(address, value); break;
++            }
++        };
++        if (Kernel::NativeGame::OnGameThread()) {
++            PerformScalarAccess(self, va, size, true, write);
++            return;
++        }
++        va &= 0xffffffffffffULL;
++        if (size > 0x1000000000000ULL - va) {
++            self->ctx.halted = 2;
++            return;
++        }
++        auto& memory = self->system.ApplicationMemory();
++        if (!memory.IsValidVirtualAddressRange(va, size)) {
++            ReportUnmapped(self, va, size, "write");
++            self->ctx.halted = 2;
++            return;
++        }
++        write(memory, va);
++    }
+ 
+     /// Base address of the module containing `pc`, so an address can be turned

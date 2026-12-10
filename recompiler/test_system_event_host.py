@@ -100,6 +100,12 @@ int main(){
     assert(empty.RecordExclusiveFault(E::FaultKind::Permission,E::Operation::ExclusiveStore,0x10004,0xc8047c22,0x20000)==E::Status::Rejected);
     auto data=empty.Take();
     assert(data&&data->kind==E::FaultKind::Translation&&data->operation==E::Operation::ExclusiveLoad&&data->pc==0x10000&&data->word==0xc85f7c23&&data->address==0);
+    assert(empty.RecordDataFault(E::FaultKind::Alignment,E::Operation::DataLoad,0x10000,0,1)==E::Status::Rejected);
+    assert(empty.RecordDataFault(E::FaultKind::Permission,E::Operation::DataStore,0x10004,0xc89ffc22,0x20000)==E::Status::FaultQueued);
+    assert(empty.RecordDataFault(E::FaultKind::Translation,E::Operation::DataLoad,0x10008,0xc8dffc23,0)==E::Status::Rejected);
+    data=empty.Take();
+    assert(data&&data->kind==E::FaultKind::Permission&&data->operation==E::Operation::DataStore&&data->pc==0x10004&&data->word==0xc89ffc22&&data->address==0x20000);
+    assert(empty.Dispatch(10,0x10000,0,0)==E::Status::Rejected);
     assert(empty.Dispatch(8,0x10000,0,0)==E::Status::Rejected);
     assert(empty.Dispatch(1,0x10000,0,0)==E::Status::Rejected);
     assert(empty.Dispatch(6,0x10000,0,0)==E::Status::Rejected);

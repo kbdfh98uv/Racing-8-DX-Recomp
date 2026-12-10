@@ -255,6 +255,8 @@ def main():
             if system_fault is not None:
                 offset, word, kind, op, address = system_fault
                 fault_pc = main_base + offset
+                if isinstance(address, tuple):
+                    address = main_base + address[0]
                 event = rf"SE1 guest process exception: thread=\d+ pc={fault_pc:#x} word={word:#x} kind={kind} op={op} address={address:#x}"
                 trace = engine_log.read_text(errors="replace")
                 assert len(re.findall(event, trace)) == 1, (label, trace[-4000:])
@@ -338,6 +340,15 @@ def main():
             ('candidate-exclusive-unmapped', (
                 0x14000002,0x1000,0xd2800001,0xc85f7c23,0),
                 (12,0xc85f7c23,1,8,0)),
+            ('candidate-ldar-unmapped', (
+                0x14000002,0x1000,0xd2800001,0xc8dffc23,0),
+                (12,0xc8dffc23,1,10,0)),
+            ('candidate-stlr-unmapped', (
+                0x14000002,0x1000,0xd2800001,0xc89ffc22,0),
+                (12,0xc89ffc22,1,11,0)),
+            ('candidate-stlr-readonly', (
+                0x14000002,0x1000,adr(1,8,8),0xc89ffc22,0),
+                (12,0xc89ffc22,2,11,(8,))),
             ('candidate-se1-all', (
                 0x14000002, 0x1000, adr(1,8,0x2061),
                 0xd5033f9f, 0xd50b7e21, 0xd50b7b21,

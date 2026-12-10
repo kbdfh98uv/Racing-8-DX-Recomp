@@ -122,6 +122,19 @@ int main() {
     assert(epoch>old_epoch&&exclusive_calls==2);
     assert(as.WithExclusiveAccess(0x8001'0000,8,true,[](auto...){return true;})==X::Completed);
     assert(as.WithExclusiveAccess(0x8001'0000,8,true,[](auto...){return false;})==X::Rejected);
+    unsigned scalar_calls=0;
+    auto scalar=[&](uint64_t va){++scalar_calls;assert(va==0x8000'ffff);return true;};
+    assert(as.WithScalarAccess(0x8000'ffff,2,false,scalar).result==X::Completed);
+    assert(scalar_calls==1);
+    auto rejected=as.WithScalarAccess(0x8000'ffff,2,true,scalar);
+    assert(rejected.result==X::PermissionFault&&rejected.fault_address==0x8000'ffff);
+    rejected=as.WithScalarAccess(0x8001'3fff,2,true,scalar);
+    assert(rejected.result==X::TranslationFault&&rejected.fault_address==0x8001'4000);
+    assert(as.WithScalarAccess(UINT64_MAX,8,false,scalar).result==X::TranslationFault);
+    assert(as.WithScalarAccess(0x8001'0000,3,true,scalar).result==X::Rejected);
+    assert(scalar_calls==1);
+    assert(as.WithScalarAccess(0x8001'0001,8,true,[](uint64_t){return true;}).result==X::Completed);
+    assert(as.WithScalarAccess(0x8001'0000,8,true,[](uint64_t){return false;}).result==X::Rejected);
     std::printf("code: mapped, queried, overlap refused\n");
 
     // Heap: grows and shrinks in 2 MiB steps.
