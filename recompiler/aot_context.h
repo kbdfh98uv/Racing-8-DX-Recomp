@@ -1965,18 +1965,47 @@ static inline int aot_guard_word(GuestContext*c,uint64_t base,uint64_t offset,ui
     return aot_guard_miss(c,pc,expected,generation,seen,host_v2,g,cache);
 }
 #endif
+/* A57 naturally aligned ordinary 8/16/32/64-bit accesses are single-copy
+ * atomic. A runtime-sized memcpy can be lowered into tearing byte loads,
+ * even for a naturally aligned guest address. Keep aligned loads relaxed:
+ * ordering is provided separately by the guest's barriers/acquire/release.
+ * Unaligned normal-memory accesses may tear at byte boundaries. */
+static inline uint64_t aot_scalar_read(const uint8_t*p,unsigned size) {
+    if(!((uintptr_t)p&(size-1))){
+        switch(size){
+        case 1:return __atomic_load_n(p,__ATOMIC_RELAXED);
+        case 2:return __atomic_load_n((const uint16_t*)p,__ATOMIC_RELAXED);
+        case 4:return __atomic_load_n((const uint32_t*)p,__ATOMIC_RELAXED);
+        case 8:return __atomic_load_n((const uint64_t*)p,__ATOMIC_RELAXED);
+        }
+    }
+    uint64_t value=0;
+    for(unsigned i=0;i<size;++i)value|=(uint64_t)__atomic_load_n(p+i,__ATOMIC_RELAXED)<<(8*i);
+    return value;
+}
+static inline void aot_scalar_write(uint8_t*p,unsigned size,uint64_t value) {
+    if(!((uintptr_t)p&(size-1))){
+        switch(size){
+        case 1:__atomic_store_n(p,(uint8_t)value,__ATOMIC_RELAXED);return;
+        case 2:__atomic_store_n((uint16_t*)p,(uint16_t)value,__ATOMIC_RELAXED);return;
+        case 4:__atomic_store_n((uint32_t*)p,(uint32_t)value,__ATOMIC_RELAXED);return;
+        case 8:__atomic_store_n((uint64_t*)p,value,__ATOMIC_RELAXED);return;
+        }
+    }
+    for(unsigned i=0;i<size;++i)__atomic_store_n(p+i,(uint8_t)(value>>(8*i)),__ATOMIC_RELAXED);
+}
+static inline int aot_scalar_size(unsigned size) {return size==1||size==2||size==4||size==8;}
 static inline uint64_t aot_load(GuestContext*c,uint64_t addr,unsigned size) {
+    if(!aot_scalar_size(size)){c->halted=2;return 0;}
     const uint8_t* direct=aot_fm_read_ptr(c,addr,size);
-    if(direct){uint64_t value=0;memcpy(&value,direct,size);return value;}
+    if(direct)return aot_scalar_read(direct,size);
     if(c->host_mem){
         const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
         if(!h->load)abort();
         return h->load(h->user,addr,size);
     }
     if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||addr-c->mem_base_vaddr>c->mem_size-size){c->halted=2;return 0;}
-    uint64_t value=0;
-    memcpy(&value,c->mem+(addr-c->mem_base_vaddr),size);
-    return value;
+    return aot_scalar_read(c->mem+(addr-c->mem_base_vaddr),size);
 }
 /* Pair reads: one page-table lookup for two normal-memory loads when the
  * entire pair fits in the same mapped page. Do not fuse callbacks, writes,
@@ -1987,9 +2016,7 @@ static inline int aot_load_pair(GuestContext*c,uint64_t addr,unsigned size,uint6
     if(size==4||size==8){
         const uint8_t* p=aot_fm_read_span(c,addr,2*size);
         if(p){
-            uint64_t a=0,b=0;
-            memcpy(&a,p,size);memcpy(&b,p+size,size);
-            *lo=a;*hi=b;return 1;
+            *lo=aot_scalar_read(p,size);*hi=aot_scalar_read(p+size,size);return 1;
         }
     }
 #endif
@@ -1998,13 +2025,14 @@ static inline int aot_load_pair(GuestContext*c,uint64_t addr,unsigned size,uint6
     *lo=a;*hi=b;return 1;
 }
 static inline void aot_store(GuestContext*c,uint64_t addr,unsigned size,uint64_t value) {
+    if(!aot_scalar_size(size)){c->halted=2;return;}
     if(c->host_mem){
         const HostMemoryPrefix*h=(const HostMemoryPrefix*)c->host_mem;
         if(!h->store)abort();
         h->store(h->user,addr,size,value);return;
     }
     if(!c->mem||addr<c->mem_base_vaddr||size>c->mem_size||addr-c->mem_base_vaddr>c->mem_size-size){c->halted=2;return;}
-    memcpy(c->mem+(addr-c->mem_base_vaddr),&value,size);
+    aot_scalar_write(c->mem+(addr-c->mem_base_vaddr),size,value);
 }
 /* LDAR must perform one naturally aligned atomic load, not memcpy with a
  * runtime byte count: unoptimized compilers may lower that to byte copies.
@@ -2054,8 +2082,9 @@ static inline int aot_load_interleaved_pair(GuestContext*c,uint64_t addr,unsigne
     if(p){
         uint64_t a[2]={0,0},b[2]={0,0};
         for(unsigned i=0;i<total/lane;++i){
-            memcpy((uint8_t*)a+i*lane,p+2*i*lane,lane);
-            memcpy((uint8_t*)b+i*lane,p+(2*i+1)*lane,lane);
+            uint64_t x=aot_scalar_read(p+2*i*lane,lane),y=aot_scalar_read(p+(2*i+1)*lane,lane);
+            memcpy((uint8_t*)a+i*lane,&x,lane);
+            memcpy((uint8_t*)b+i*lane,&y,lane);
         }
         memcpy(c->vreg[rt],a,sizeof a);
         memcpy(c->vreg[next],b,sizeof b);
