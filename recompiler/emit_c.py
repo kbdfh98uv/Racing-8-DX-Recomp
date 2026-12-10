@@ -39,7 +39,7 @@ def wr(r,value,width=64,sp=False):
 def pc_expr(pc): return f'(load_bias+{u(pc)})'
 def function(pc): return f'blk_{pc:016x}'
 
-def lower(ins, production_candidate=False, *, guest_cpu=None):
+def lower(ins, production_candidate=False, *, guest_cpu=None, candidate_system_events=False):
     op,o,pc=ins['op'],ins['operands'],ins['pc']
     nextpc=pc_expr(pc+4)
     out=[]
@@ -355,6 +355,9 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
     elif op in ('LDXP','LDAXP','STXP','STLXP'):
         size=o['bytes'];width=size*8
         out.append(f'uint64_t address={reg(o["rn"],64,True)};')
+        if candidate_system_events:
+            event=8 if op in ('LDXP','LDAXP') else 9
+            out.append(f'if(address&{2*size-1}){{aot_alignment_event(c,candidate_event_host,{event},UINT32_C({ins["word"]}),address);return;}}')
         if op in ('LDXP','LDAXP'):
             out.append(f'uint64_t lo=0,hi=0;if(!aot_excl_load_pair(c,pair_host_ready,address,{size},&lo,&hi))return;')
             if op=='LDAXP':out.append('atomic_thread_fence(memory_order_acquire);')
@@ -365,7 +368,12 @@ def lower(ins, production_candidate=False, *, guest_cpu=None):
             out.append(wr(o['rs'],'status',32))
     elif op in ('LDXR','LDAXR','STXR','STLXR','LDAR','STLR'):
         size=o['bytes'];width=64 if size==8 else 32
-        out.append(f'uint64_t address={reg(o["rn"],64,True)}; if(address&{size-1}){{c->halted=2;return;}}')
+        out.append(f'uint64_t address={reg(o["rn"],64,True)};')
+        if candidate_system_events and size>1:
+            event=10 if op=='LDAR' else 11 if op=='STLR' else 8 if op in ('LDXR','LDAXR') else 9
+            out.append(f'if(address&{size-1}){{aot_alignment_event(c,candidate_event_host,{event},UINT32_C({ins["word"]}),address);return;}}')
+        else:
+            out.append(f'if(address&{size-1}){{c->halted=2;return;}}')
         if op in ('LDXR','LDAXR','LDAR'):
             load='aot_ordered_load' if op=='LDAR' else 'aot_excl_load'
             out.append(f'uint64_t value={load}(c,address,{size});if(c->halted)return;')
@@ -668,7 +676,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
           f'static uint32_t guard_seen[{max(1,len(graph["instructions"]))}];']
     ops={ins['op'] for ins in instructions}
     has_system=bool(ops&HOSTED_SYSTEM_OPS.keys())
-    has_events=production_candidate and (has_system or 'HOSTED_UNDEFINED' in ops)
+    has_events=production_candidate and (has_system or 'HOSTED_UNDEFINED' in ops or
+        (candidate_system_events and any(i['op'] in ('LDXR','LDAXR','STXR','STLXR','LDAR','STLR','LDXP','LDAXP','STXP','STLXP') and i['operands']['bytes']>1 for i in instructions)))
     if has_events:code.append('static AotSystemEventCallback candidate_event_host;')
     elif has_system:code.append('static AotSystemCallback system_host;')
     has_lse=bool(ops&{'LSE_RMW','LSE_CAS'})
@@ -729,7 +738,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                 ins=instructions[index]
                 body_line(f'      {guard_prefix}(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],{guard_version}))return;')
                 body_line('      --c->chain_budget;')
-                body_line('      '+lower(ins,production_candidate,guest_cpu=guest_cpu)+' }')
+                body_line('      '+lower(ins,production_candidate,guest_cpu=guest_cpu,candidate_system_events=candidate_system_events)+' }')
             if local_chains and len(pcs)>1:
                 ins=instruction_at(block['pcs'][-1])
                 if ins['flow'] in ('branch','conditional','next'):

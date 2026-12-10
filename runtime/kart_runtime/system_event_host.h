@@ -44,9 +44,16 @@ public:
     SystemEventHost& operator=(const SystemEventHost&)=delete;
 
     [[nodiscard]] Status Dispatch(unsigned op,uint64_t pc,uint32_t word,uint64_t address) noexcept {
-        if(pending_ || pc>=Limit || (pc&3) || op<1 || op>7)
+        if(pending_ || pc>=Limit || (pc&3) || op<1 || op>11)
             return Status::Rejected;
         const auto operation=static_cast<Operation>(op);
+        if(op>=8){
+            // Cold fault path only: independently validate the encoding and
+            // required alignment before accepting a generated fault event.
+            const unsigned size=AlignmentWidth(operation,word);
+            if(!size||!(address&(size-1)))return Status::Rejected;
+            return Queue(FaultKind::Alignment,operation,pc,word,address);
+        }
         if(operation==Operation::Undefined){
             if(address)return Status::Rejected;
             return Queue(FaultKind::UndefinedInstruction,operation,pc,word,0);
@@ -73,7 +80,7 @@ public:
         }
     }
     // Host-side memory callbacks report only an already-determined fault.
-    // The SE1 module dispatch contract (operations 1..7) is unchanged.
+    // The original SE1 operations 1..7 retain their existing semantics.
     [[nodiscard]] Status RecordExclusiveFault(FaultKind kind,Operation op,uint64_t pc,
                                                uint32_t word,uint64_t address) noexcept {
         if(pending_||pc>=Limit||(pc&3)||
@@ -97,6 +104,30 @@ public:
         auto fault=pending_;pending_.reset();return fault;
     }
 private:
+    static unsigned AlignmentWidth(Operation op,uint32_t word) noexcept {
+        const auto scalar=word&0x3ffffc00u;
+        const auto store=word&0x3fe0fc00u;
+        const auto pair_load=word&0xbfff8000u;
+        const auto pair_store=word&0xbfe08000u;
+        const unsigned size=1u<<(word>>30);
+        const unsigned rt=word&31u,rn=(word>>5)&31u,rt2=(word>>10)&31u,rs=(word>>16)&31u;
+        switch(op){
+        case Operation::DataLoad:return scalar==0x08dffc00u?size:0;
+        case Operation::DataStore:return scalar==0x089ffc00u?size:0;
+        case Operation::ExclusiveLoad:
+            if(scalar==0x085f7c00u||scalar==0x085ffc00u)return size;
+            if((pair_load==0x887f0000u||pair_load==0x887f8000u)&&rt!=rt2)
+                return 8u<<((word>>30)&1u);
+            return 0;
+        case Operation::ExclusiveStore:
+            if(rs!=31u&&(rs==rt||rs==rn))return 0;
+            if(store==0x08007c00u||store==0x0800fc00u)return size;
+            if((pair_store==0x88200000u||pair_store==0x88208000u)&&(rs==31u||rs!=rt2))
+                return 8u<<((word>>30)&1u);
+            return 0;
+        default:return 0;
+        }
+    }
     Status Queue(FaultKind kind,Operation op,uint64_t pc,uint32_t word,uint64_t address) noexcept {
         pending_=Fault{kind,op,pc,word,address};return Status::FaultQueued;
     }

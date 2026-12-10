@@ -67,6 +67,12 @@ static inline int aot_candidate_event(GuestContext*c,AotSystemEventCallback call
     if(result!=1||op==7){c->halted=2;return 0;}
     return 1;
 }
+/* SE1 alignment events must never retire, even if a host erroneously
+ * returns success. Older hosts reject these additional operations safely. */
+static inline void aot_alignment_event(GuestContext*c,AotSystemEventCallback callback,
+                                       unsigned op,uint32_t word,uint64_t addr){
+    if(aot_candidate_event(c,callback,op,word,addr))c->halted=2;
+}
 static inline int aot_read_cntpct(GuestContext*c,AotCntpctCallback read,uint64_t*out) {
     if(!read||!c->host_mem){c->halted=2;return 0;}
     // Only the existing prefix is read. The separately negotiated function
