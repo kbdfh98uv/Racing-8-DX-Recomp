@@ -1,0 +1,117 @@
+diff --git a/src/core/hle/kernel/k_page_table_base.cpp b/src/core/hle/kernel/k_page_table_base.cpp
+--- a/src/core/hle/kernel/k_page_table_base.cpp
++++ b/src/core/hle/kernel/k_page_table_base.cpp
+@@ -10,7 +10,8 @@
+ #include "core/hle/kernel/k_address_space_info.h"
+ #include "core/hle/kernel/k_page_table_base.h"
+ #include "core/hle/kernel/k_scoped_resource_reservation.h"
+-#include "core/hle/kernel/k_system_resource.h"
++#include "core/hle/kernel/k_system_resource.h"
++#include "kart_runtime/reservation_journal.h"
+ 
+ namespace Kernel {
+ 
+@@ -3240,9 +3241,12 @@
+         // Copy as much aligned data as we can.
+         if (cur_size >= sizeof(u32)) {
+             const size_t copy_size = Common::AlignDown(cur_size, sizeof(u32));
+-            void* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
+-            R_UNLESS(src_memory.ReadBlock(src_address, copy_dst, copy_size),
+-                     ResultInvalidCurrentMemory);
++            void* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
++            {
++                auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, copy_size);
++                R_UNLESS(src_memory.ReadBlock(src_address, copy_dst, copy_size),
++                         ResultInvalidCurrentMemory);
++            }
+ 
+             StoreDataCache(GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr), copy_size);
+ 
+@@ -3253,9 +3257,12 @@
+ 
+         // Copy remaining data.
+         if (cur_size > 0) {
+-            void* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
+-            R_UNLESS(src_memory.ReadBlock(src_address, copy_dst, cur_size),
+-                     ResultInvalidCurrentMemory);
++            void* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
++            {
++                auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, cur_size);
++                R_UNLESS(src_memory.ReadBlock(src_address, copy_dst, cur_size),
++                         ResultInvalidCurrentMemory);
++            }
+ 
+             StoreDataCache(GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr), cur_size);
+         }
+@@ -3918,10 +3925,12 @@
+             // Copy as much aligned data as we can.
+             if (cur_size >= sizeof(u32)) {
+                 const size_t copy_size = Common::AlignDown(cur_size, sizeof(u32));
+-                R_UNLESS(src_memory.ReadBlock(src_addr,
+-                                              GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr),
+-                                              copy_size),
+-                         ResultInvalidCurrentMemory);
++                void* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
++                {
++                    auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, copy_size);
++                    R_UNLESS(src_memory.ReadBlock(src_addr, copy_dst, copy_size),
++                             ResultInvalidCurrentMemory);
++                }
+                 src_addr += copy_size;
+                 cur_addr += copy_size;
+                 cur_size -= copy_size;
+@@ -3929,9 +3938,10 @@
+ 
+             // Copy remaining data.
+             if (cur_size > 0) {
+-                R_UNLESS(src_memory.ReadBlock(
+-                             src_addr, GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr), cur_size),
+-                         ResultInvalidCurrentMemory);
++                void* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
++                auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, cur_size);
++                R_UNLESS(src_memory.ReadBlock(src_addr, copy_dst, cur_size),
++                         ResultInvalidCurrentMemory);
+             }
+ 
+             R_SUCCEED();
+@@ -4011,7 +4021,9 @@
+             R_UNLESS(IsLinearMappedPhysicalAddress(cur_addr), ResultInvalidCurrentMemory);
+ 
+             // Copy the data.
+-            std::memcpy(GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr), buffer, cur_size);
++            auto* copy_dst = GetLinearMappedVirtualPointer(m_system.Kernel(), cur_addr);
++            auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, cur_size);
++            std::memcpy(copy_dst, buffer, cur_size);
+ 
+             R_SUCCEED();
+         };
+@@ -4162,8 +4174,12 @@
+                 R_UNLESS(IsHeapPhysicalAddress(cur_dst_addr), ResultInvalidCurrentMemory);
+ 
+                 // Copy the data.
+-                std::memcpy(GetHeapVirtualPointer(m_system.Kernel(), cur_dst_addr),
+-                            GetHeapVirtualPointer(m_system.Kernel(), cur_src_addr), cur_copy_size);
++                auto* copy_dst = GetHeapVirtualPointer(m_system.Kernel(), cur_dst_addr);
++                {
++                    auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, cur_copy_size);
++                    std::memcpy(copy_dst, GetHeapVirtualPointer(m_system.Kernel(), cur_src_addr),
++                                cur_copy_size);
++                }
+ 
+                 // Update.
+                 cur_src_block_addr = src_next_entry.phys_addr;
+@@ -4296,8 +4312,12 @@
+                 R_UNLESS(IsHeapPhysicalAddress(cur_dst_addr), ResultInvalidCurrentMemory);
+ 
+                 // Copy the data.
+-                std::memcpy(GetHeapVirtualPointer(m_system.Kernel(), cur_dst_addr),
+-                            GetHeapVirtualPointer(m_system.Kernel(), cur_src_addr), cur_copy_size);
++                auto* copy_dst = GetHeapVirtualPointer(m_system.Kernel(), cur_dst_addr);
++                {
++                    auto write_lease = KartRuntime::ReservationJournal::Process().BeginWrite(copy_dst, cur_copy_size);
++                    std::memcpy(copy_dst, GetHeapVirtualPointer(m_system.Kernel(), cur_src_addr),
++                                cur_copy_size);
++                }
+ 
+                 // Update.
+                 cur_src_block_addr = src_next_entry.phys_addr;
