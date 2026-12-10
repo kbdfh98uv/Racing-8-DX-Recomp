@@ -37,6 +37,27 @@ class NativeEntryMapTests(unittest.TestCase):
         with self.assertRaises(ImageError):entry_map(im,dict(instructions=[dict(pc=4,op='NOP'),dict(pc=4,op='NOP')]))
         with self.assertRaises(ImageError):entry_map(im,dict(instructions=[dict(pc=20,op='NOP')]))
 
+    def test_chunked_bitmap_popcount_and_canonical_encoding(self):
+        # More than one popcount chunk, followed by partially used last byte.
+        data=bytes([0x81,0xff,0x00,0x55])*2050+bytes([0x01])
+        slots=len(data)*8-7
+        im=Image('ELF64',0,[Segment('text',0,bytes(slots*4),slots*4,'rx')])
+        count=2050*(2+8+0+4)+1
+        record=dict(format='kart-native-entry-map-1',supported=count,
+                    spans=[dict(start=0,slots=slots,bits=data.hex())])
+        self.assertEqual(validated_parts(im,record,count),[(0,slots,data)])
+        for last in ('0A',' 1','-1','é1','0g'):
+            with self.subTest(last=last):
+                record['spans'][0]['bits']=data.hex()[:-2]+last
+                with self.assertRaisesRegex(ImageError,'encoding'):
+                    validated_parts(im,record,count)
+        record['spans'][0]['bits']=data.hex()[:-2]+'03'
+        with self.assertRaisesRegex(ImageError,'padding'):
+            validated_parts(im,record,count)
+        record['spans'][0]['bits']=data.hex()[:-2]+'00'
+        with self.assertRaisesRegex(ImageError,'popcount'):
+            validated_parts(im,record,count)
+
     def test_structural_conflicts_are_not_dropped(self):
         raw=struct.pack('<II4s6iII',0,8,b'MOD0',64,0,0,0,0,0,0xe7ffdefe,0)
         im=Image('NSO0',0,[Segment('text',0,raw,len(raw),'rx')]);im.nso_mod0_link=(8,72)

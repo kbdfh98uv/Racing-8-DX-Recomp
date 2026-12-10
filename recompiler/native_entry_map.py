@@ -6,9 +6,12 @@ The experimental loader verifies it before executing guest code. Keep maps
 private; their source identity is bound by the existing artifact hashes.
 """
 import hashlib
+import re
 from inspect_image import U64, require
 
 MAX_SLOTS = 16_000_000
+HEX_BITMAP = re.compile(r'[0-9a-f]*')
+POPCOUNT_CHUNK = 8192
 
 
 def spans(image):
@@ -57,10 +60,14 @@ def validated_parts(image, record, expected_count):
                 'entry bitmap span mismatch')
         raw=part.get('bits');size=(n+7)//8
         require(isinstance(raw,str) and len(raw)==2*size and
-                all(c in '0123456789abcdef' for c in raw),'invalid entry bitmap encoding')
+                HEX_BITMAP.fullmatch(raw) is not None,'invalid entry bitmap encoding')
         bits=bytes.fromhex(raw)
         require(not n%8 or bits[-1]>>(n%8)==0,'entry bitmap padding bits set')
-        count+=sum(b.bit_count() for b in bits)
+        # Use machine-word popcount without making an integer the size
+        # of the whole bitmap. No per-byte Python loop or sliced copy.
+        view=memoryview(bits)
+        count+=sum(int.from_bytes(view[i:i+POPCOUNT_CHUNK],'little').bit_count()
+                   for i in range(0,len(view),POPCOUNT_CHUNK))
         result.append((start,n,bits))
     require(count==expected_count,'entry bitmap popcount mismatch')
     return result
@@ -78,7 +85,8 @@ def verify_lookup(image, record, expected_count, bias, lookup):
     def check(pc,expected):
         nonlocal checked,misses
         require(0<=pc<=U64,'entry bitmap address overflow')
-        require(bool(lookup(pc))==expected,f'native entry map mismatch at {pc:#x}')
+        if bool(lookup(pc))!=expected:
+            require(False,f'native entry map mismatch at {pc:#x}')
         checked+=1;misses+=not expected
     # Probe gaps adjacent to mapped spans only when not another span's entry.
     # All aligned text slots are checked, including every hole in the table.
