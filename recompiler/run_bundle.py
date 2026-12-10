@@ -54,6 +54,17 @@ def compile_runner(path,cxx='c++'):
 def bind(lib,name,restype,args):
     f=getattr(lib,name);f.restype=restype;f.argtypes=args;return f
 
+def native_span_checker(runner):
+    name='kart_experimental_verify_entry_span_v1'
+    if not hasattr(runner,name):return None  # Older standalone runners use the scalar reference.
+    verify=bind(runner,name,C.c_int,[P,U64T,U64T,C.c_char_p,C.c_size_t,C.POINTER(U64T)])
+    def check(lookup,start,slots,bits):
+        mismatch=U64T()
+        status=verify(C.cast(lookup,P),start,slots,bits,len(bits),C.byref(mismatch))
+        require(status in (-1,1),'invalid native entry bitmap span')
+        return mismatch.value if status==-1 else None
+    return check
+
 class Bundle:
     def __init__(self,exefs,bundle,runner,base=0x10000,heap_capacity=0,stack_size=0x10000,romfs=None,negligence_catalog=None):
         exefs=Path(exefs).resolve(strict=True);bundle=Path(bundle).resolve(strict=True)
@@ -122,6 +133,7 @@ class Bundle:
         self.runner=C.CDLL(str(Path(runner).resolve(strict=True)))
         self.libs=[];modules=[];self.expected=0
         self.entry_map_checks={}
+        check_span=native_span_checker(self.runner) if full_text else None
         for m,path,record,record_map in zip(self.maps,paths,records,entry_maps):
             lib=C.CDLL(str(path));self.libs.append(lib)
             require(bind(lib,'kart_aot_experimental_abi',C.c_uint,[])()==6,'wrong experimental ABI')
@@ -159,7 +171,8 @@ class Bundle:
             require(verify(C.addressof(self.mem)+(m.bias+seg.va-base),seg.va,len(seg.data))==1,'translated code mismatch: '+m.name)
             if full_text:
                 lookup=bind(lib,'recomp_image_lookup',P,[U64T])
-                self.entry_map_checks[m.name]=verify_lookup(m.image,record_map,record['translated'],m.bias,lookup)
+                self.entry_map_checks[m.name]=verify_lookup(m.image,record_map,record['translated'],m.bias,lookup,
+                                                                check_span=check_span)
             slot=NAMES.index(m.name);self.expected|=1<<slot
             modules.append(Module(slot,m.bias+seg.va,len(seg.data),
                                   C.cast(lib.recomp_image_lookup,P),C.cast(lib.recomp_image_run_slice,P)))

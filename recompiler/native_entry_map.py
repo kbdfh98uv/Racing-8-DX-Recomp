@@ -73,34 +73,42 @@ def validated_parts(image, record, expected_count):
     return result
 
 
-def verify_lookup(image, record, expected_count, bias, lookup):
+def verify_lookup(image, record, expected_count, bias, lookup, *, check_span=None):
     """Compare every aligned text address to the real native lookup function.
 
     No guest code runs; additionally reject unaligned and boundary addresses.
+    A runner may check aligned spans in one call and return the first
+    mismatching PC, or None. Boundary probes still use the scalar lookup.
     A checked map is not a proof of correctness of the native function body.
     """
     require(type(bias) is int and 0<=bias<=U64 and bias%4==0,'invalid entry bitmap load bias')
     parts=validated_parts(image,record,expected_count)
-    checked=0;misses=0
+    checked=0
     def check(pc,expected):
-        nonlocal checked,misses
+        nonlocal checked
         require(0<=pc<=U64,'entry bitmap address overflow')
         if bool(lookup(pc))!=expected:
             require(False,f'native entry map mismatch at {pc:#x}')
-        checked+=1;misses+=not expected
+        checked+=1
     # Probe gaps adjacent to mapped spans only when not another span's entry.
     # All aligned text slots are checked, including every hole in the table.
     starts={start for start,_,_ in parts};ends={start+4*n for start,n,_ in parts}
     for start,n,bits in parts:
         require(bias<=U64-start-4*n+1,'entry bitmap span overflow')
-        for i in range(n):
-            pc=bias+start+4*i
-            check(pc,bool(bits[i//8]&(1<<(i%8))))
+        if check_span is None:
+            for i in range(n):
+                pc=bias+start+4*i
+                check(pc,bool(bits[i//8]&(1<<(i%8))))
+        else:
+            mismatch=check_span(lookup,bias+start,n,bits)
+            if mismatch is not None:
+                require(False,f'native entry map mismatch at {mismatch:#x}')
+            checked+=n
         for pc in (bias+start+1,bias+start+4*(n-1)+3):check(pc,False)
         if start not in ends and bias+start>=4:check(bias+start-4,False)
         if start+4*n not in starts and bias+start+4*n<=U64:check(bias+start+4*n,False)
     return dict(aligned_slots=sum(n for _,n,_ in parts),supported=expected_count,
-                lookup_checks=checked,rejected_checks=misses)
+                lookup_checks=checked,rejected_checks=checked-expected_count)
 
 
 def map_summary(record):

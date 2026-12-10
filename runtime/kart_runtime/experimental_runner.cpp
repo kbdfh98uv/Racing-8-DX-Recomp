@@ -220,6 +220,21 @@ static bool Setup(AotDispatch& dispatch,const NativeModule* modules,size_t count
     return dispatch.Configure(static_cast<AotDispatch::ModuleMask>(expected),
                           std::span(entries.data(),count))==AotDispatch::Setup::Ready;
 }
+// Compare aligned entries to a previously validated independent bitmap.
+// Only call the module lookup, never the returned guest block.
+API int kart_experimental_verify_entry_span_v1(AotDispatch::Lookup lookup, uint64_t start,
+    uint64_t slots, const uint8_t* bits, size_t bytes, uint64_t* mismatch) {
+    constexpr uint64_t max_slots=16'000'000;
+    if(!lookup||!bits||!mismatch||!slots||slots>max_slots||start%4||
+       bytes!=(slots+7)/8||
+       start>std::numeric_limits<uint64_t>::max()-4*(slots-1))return 0;
+    for(uint64_t i=0;i<slots;++i){
+        const auto pc=start+4*i;
+        const bool expected=(bits[i/8]&(1u<<(i%8)))!=0;
+        if((lookup(pc)!=nullptr)!=expected){*mismatch=pc;return -1;}
+    }
+    return 1;
+}
 // Offline acceptance for a full-text bundle: prove registry membership and
 // callback identity for every aligned address, and reject every byte offset.
 // Do not run a guest instruction or report semantic equivalence here.

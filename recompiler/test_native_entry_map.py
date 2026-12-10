@@ -89,6 +89,36 @@ class NativeEntryMapTests(unittest.TestCase):
         with self.assertRaisesRegex(ImageError,'bitmap identity mismatch'):
             check_module(im,bad)
 
+    def test_native_span_matches_scalar_checks_at_bounds(self):
+        import ctypes as C
+        from run_bundle import compile_runner, native_span_checker
+        self.assertIsNone(native_span_checker(object()))
+        # Two adjacent ranges at the top of the guest address space.
+        # Absent entries, misalignment and the representable outside
+        # boundary must be checked identically by the two paths.
+        im=Image('ELF64',0,[Segment('text-a',0,bytes(16),16,'rx'),
+                            Segment('text-b',16,bytes(16),16,'rx')])
+        record=dict(format='kart-native-entry-map-1',supported=4,spans=[
+            dict(start=0,slots=4,bits='05'),dict(start=16,slots=4,bits='0a')])
+        base=(1<<64)-32
+        inside={base,base+8,base+20,base+28}
+        callback=C.CFUNCTYPE(C.c_void_p,C.c_uint64)
+        lookup=callback(lambda pc: 1 if pc in inside else None)
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'runner.so'
+            compile_runner(path)
+            check=native_span_checker(C.CDLL(str(path)))
+            scalar=verify_lookup(im,record,4,base,lookup)
+            self.assertEqual(verify_lookup(im,record,4,base,lookup,check_span=check),scalar)
+            inside.remove(base+8)
+            with self.assertRaisesRegex(ImageError,f'mismatch at {base+8:#x}'):
+                verify_lookup(im,record,4,base,lookup,check_span=check)
+            inside.add(base+8);inside.add(base+1)
+            with self.assertRaisesRegex(ImageError,f'mismatch at {base+1:#x}'):
+                verify_lookup(im,record,4,base,lookup,check_span=check)
+            with self.assertRaisesRegex(ImageError,'invalid native entry bitmap span'):
+                check(lookup,base,4,bytes())
+
     def test_bundle_checks_real_native_membership_before_execution(self):
         import json
         from build_bundle import build, digest
