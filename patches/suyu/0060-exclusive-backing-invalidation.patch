@@ -1,0 +1,188 @@
+diff --git a/src/core/arm/standalone_exclusive_monitor.cpp b/src/core/arm/standalone_exclusive_monitor.cpp
+--- a/src/core/arm/standalone_exclusive_monitor.cpp
++++ b/src/core/arm/standalone_exclusive_monitor.cpp
+@@ -14,3 +14,3 @@
+     : exclusive_addresses(core_count_, kInvalidAddress), exclusive_values(core_count_),
+-      exclusive_sizes(core_count_, 0), memory{memory_} {}
++      exclusive_sizes(core_count_, 0), exclusive_keys(core_count_, 0), memory{memory_} {}
+ 
+@@ -22,4 +22,6 @@
+     lock.lock();
+-    exclusive_addresses[core_index] = addr;
+-    exclusive_sizes[core_index] = sizeof(T);
++    exclusive_addresses[core_index] = addr;
++    const auto key = BackingKey(addr);
++    exclusive_keys[core_index] = key;
++    exclusive_sizes[core_index] = key ? sizeof(T) : 0;
+     const T value = op();
+@@ -30,24 +32,55 @@
+ 
+-bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr,
+-                                               std::size_t size) {
+-    lock.lock();
+-    const bool matches = exclusive_sizes[core_index] == size &&
+-                         exclusive_addresses[core_index] == addr;
+-    // A store-exclusive attempt consumes the local reservation even on mismatch.
+-    exclusive_addresses[core_index] = kInvalidAddress;
+-    exclusive_sizes[core_index] = 0;
+-    if (!matches) {
+-        lock.unlock();
+-        return false;
+-    }
+-    // Conservative same-virtual-granule invalidation (A57 64-byte ERG).
+-    // Physical alias and other host-writer invalidation require a separate proof.
+-    for (std::size_t i = 0; i < exclusive_addresses.size(); ++i) {
+-        if (exclusive_sizes[i] && (exclusive_addresses[i] >> 6) == (addr >> 6)) {
+-            exclusive_addresses[i] = kInvalidAddress;
+-            exclusive_sizes[i] = 0;
+-        }
+-    }
+-    return true;
+-}
++std::uintptr_t StandaloneExclusiveMonitor::BackingKey(VAddr addr) const {
++    // Resolve through common device backing, not the guest fastmem address.
++    return reinterpret_cast<std::uintptr_t>(static_cast<const Memory::Memory&>(memory).GetPointer(addr));
++}
++
++void StandaloneExclusiveMonitor::InvalidateRange(VAddr addr, std::size_t size) {
++    // Only scalar and pair accesses (at most sixteen bytes) enter here.
++    const auto first = BackingKey(addr);
++    const auto last = BackingKey(addr + size - 1);
++    for (std::size_t i = 0; i < exclusive_sizes.size(); ++i) {
++        if (!exclusive_sizes[i]) continue;
++        const auto key = exclusive_keys[i] >> 6;
++        if (!first || !last || key == (first >> 6) || key == (last >> 6)) {
++            exclusive_addresses[i] = kInvalidAddress;
++            exclusive_sizes[i] = 0;
++        }
++    }
++}
++
++bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr,
++                                               std::size_t size) {
++    lock.lock();
++    const auto key = BackingKey(addr);
++    const bool matches = key && exclusive_keys[core_index] == key &&
++                         exclusive_sizes[core_index] == size &&
++                         exclusive_addresses[core_index] == addr;
++    exclusive_addresses[core_index] = kInvalidAddress;
++    exclusive_sizes[core_index] = 0;
++    if (!matches) {
++        lock.unlock();
++        return false;
++    }
++    InvalidateRange(addr, size);
++    return true;
++}
++
++bool StandaloneExclusiveMonitor::StoreOrdinary(VAddr addr, u32 size, u64 value) {
++    // Same-value writes invalidate too. Serialize this with reservation
++    // creation and CAS; no value-only approximation.
++    std::scoped_lock guard{lock};
++    if (size != 1 && size != 2 && size != 4 && size != 8) return false;
++    if (std::any_of(exclusive_sizes.begin(), exclusive_sizes.end(),
++                    [](std::size_t n) { return n != 0; })) {
++        InvalidateRange(addr, size);
++    }
++    switch (size) {
++    case 1: memory.Write8(addr, static_cast<u8>(value)); break;
++    case 2: memory.Write16(addr, static_cast<u16>(value)); break;
++    case 4: memory.Write32(addr, static_cast<u32>(value)); break;
++    case 8: memory.Write64(addr, value); break;
++    }
++    return true;
++}
+ 
+diff --git a/src/core/arm/standalone_exclusive_monitor.h b/src/core/arm/standalone_exclusive_monitor.h
+--- a/src/core/arm/standalone_exclusive_monitor.h
++++ b/src/core/arm/standalone_exclusive_monitor.h
+@@ -5,3 +5,4 @@
+ 
+-#include <array>
++#include <array>
++#include <cstdint>
+ #include <mutex>
+@@ -40,3 +41,4 @@
+     u128 ExclusiveRead128(std::size_t core_index, VAddr addr) override;
+-    void ClearExclusive(std::size_t core_index) override;
++    void ClearExclusive(std::size_t core_index) override;
++    bool StoreOrdinary(VAddr addr, u32 size, u64 value) override;
+ 
+@@ -56,3 +58,5 @@
+     /// released.
+-    bool CheckAndClear(std::size_t core_index, VAddr addr, std::size_t size);
++    bool CheckAndClear(std::size_t core_index, VAddr addr, std::size_t size);
++    std::uintptr_t BackingKey(VAddr addr) const;
++    void InvalidateRange(VAddr addr, std::size_t size);
+ 
+@@ -66,3 +70,4 @@
+     std::vector<std::array<u64, 2>> exclusive_values;
+-    std::vector<std::size_t> exclusive_sizes;
++    std::vector<std::size_t> exclusive_sizes;
++    std::vector<std::uintptr_t> exclusive_keys;
+     Memory::Memory& memory;
+diff --git a/src/core/arm/exclusive_monitor.h b/src/core/arm/exclusive_monitor.h
+--- a/src/core/arm/exclusive_monitor.h
++++ b/src/core/arm/exclusive_monitor.h
+@@ -24,3 +24,5 @@
+     virtual u128 ExclusiveRead128(std::size_t core_index, VAddr addr) = 0;
+-    virtual void ClearExclusive(std::size_t core_index) = 0;
++    virtual void ClearExclusive(std::size_t core_index) = 0;
++    // Only standalone AOT handles the serialized ordinary-store path.
++    virtual bool StoreOrdinary(VAddr, u32, u64) { return false; }
+ 
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -726,8 +726,8 @@
+             NoteRecompWrite(GetInteger(vaddr), sizeof(T));
+-            return stored;
+-        }
+-        return true;
+-    }
+-
+-    bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
++            return stored;
++        }
++        return false;
++    }
++
++    bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
+         u8* const ptr = GetPointerImpl(
+@@ -742,8 +742,8 @@
+             NoteRecompWrite(GetInteger(vaddr), sizeof(u128));
+-            return stored;
+-        }
+-        return true;
+-    }
+-
+-    void HandleRasterizerDownload(VAddr v_address, size_t size) {
++            return stored;
++        }
++        return false;
++    }
++
++    void HandleRasterizerDownload(VAddr v_address, size_t size) {
+         const auto* p = GetPointerImpl(
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -1155,10 +1155,12 @@
+             ReportUnmapped(self, va, size, "write");
+         }
+-        switch (size) {
+-        case 1: memory.Write8(va, static_cast<u8>(value)); break;
+-        case 2: memory.Write16(va, static_cast<u16>(value)); break;
+-        case 4: memory.Write32(va, static_cast<u32>(value)); break;
+-        default: memory.Write64(va, value); break;
+-        }
++        if (self->exclusive_monitor && self->exclusive_monitor->StoreOrdinary(va, size, value))
++            return;
++        switch (size) {
++        case 1: memory.Write8(va, static_cast<u8>(value)); break;
++        case 2: memory.Write16(va, static_cast<u16>(value)); break;
++        case 4: memory.Write32(va, static_cast<u32>(value)); break;
++        default: memory.Write64(va, value); break;
++        }
+     }
+ 

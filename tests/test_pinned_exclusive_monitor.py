@@ -31,19 +31,28 @@ MEMORY = '''
 #include <mutex>
 namespace Core::Memory {
 class Memory {
-    std::array<u8,256> bytes{};
+    alignas(64) std::array<u8,256> bytes{};
     std::mutex lock;
     template<class T> T Read(VAddr a) {
-        std::scoped_lock g(lock); assert(a+sizeof(T)<=bytes.size());
+        a%=bytes.size(); std::scoped_lock g(lock); assert(a+sizeof(T)<=bytes.size());
         T v{}; std::memcpy(&v,bytes.data()+a,sizeof(T)); return v;
     }
     template<class T> bool Compare(VAddr a,T value,T expected) {
-        std::scoped_lock g(lock); assert(a+sizeof(T)<=bytes.size());
+        a%=bytes.size(); std::scoped_lock g(lock); assert(a+sizeof(T)<=bytes.size());
         T v{}; std::memcpy(&v,bytes.data()+a,sizeof(T));
         if(v!=expected)return false;
         std::memcpy(bytes.data()+a,&value,sizeof(T));return true;
     }
+    template<class T> void Write(VAddr a,T v) {
+        a%=bytes.size();std::scoped_lock g(lock);assert(a+sizeof(T)<=bytes.size());
+        std::memcpy(bytes.data()+a,&v,sizeof(T));
+    }
 public:
+    const u8* GetPointer(VAddr a) const{return bytes.data()+a%bytes.size();}
+    void Write8(VAddr a,u8 v){Write(a,v);}
+    void Write16(VAddr a,u16 v){Write(a,v);}
+    void Write32(VAddr a,u32 v){Write(a,v);}
+    void Write64(VAddr a,u64 v){Write(a,v);}
     u8 Read8(VAddr a){return Read<u8>(a);}
     u16 Read16(VAddr a){return Read<u16>(a);}
     u32 Read32(VAddr a){return Read<u32>(a);}
@@ -87,6 +96,18 @@ int main() {
     assert(memory.WriteExclusive64(0,13,9));
     assert(!m.ExclusiveWrite64(0,0,7));
     assert(memory.Read64(0)==13);
+    m.ExclusiveRead64(0,0);
+    assert(m.StoreOrdinary(0,8,13));
+    assert(!m.ExclusiveWrite64(0,0,7));
+    m.ExclusiveRead64(0,0);
+    assert(m.StoreOrdinary(256,8,13));
+    assert(!m.ExclusiveWrite64(0,0,7));
+    m.ExclusiveRead64(0,0);m.ExclusiveRead64(1,256);
+    assert(m.ExclusiveWrite64(1,256,13));
+    assert(!m.ExclusiveWrite64(0,0,7));
+    m.ExclusiveRead64(0,0);
+    assert(m.StoreOrdinary(64,8,0));
+    assert(m.ExclusiveWrite64(0,0,13));
     m.ExclusiveRead64(0,0);m.ExclusiveRead64(1,8);
     assert(m.ExclusiveWrite64(0,0,14));
     assert(!m.ExclusiveWrite64(1,8,7));
