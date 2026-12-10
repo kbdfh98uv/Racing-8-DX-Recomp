@@ -12,6 +12,7 @@ import unittest
 from aarch64 import decode
 from emit_c import generate
 from test_emit_c import Context,U64,image
+from test_fp_conversion_rounding import integer_fp_reference
 
 
 def fmov_lanes(imm):
@@ -91,16 +92,18 @@ class SimdConversionTests(unittest.TestCase):
                     n=16//lane
                     for i in range(len(samples)):
                         values=[samples[(i+j)%len(samples)] for j in range(n)]
-                        # Alternate a rejected FPCR case with a supported default case.
-                        for fpcr in (0,1<<22):
+                        # Exercise all four rounding modes and a rejected FZ mode.
+                        for fpcr in (0,1<<22,2<<22,3<<22,1<<24):
                             c=ctx(off,fpcr)
                             c.vreg[rd][:]=(0x0123456789abcdef,0xfedcba9876543210)
                             raw=struct.pack('<'+ifmt*n,*values)
                             c.vreg[rn][:]=struct.unpack('<2Q',raw)
                             active=values[:total//lane]
-                            z=struct.pack('<'+ffmt*len(active),*active)
-                            inexact=any(int(x)!=y for x,y in zip(struct.unpack('<'+ffmt*len(active),z),active))
-                            want=struct.pack('<2Q',*c.vreg[rd]) if fpcr else z.ljust(16,b'\0')
-                            flags=c.fpsr|(16 if inexact and not fpcr else 0)
-                            verify(c,off,rd,want,flags,2 if fpcr else 0,fpcr)
+                            rejected=bool(fpcr&(1<<24))
+                            ref=[integer_fp_reference(x,width,(fpcr>>22)&3) for x in active]
+                            z=b''.join(bits.to_bytes(lane,'little') for bits,_ in ref)
+                            inexact=any(flag for _,flag in ref)
+                            want=struct.pack('<2Q',*c.vreg[rd]) if rejected else z.ljust(16,b'\0')
+                            flags=c.fpsr|(16 if inexact and not rejected else 0)
+                            verify(c,off,rd,want,flags,2 if rejected else 0,fpcr)
                             if rd!=rn:self.assertEqual(struct.pack('<2Q',*c.vreg[rn]),raw)

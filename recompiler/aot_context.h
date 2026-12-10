@@ -1040,10 +1040,10 @@ static inline int aot_fp_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned 
     aot_fp_write(c,rd,width,value);
     return 1;
 }
-/* Integer to IEEE binary32/binary64, default FPCR round-to-nearest-even.
+/* Integer to IEEE binary32/binary64, all four FPCR rounding modes.
  * Compute the exact rounded bits from integer magnitude: no double rounding,
  * signed overflow, host FP mode change, or host FP exception leakage. */
-static inline uint64_t aot_int_to_fp_bits(uint64_t x,unsigned iw,unsigned fw,int is_signed,uint64_t*fpsr) {
+static inline uint64_t aot_int_to_fp_bits(uint64_t x,unsigned iw,unsigned fw,int is_signed,unsigned rm,uint64_t*fpsr) {
     uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
     x&=mask;
     const int neg=is_signed&&((x>>(iw-1))&1);
@@ -1059,7 +1059,8 @@ static inline uint64_t aot_int_to_fp_bits(uint64_t x,unsigned iw,unsigned fw,int
         const uint64_t halfway=UINT64_C(1)<<(shift-1);
         significand=magnitude>>shift;
         if(remainder)*fpsr|=UINT64_C(1)<<4; /* IXC */
-        if(remainder>halfway||(remainder==halfway&&(significand&1)))++significand;
+        if(rm==0 ? (remainder>halfway||(remainder==halfway&&(significand&1))) :
+           (remainder && ((rm==1&&!neg)||(rm==2&&neg))))++significand;
         if(significand==(UINT64_C(1)<<(frac+1))){significand>>=1;++exponent;}
     }
     return ((uint64_t)neg<<(fw-1))|
@@ -1067,17 +1068,18 @@ static inline uint64_t aot_int_to_fp_bits(uint64_t x,unsigned iw,unsigned fw,int
         (significand&((UINT64_C(1)<<frac)-1));
 }
 static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned iw,unsigned fw,int is_signed) {
-    if(c->fpcr){c->halted=2;return 0;}
-    aot_fp_write(c,rd,fw,aot_int_to_fp_bits(x,iw,fw,is_signed,&c->fpsr));
+    if(c->fpcr&~(UINT64_C(3)<<22)){c->halted=2;return 0;}
+    aot_fp_write(c,rd,fw,aot_int_to_fp_bits(x,iw,fw,is_signed,(unsigned)(c->fpcr>>22)&3,&c->fpsr));
     return 1;
 }
 static inline int aot_vec_scvtf(GuestContext*c,unsigned rd,unsigned rn,unsigned width,unsigned total) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~(UINT64_C(3)<<22)){c->halted=2;return 0;}
+    const unsigned rm=(unsigned)(c->fpcr>>22)&3;
     uint64_t result[2]={0,0},flags=c->fpsr;
     const unsigned bytes=width/8;
     for(unsigned i=0;i<total/bytes;++i){
         const uint64_t x=aot_lane(c->vreg[rn],bytes,i);
-        aot_set_lane(result,bytes,i,aot_int_to_fp_bits(x,width,width,1,&flags));
+        aot_set_lane(result,bytes,i,aot_int_to_fp_bits(x,width,width,1,rm,&flags));
     }
     memcpy(c->vreg[rd],result,16);c->fpsr=flags;
     return 1;

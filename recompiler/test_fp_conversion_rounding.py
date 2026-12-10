@@ -12,6 +12,22 @@ from aarch64 import decode
 from emit_c import generate
 from test_emit_c import Context,U64,image
 
+def integer_fp_reference(n,width,rm):
+    """Use exact integer distances to neighboring host-rounded candidates."""
+    fmt,ufmt=('f','I') if width==32 else ('d','Q')
+    mag=abs(n)
+    candidate=struct.unpack('<'+ufmt,struct.pack('<'+fmt,float(mag)))[0]
+    choices=[i for i in (candidate-1,candidate,candidate+1) if i>=0]
+    # Compare the actual floating-point value for zero and its subnormal neighbor.
+    def exact(i):return Fraction(struct.unpack('<'+fmt,struct.pack('<'+ufmt,i))[0])
+    if rm==0:
+        chosen=min(choices,key=lambda i:(abs(exact(i)-mag),i&1))
+    elif (rm==1 and n>=0) or (rm==2 and n<0):
+        chosen=min(i for i in choices if exact(i)>=mag)
+    else:
+        chosen=max(i for i in choices if exact(i)<=mag)
+    return chosen|((n<0)<<(width-1)),16 if exact(chosen)!=mag else 0
+
 class FpConversionRoundingTests(unittest.TestCase):
     def test_all_scalar_rounding_modes(self):
         bases=(0x1e200000,0x1e240000,0x1e280000,0x1e300000,0x1e380000)
@@ -129,17 +145,14 @@ class FpConversionRoundingTests(unittest.TestCase):
                         c.vreg[rn][:]=((0x8877aa55<<32)|raw if width==32 else raw,0xdeadcafe)
                         src=tuple(c.vreg[rn]);c.x[31]=0x11223344;c.n=1;c.c=1;c.fpsr=flags
                         num=raw-(1<<width) if signed and raw>>(width-1) else raw
-                        # binary32 inputs fit exactly in Python binary64 first;
-                        # binary64 cases are rounded only once by int-to-float.
-                        packed=struct.pack(fmt,float(num))
-                        expected=int.from_bytes(packed,'little')
-                        inexact=16 if int(struct.unpack(fmt,packed)[0])!=num else 0
+                        rm=raw&3;c.fpcr=rm<<22
+                        expected,inexact=integer_fp_reference(num,width,rm)
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
                                          (0,0x10004+off,(expected,0),flags|inexact))
                         self.assertEqual((c.x[31],c.n,c.z,c.c,c.v),(0x11223344,1,0,1,0))
                         if rd!=rn:self.assertEqual(tuple(c.vreg[rn]),src)
-                    for mode in (1<<22,1<<24,1<<25,1<<12):
+                    for mode in (1<<24,1<<25,1<<12):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.fpcr=mode;c.fpsr=flags;c.vreg[rn][:]=(0xffff,0x1234)
                         if rd!=rn:c.vreg[rd][:]=(0xaabb,0x3344)
