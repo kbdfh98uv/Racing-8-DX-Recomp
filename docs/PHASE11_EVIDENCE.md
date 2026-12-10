@@ -66,3 +66,7 @@ Memory CAS now returns false when no backing pointer exists. Standalone monitor 
 ### Exclusive mapping lifetime and host fault transport
 
 The authoritative AddressSpace now validates the exact aligned exclusive access and holds its mapping mutex through the monitor operation, eliminating the prior check-then-remap window during each access. Mapped normal-memory access is separated from translation, permission, alignment and host rejection. Aligned guest faults that reach the native exclusive callbacks are queued with exact guest PC, instruction word and address through the existing terminal mailbox; SE1 module operations 1–7 remain unchanged. Added mapping and mailbox tests and a real-engine unmapped LDXR fixture. Generated misalignment checks still stop before the host callback; ordinary LDAR/STLR and external raw-pointer/device writers are not yet fully certified. Exact CI pending.
+
+### Reservation lifetime across mapping ABA
+
+Every authoritative mapping metadata mutation increments a saturating epoch under the same AddressSpace mutex. The exclusive callback captures it on load and consumes it on store; a changed or saturated epoch clears the local monitor before the CAS. This conservatively allows spurious failure after unrelated mapping changes, but does not accept a stale reservation after permission or mapping ABA. Added permission ABA regression. The epoch is not a substitute for ordinary/device write invalidation. Exact CI pending.

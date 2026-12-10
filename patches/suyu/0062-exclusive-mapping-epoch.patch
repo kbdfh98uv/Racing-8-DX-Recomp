@@ -1,0 +1,110 @@
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -1100,51 +1100,56 @@
+-    // Hold the authoritative mapping across the actual monitor operation.
+-    // A host fault is a distinct terminal guest event, not an unhandled opcode.
+-    template<class Access>
+-    static bool PerformExclusive(Impl* self, u64 va, u32 size, bool write, Access&& access) {
+-        if (!self->exclusive_monitor || !self->owner_process ||
+-            (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)) {
+-            self->ctx.halted = 2;
+-            return false;
+-        }
+-        auto& memory = self->owner_process->GetMemory();
+-        if (!Kernel::NativeGame::OnGameThread()) {
+-            if ((va & (size - 1)) || va >= EventHost::Limit ||
+-                size > EventHost::Limit - va ||
+-                !memory.IsValidVirtualAddressRange(va, size)) {
+-                self->ctx.halted = 2;
+-                return false;
+-            }
+-            access();
+-            return true;
+-        }
+-        auto* space = Kernel::NativeGame::Memory();
+-        if (!space) {
+-            self->ctx.halted = 2;
+-            return false;
+-        }
+-        using R = KartRuntime::AddressSpace::ExclusiveAccessResult;
+-        const auto result = space->WithExclusiveAccess(va, size, write, [&](u64 address, u64) {
+-            if (!memory.IsValidVirtualAddressRange(address, size)) return false;
+-            access();
+-            return true;
+-        });
+-        if (result == R::Completed) return true;
+-        self->exclusive_monitor->ClearExclusive(self->core_index);
+-        if (result != R::Rejected && memory.IsValidVirtualAddressRange(self->ctx.pc, 4)) {
+-            const auto kind = result == R::TranslationFault ? EventHost::FaultKind::Translation :
+-                              result == R::PermissionFault ? EventHost::FaultKind::Permission :
+-                              EventHost::FaultKind::Alignment;
+-            const auto op = write ? EventHost::Operation::ExclusiveStore :
+-                                    EventHost::Operation::ExclusiveLoad;
+-            const auto status = self->system_events.RecordExclusiveFault(
+-                kind, op, self->ctx.pc, memory.Read32(self->ctx.pc), va);
+-            if (status == EventHost::Status::FaultQueued) {
+-                self->ctx.halted = EventHost::FaultHalt;
+-                return false;
+-            }
+-        }
+-        self->ctx.halted = 2;
+-        return false;
+-    }
+-
++    // Hold the authoritative mapping across the actual monitor operation.
++    // A host fault is a distinct terminal guest event, not an unhandled opcode.
++    u64 exclusive_mapping_epoch{};
++    template<class Access>
++    static bool PerformExclusive(Impl* self, u64 va, u32 size, bool write, Access&& access) {
++        if (!self->exclusive_monitor || !self->owner_process ||
++            (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        auto& memory = self->owner_process->GetMemory();
++        if (!Kernel::NativeGame::OnGameThread()) {
++            if ((va & (size - 1)) || va >= EventHost::Limit ||
++                size > EventHost::Limit - va ||
++                !memory.IsValidVirtualAddressRange(va, size)) {
++                self->ctx.halted = 2;
++                return false;
++            }
++            access();
++            return true;
++        }
++        auto* space = Kernel::NativeGame::Memory();
++        if (!space) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        using R = KartRuntime::AddressSpace::ExclusiveAccessResult;
++        const auto result = space->WithExclusiveAccess(va, size, write, [&](u64 address, u64, u64 epoch) {
++            if (!memory.IsValidVirtualAddressRange(address, size)) return false;
++            if (write && (self->exclusive_mapping_epoch != epoch || epoch == UINT64_MAX))
++                self->exclusive_monitor->ClearExclusive(self->core_index);
++            access();
++            self->exclusive_mapping_epoch = write ? 0 : epoch;
++            return true;
++        });
++        if (result == R::Completed) return true;
++        self->exclusive_mapping_epoch = 0;
++        self->exclusive_monitor->ClearExclusive(self->core_index);
++        if (result != R::Rejected && memory.IsValidVirtualAddressRange(self->ctx.pc, 4)) {
++            const auto kind = result == R::TranslationFault ? EventHost::FaultKind::Translation :
++                              result == R::PermissionFault ? EventHost::FaultKind::Permission :
++                              EventHost::FaultKind::Alignment;
++            const auto op = write ? EventHost::Operation::ExclusiveStore :
++                                    EventHost::Operation::ExclusiveLoad;
++            const auto status = self->system_events.RecordExclusiveFault(
++                kind, op, self->ctx.pc, memory.Read32(self->ctx.pc), va);
++            if (status == EventHost::Status::FaultQueued) {
++                self->ctx.halted = EventHost::FaultHalt;
++                return false;
++            }
++        }
++        self->ctx.halted = 2;
++        return false;
++    }
++
+     static u64 HostExclusiveLoad(void* user, u64 va, u32 size) {

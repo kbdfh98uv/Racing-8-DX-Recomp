@@ -439,7 +439,7 @@ public:
         if(!(b.perm&perm))return R::PermissionFault;
         const auto offset=addr-it->first;
         if(size>b.size||offset>b.size-size||b.phys>UINT64_MAX-offset)return R::Rejected;
-        return access(addr,b.phys+offset)?R::Completed:R::Rejected;
+        return access(addr,b.phys+offset,mapping_epoch)?R::Completed:R::Rejected;
     }
     /// The physical offset behind a guest address (nullopt when not mapped).
     std::optional<uint64_t> PhysicalOf(uint64_t addr) {
@@ -515,6 +515,7 @@ private:
     }
     template <typename F>
     void Modify(uint64_t addr, uint64_t size, F&& f) {
+        AdvanceMappingEpoch();
         SplitAt(addr);
         SplitAt(addr + size);
         for (auto it = blocks.find(addr); it != blocks.end() && it->first < addr + size; ++it) f(it->second);
@@ -522,6 +523,7 @@ private:
     }
     /// Replaces [addr, addr+size) with one block (no phys meaning for Free).
     void Set(uint64_t addr, uint64_t size, Block b) {
+        AdvanceMappingEpoch();
         SplitAt(addr);
         SplitAt(addr + size);
         for (auto it = blocks.find(addr); it != blocks.end() && it->first < addr + size;) it = blocks.erase(it);
@@ -569,6 +571,10 @@ private:
         }
     }
 
+    // Conservative process-wide mapping epoch; changes are rare relative to
+    // ordinary loads/stores. Saturation permanently invalidates reservations.
+    void AdvanceMappingEpoch() { if(mapping_epoch!=UINT64_MAX)++mapping_epoch; }
+    uint64_t mapping_epoch=1;
     Layout layout;
     Backend& backend;
     PhysicalAllocator& physical;

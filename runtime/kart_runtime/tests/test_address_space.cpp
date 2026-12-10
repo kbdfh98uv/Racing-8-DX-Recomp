@@ -101,8 +101,9 @@ int main() {
     const auto expected_physical=as.PhysicalOf(0x8000'0040);
     assert(expected_physical);
     unsigned exclusive_calls=0;
-    auto exclusive=[&](uint64_t va,uint64_t pa){
-        ++exclusive_calls;assert(va==0x8000'0040&&pa==*expected_physical);return true;
+    uint64_t epoch=0;
+    auto exclusive=[&](uint64_t va,uint64_t pa,uint64_t current_epoch){
+        ++exclusive_calls;assert(va==0x8000'0040&&pa==*expected_physical);epoch=current_epoch;return true;
     };
     assert(as.WithExclusiveAccess(0x8000'0041,8,false,exclusive)==X::AlignmentFault);
     assert(as.WithExclusiveAccess(0x8000'0040,3,false,exclusive)==X::Rejected);
@@ -111,7 +112,14 @@ int main() {
     assert(as.WithExclusiveAccess(0x8000'0040,8,true,exclusive)==X::PermissionFault);
     assert(!exclusive_calls);
     assert(as.WithExclusiveAccess(0x8000'0040,8,false,exclusive)==X::Completed);
-    assert(exclusive_calls==1);
+    assert(exclusive_calls==1&&epoch);
+    const auto old_epoch=epoch;
+    // Permission ABA must invalidate an outstanding reservation even if VA,
+    // PA and permission have all returned to their original values.
+    assert(as.SetProcessPermission(0x8000'0000,0x10000,MemPerm::Read)==0);
+    assert(as.SetProcessPermission(0x8000'0000,0x10000,MemPerm::ReadExecute)==0);
+    assert(as.WithExclusiveAccess(0x8000'0040,8,false,exclusive)==X::Completed);
+    assert(epoch>old_epoch&&exclusive_calls==2);
     assert(as.WithExclusiveAccess(0x8001'0000,8,true,[](auto...){return true;})==X::Completed);
     assert(as.WithExclusiveAccess(0x8001'0000,8,true,[](auto...){return false;})==X::Rejected);
     std::printf("code: mapped, queried, overlap refused\n");
