@@ -1,0 +1,156 @@
+diff --git a/src/core/arm/recomp/recomp_image_features.h b/src/core/arm/recomp/recomp_image_features.h
+--- a/src/core/arm/recomp/recomp_image_features.h
++++ b/src/core/arm/recomp/recomp_image_features.h
+@@ -22,5 +22,6 @@
+ //   bit 5 (0x20) CT1   negotiated guest system counter (dynamic loader only)
+ //   bit 6 (0x40) CG1   negotiated guest cache type (dynamic loader only)
+-//   bits 7-31          free
++//   bit 7 (0x80) SE1   native system events and precise guest faults (dynamic loader)
++//   bits 8-31          free
+ //
+ // Deliberately dependency-free so tests/recompiler_smoke can include it.
+@@ -34,3 +35,4 @@
+ inline constexpr std::uint32_t Counter1 = 1u << 5;
+ inline constexpr std::uint32_t CacheGeometry1 = 1u << 6;
++inline constexpr std::uint32_t SystemEvents1 = 1u << 7;
+ // Cortex-A57 MPCore TRM DDI 0488F, 4.3.26; matches the pinned guest CPU model.
+diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/kart_static_recomp.cpp
+--- a/src/frontend_common/kart_static_recomp.cpp
++++ b/src/frontend_common/kart_static_recomp.cpp
+@@ -172,4 +172,5 @@
+             constexpr u32 supported = Core::RecompImageFeature::kHostSupported |
+                                       Core::RecompImageFeature::Counter1 |
+-                                      Core::RecompImageFeature::CacheGeometry1;
++                                      Core::RecompImageFeature::CacheGeometry1 |
++                                      Core::RecompImageFeature::SystemEvents1;
+             if (const u32 unknown = Core::RecompImageFeature::Unsupported(required, supported)) {
+@@ -194,2 +195,11 @@
++            if (required & Core::RecompImageFeature::SystemEvents1) {
++                using Event = unsigned (*)(void*, unsigned, u64, u32, u64);
++                auto events = h.Symbol<unsigned (*)(unsigned, Event)>("recomp_image_system_events_v1");
++                if (!(required & Core::RecompImageFeature::GuardGen1) ||
++                    !events || events(1, &Core::ArmRecomp::HandleSystemEvent) != 1) {
++                    LOG_CRITICAL(Frontend, "{} refused the SE1 system event contract", file.string());
++                    return false;
++                }
++            }
+             if (required & Core::RecompImageFeature::GuardGen1) {
+                 using GuardGenFn = u32* (*)(u32, u64*, u64*, const u64**);
+diff --git a/src/core/arm/recomp/arm_recomp.h b/src/core/arm/recomp/arm_recomp.h
+--- a/src/core/arm/recomp/arm_recomp.h
++++ b/src/core/arm/recomp/arm_recomp.h
+@@ -12,2 +12,3 @@
+ #include "core/arm/arm_interface.h"
+ #include "core/arm/recomp/recomp_guard_gen.h"
++#include "kart_runtime/system_event_host.h"
+@@ -205,2 +206,4 @@
+     HaltReason RunThread(Kernel::KThread* thread) override;
++    static unsigned HandleSystemEvent(void* user, unsigned op, u64 pc, u32 word, u64 address);
++    std::optional<KartRuntime::SystemEventHost::Fault> TakeSystemFault();
+     /// kart-recomp: a runtime thread (no kernel thread) runs on this host thread; RunThread(nullptr) then runs it.
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -49,3 +49,5 @@
+ #include "core/memory.h"
++#include "core/hle/kernel/native_game.h"
++#include "video_core/gpu.h"
+ 
+ namespace Core {
+@@ -1054,2 +1056,40 @@
+ struct ArmRecomp::Impl {
++    using EventHost = KartRuntime::SystemEventHost;
++    static bool SystemBarrier(void* raw, EventHost::Operation op) noexcept {
++        auto& self = *static_cast<Impl*>(raw);
++        if (!self.owner_process || !Kernel::NativeGame::OnGameThread()) return false;
++        // The CPU's ordinary RAM is coherent; publish queued CPU writes to
++        // the existing device coherency backend before retiring DSB.
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++        if (op == EventHost::Operation::Isb) {
++            RecompGuardGen::OnInvalidateAll();
++        } else {
++            self.system.GPU().InvalidateGPUCache();
++        }
++        return true;
++    }
++    static EventHost::CacheResult SystemCache(void* raw, EventHost::Operation op,
++                                             u64 address, u64 line) noexcept {
++        auto& self = *static_cast<Impl*>(raw);
++        auto* space = Kernel::NativeGame::Memory();
++        if (!space || !self.owner_process || !Kernel::NativeGame::OnGameThread())
++            return EventHost::CacheResult::Rejected;
++        // NativeGame owns the mapping, not the legacy KProcess metadata.
++        return space->MaintainCacheLine(address, line, [&](u64 va, u64, u32, u32) {
++            auto& memory = self.owner_process->GetMemory();
++            if (!memory.IsValidVirtualAddressRange(va, EventHost::CacheLine)) return false;
++            if (op == EventHost::Operation::IcIvau) {
++                // A virtual address alone cannot prove physical alias
++                // ownership. Conservatively invalidate every native guard.
++                RecompGuardGen::OnInvalidateAll();
++                return true;
++            }
++            if (op == EventHost::Operation::DcCivac)
++                return memory.FlushDataCache(va, EventHost::CacheLine).IsSuccess();
++            if (op == EventHost::Operation::DcCvau)
++                return memory.StoreDataCache(va, EventHost::CacheLine).IsSuccess();
++            return false;
++        });
++    }
++    EventHost system_events{EventHost::Backend{this, SystemBarrier, SystemCache}};
+     Impl(System& system_, RecompLookupFn lookup_) : system{system_}, lookup{lookup_} {
+@@ -2035,5 +2077,21 @@
+ void ArmRecomp::SetNativeThreadToken(const void* token) {
+     t_native_token = token;
+ }
+ 
+-HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
++unsigned ArmRecomp::HandleSystemEvent(void* user, unsigned op, u64 pc, u32 word, u64 address) {
++    if (!user || !Kernel::NativeGame::OnGameThread()) return 0;
++    auto& self = *static_cast<Impl*>(user);
++    if (!self.owner_process || self.ctx.pc != pc || self.ctx.halted ||
++        self.ctx.pending_svc != kNoPendingSvc) return 0;
++    return static_cast<unsigned>(self.system_events.Dispatch(op, pc, word, address));
++}
++
++std::optional<KartRuntime::SystemEventHost::Fault> ArmRecomp::TakeSystemFault() {
++    if (impl->ctx.halted != KartRuntime::SystemEventHost::FaultHalt ||
++        !impl->system_events.Pending() ||
++        impl->system_events.Pending()->pc != impl->ctx.pc) return std::nullopt;
++    return impl->system_events.Take();
++}
++
++HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
++    if (impl->system_events.Pending()) return HaltReason::PrefetchAbort;
+@@ -2681,2 +2740,4 @@
++        if (impl->ctx.halted == KartRuntime::SystemEventHost::FaultHalt)
++            return HaltReason::PrefetchAbort; // NativeGame consumes the precise mailbox.
+         if (impl->ctx.halted == kHaltIcIvau) {
+             if (!g_code_guard_ready.load(std::memory_order_acquire)) {
+@@ -2756,2 +2817,3 @@
+ HaltReason ArmRecomp::StepThread(Kernel::KThread* thread) {
++    if (impl->system_events.Pending()) return HaltReason::PrefetchAbort;
+     impl->SampleDiagnostics(thread);
+@@ -2785,2 +2847,4 @@
+     block(&impl->ctx);
++    if (impl->ctx.halted == KartRuntime::SystemEventHost::FaultHalt)
++        return HaltReason::PrefetchAbort;
+     if (impl->ctx.halted == kHaltIcIvau) {
+diff --git a/src/core/hle/kernel/native_game.cpp b/src/core/hle/kernel/native_game.cpp
+--- a/src/core/hle/kernel/native_game.cpp
++++ b/src/core/hle/kernel/native_game.cpp
+@@ -84,3 +84,7 @@
+         cpu->GetContext(ctx);
+         std::memcpy(static_cast<void*>(&t.ctx), &ctx, sizeof(ctx));
++        if (auto fault = cpu->TakeSystemFault()) {
++            t.system_fault = *fault;
++            return Executor::FatalGuestException;
++        }
+         if (True(reason & Core::HaltReason::SupervisorCall)) return static_cast<int>(cpu->GetSvcNumber());
+@@ -355,2 +359,7 @@
++    cfg.on_exception = [](const GuestThread& t, const SystemEventHost::Fault& fault) {
++        LOG_CRITICAL(Kernel, "SE1 guest process exception: thread={} pc={:#x} word={:#x} kind={} op={} address={:#x}",
++                     t.id, fault.pc, fault.word, static_cast<unsigned>(fault.kind),
++                     static_cast<unsigned>(fault.operation), fault.address);
++    };
+     cfg.debug_output = [](const std::string& s) { LOG_INFO(Debug_Emulated, "game: {}", s); };
+     st->kernel = std::make_unique<GameKernel>(std::move(cfg), *st->memory, NativeServices::Runtime(kernel),
