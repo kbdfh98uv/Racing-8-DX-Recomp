@@ -8,7 +8,7 @@ import argparse
 from array import array
 import hashlib
 import json
-from itertools import islice
+from itertools import chain, islice
 from dispatch_pages import page_windows
 from pathlib import Path
 import shutil
@@ -712,8 +712,14 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
     else:
         source_stream.write('\n'.join(code)+'\n')
         code.clear()
+        body=[]
+        def flush_body():
+            if body:
+                source_stream.write('\n'.join(body)+'\n')
+                body.clear()
         def body_line(line):
-            source_stream.write(line+'\n')
+            body.append(line)
+            if len(body)>=256:flush_body()
     # Emit a compiled native function per basic block. An entry selector
     # admits every discovered PC without duplicating suffixes or decoding guest
     # instructions at runtime. The direct labels are ordinary native branches.
@@ -886,8 +892,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         body.extend(tables)
         body.extend(code)
         return '\n'.join(body)+'\n',graph
-    for line in tables:source_stream.write(line+'\n')
-    for line in code:source_stream.write(line+'\n')
+    for line in chain(tables,code):body_line(line)
+    flush_body()
     return None,graph
 
 def main():

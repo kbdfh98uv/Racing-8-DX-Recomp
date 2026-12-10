@@ -50,6 +50,26 @@ class NativeTests(unittest.TestCase):
                     if candidate:
                         self.assertIn('!candidate_cntpct||!candidate_ctr||!candidate_gg',source)
 
+    def test_streamed_source_batches_writes_without_changing_bytes(self):
+        class CountedSink(StringIO):
+            writes = 0
+            def write(self, text):
+                self.writes += 1
+                return super().write(text)
+
+        words=[0x91000421,0x14000001]*160
+        words[-1]=0xd65f03c0
+        im=image(words)
+        kwargs=dict(full_text_candidates=True,local_chains=True)
+        source,expected=generate(im,**kwargs)
+        with CountedSink() as sink:
+            retained,graph=generate(im,source_stream=sink,**kwargs)
+            self.assertIsNone(retained)
+            self.assertEqual(graph,expected)
+            self.assertEqual(sink.getvalue(),source)
+            self.assertGreater(sink.writes,2)
+            self.assertLess(sink.writes*100,source.count('\n'))
+
     def test_static_register_lowering_preserves_width_sp_zero_and_flags(self):
         from emit_c import reg,wr
         self.assertEqual(reg(31),'UINT64_C(0)')
