@@ -94,6 +94,22 @@ class Phase9TargetTests(unittest.TestCase):
             with self.subTest(pos=pos,word=hex(word)):
                 self.assertFalse(discover(make(bad))['recovered_switches'])
 
+    def test_full_text_queue_keeps_order_and_excludes_already_scanned_roots(self):
+        ret=0xd65f03c0
+        low=struct.pack('<4I',ret,0x14000001,ret,0xffffffff)
+        high=struct.pack('<3I',ret,0x14000001,ret)
+        im=Image('ELF64',0,[Segment('upper',0x100000000,high,len(high),'rx'),
+                           Segment('lower',0,low,len(low),'rx')])
+        for compact in (False,True):
+            g=discover(im,extra_roots=[0x100000000,8],max_instructions=7,
+                       full_text_candidates=True,compact_records=compact)
+            self.assertEqual(g['full_text_candidates']['added_roots'],
+                             [4,0x100000004,0x100000008])
+            self.assertEqual(g['full_text_candidates']['remaining_nonlowerable'],
+                             {'unknown-or-data':1})
+            self.assertEqual([i['pc'] for i in g['instructions']],
+                             [0,4,8,0x100000000,0x100000004,0x100000008])
+
     def test_full_text_native_entry_envelope(self):
         # Indirect entry is not statically resolved. Both supported gap
         # words get exact native entries, but unknown words remain absent.

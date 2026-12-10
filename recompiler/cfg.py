@@ -353,7 +353,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
     # Repeat reachability as new proven indirect destinations appear.
     recovered={}; recovered_tables={}; recovered_sets={}; inline_link=[]; nonreturn_cache={}; nonreturn_calls=[]
     abi_candidates={}; abi_added_roots=set(); abi_rounds=0
-    text_scanned=False; text_roots=set(); text_rejected={}
+    text_scanned=False; text_roots=[]; text_rejected={}
     def switch_targets(pc, predecessors, *, abi_candidate=False):
         def address_at(at, reg):
             return prove_address_before(at,reg,seen,predecessors,roots,relocations=relocations,
@@ -552,12 +552,16 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                         category=(ins.operands.get('encoding_class') or
                                   exception_encoding(word,guest_cpu) or 'unknown-or-data')
                         text_rejected[target]=category
-                    else:text_roots.add(target)
-            require(len(roots)+len(text_roots-roots)<=max_instructions,'CFG root budget exhausted')
-            roots.update(text_roots);leaders.update(text_roots)
-            for target in sorted(text_roots):
-                if target not in queued:
-                    queue.append(target);queued.add(target)
+                    else:text_roots.append(target)
+            # File-backed executable spans cannot overlap. The queue has
+            # drained and no recovery added edges this round, so all earlier
+            # roots are seen; the newly scanned PCs are unique and disjoint.
+            require(not queue and not queued,'full text scan requires a drained queue')
+            require(len(roots)+len(text_roots)<=max_instructions,'CFG root budget exhausted')
+            text_roots.sort()
+            queued=set(text_roots)
+            roots.update(queued);leaders.update(queued)
+            queue.extend(text_roots)
             added=bool(text_roots)
         if not added:break
     # Preserve code discovered through a withdrawn edge, but treat its
@@ -697,7 +701,7 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
         remaining=Counter(kind for pc,kind in text_rejected.items() if pc not in seen)
         slots=sum(max(0,(last-((start+3)&~3))//4+1) for start,last,_ in executable)
         require(sum(remaining.values())==slots-len(seen),'full text envelope accounting mismatch')
-        graph['full_text_candidates']=dict(aligned_slots=slots,added_roots=sorted(text_roots),
+        graph['full_text_candidates']=dict(aligned_slots=slots,added_roots=text_roots,
             remaining_nonlowerable=dict(sorted(remaining.items())),
             missing_lowerable_slots=0,provenance='decoder-supported-address-envelope-not-runtime-reachability')
     if abi_switch_roots:
