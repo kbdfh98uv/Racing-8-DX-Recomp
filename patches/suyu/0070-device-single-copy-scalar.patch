@@ -1,0 +1,54 @@
+diff --git a/src/core/device_memory_manager.inc b/src/core/device_memory_manager.inc
+--- a/src/core/device_memory_manager.inc
++++ b/src/core/device_memory_manager.inc
+@@ -369,8 +369,12 @@
+     T* ptr = GetPointer<T>(address);
+     if (!ptr) [[unlikely]] {
+         return;
+     }
+     auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+-    std::memcpy(ptr, &value, sizeof(T));
+-    journal.RecordWrite(ptr, sizeof(T));
++    if constexpr (KartRuntime::ReservationJournal::AtomicScalar<T>) {
++        journal.StoreScalar(ptr, value);
++    } else {
++        std::memcpy(ptr, &value, sizeof(T));
++        journal.RecordWrite(ptr, sizeof(T));
++    }
+ }
+@@ -382,6 +386,10 @@
+     if (!ptr) [[unlikely]] {
+         return result;
+     }
+-    std::memcpy(&result, ptr, sizeof(T));
+-    return result;
++    if constexpr (KartRuntime::ReservationJournal::AtomicScalar<T>) {
++        return KartRuntime::ReservationJournal::LoadScalar<T>(ptr);
++    } else {
++        std::memcpy(&result, ptr, sizeof(T));
++        return result;
++    }
+ }
+diff --git a/src/video_core/memory_manager.cpp b/src/video_core/memory_manager.cpp
+--- a/src/video_core/memory_manager.cpp
++++ b/src/video_core/memory_manager.cpp
+@@ -248,9 +248,7 @@
+ template <typename T>
+ T MemoryManager::Read(GPUVAddr addr) const {
+     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
+         // NOTE: Avoid adding any extra logic to this fast-path block
+-        T value;
+-        std::memcpy(&value, page_pointer, sizeof(T));
+-        return value;
++        return KartRuntime::ReservationJournal::LoadScalar<T>(page_pointer);
+     }
+ 
+@@ -264,7 +262,6 @@
+     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
+         // NOTE: Avoid adding any extra logic to this fast-path block
+         auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+-        std::memcpy(page_pointer, &data, sizeof(T));
+-        journal.RecordWrite(page_pointer, sizeof(T));
++        journal.StoreScalar(page_pointer, data);
+         return;
+     }

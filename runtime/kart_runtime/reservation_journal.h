@@ -39,6 +39,25 @@ class ReservationJournal final {
     }
     static void Bump(uint64_t& value) noexcept { if(value!=Saturated)++value; }
 public:
+    // Device and CPU scalar observers share the same single-copy atomic
+    // representation for naturally aligned unsigned machine words. Unaligned
+    // normal-memory accesses have only byte granularity; mapping and range
+    // validation are the caller's responsibility.
+    template<class T> static constexpr bool AtomicScalar =
+        std::is_integral_v<T> && std::is_unsigned_v<T> && !std::is_same_v<T,bool> &&
+        (sizeof(T)==1 || sizeof(T)==2 || sizeof(T)==4 || sizeof(T)==8);
+    template<class T> [[nodiscard]] static T LoadScalar(const void* pointer) noexcept {
+        static_assert(AtomicScalar<T>);
+        static_assert(std::atomic_ref<T>::is_always_lock_free);
+        if(reinterpret_cast<uintptr_t>(pointer)%std::atomic_ref<T>::required_alignment==0){
+            return std::atomic_ref<T>(*const_cast<T*>(static_cast<const T*>(pointer))).load(std::memory_order_relaxed);
+        }
+        std::array<unsigned char,sizeof(T)> bytes{};
+        auto* src=const_cast<unsigned char*>(static_cast<const unsigned char*>(pointer));
+        for(size_t i=0;i<sizeof(T);++i)
+            bytes[i]=std::atomic_ref<unsigned char>(src[i]).load(std::memory_order_relaxed);
+        return std::bit_cast<T>(bytes);
+    }
     struct Stamp { uint64_t global=0, version=0; uintptr_t key=0; };
     class Guard final {
         ReservationJournal& journal_;
@@ -58,7 +77,7 @@ public:
         // actual store and its invalidation in the same transaction. The
         // caller owns pointer lifetime; no rasterizer callbacks under lock.
         template<class T> void StoreScalar(void* pointer,T value) noexcept {
-            static_assert(std::is_unsigned_v<T> && std::is_integral_v<T> && sizeof(T)<=8);
+            static_assert(AtomicScalar<T>);
             static_assert(std::atomic_ref<T>::is_always_lock_free);
             if(reinterpret_cast<uintptr_t>(pointer)%std::atomic_ref<T>::required_alignment==0){
                 std::atomic_ref<T>(*static_cast<T*>(pointer)).store(value,std::memory_order_relaxed);
