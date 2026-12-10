@@ -22,6 +22,7 @@ from root_index import read_root_index
 from dossier_cfg import audit_catalog
 from phase9_evidence import unknown_classification, initial_pointer_tables, structural_text_evidence
 from native_entry_map import entry_map, map_summary
+from negligence import selected_plan
 from unwind_roots import embedded_root_inventory, unwind_inventory
 from relocation_roots import collect as collect_relocation_roots
 from recover_targets import RelocationIndex
@@ -361,7 +362,7 @@ def annotate_unknown_context(graph, ranges, relocations):
             if len(sample)<8:sample.append(dict(pc=pc,read_width=width,byte_offset=target-start))
 
 
-def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False, dossier=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
+def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=False, root_index=None, root_policy='fde', strict_cfg=False, relocation_roots=None, skip_metadata_entry=False, *, guest_cpu=None, embedded_landing_pads=False, embedded_roots=False, dossier=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, negligence_catalog=None, negligence_profile=None):
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
     require(not embedded_landing_pads or root_index is not None,
@@ -374,6 +375,9 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
     use_pads=embedded_landing_pads or embedded_roots
     exefs=Path(exefs)
     require(exefs.is_dir(),'expected ExeFS directory')
+    negligence=selected_plan(negligence_catalog,negligence_profile,exefs)
+    require(negligence is None or (root_index is None and dossier is None),'NEGLIGENCE requires fresh analysis, not original external roots/dossier')
+    if negligence is not None:check_relocations=True
     require(max_instructions>0,'invalid instruction budget')
     require((exefs/'main').exists() or (exefs/'main').is_symlink(),'missing main NSO')
     seed_roots={}; seed_digests={}; seed_counts=None
@@ -394,6 +398,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 require(seed_digests.get(name)==digest,'module changed since relocation root preflight')
             im=parse(raw)
             require(im.kind=='NSO0','expected NSO0')
+            if negligence is not None:negligence.apply(name,raw,im)
             if check_relocations and relocation_error is None:
                 mapped_bytes+=sum(s.memsz for s in im.segments)
                 if mapped_bytes>LIMIT:
@@ -524,6 +529,7 @@ def audit(exefs, max_instructions=DEFAULT_MAX_INSTRUCTIONS, check_relocations=Fa
                 unsupported_word_counts=dict(words),coverage_complete=False,
                 production_ready=False,strict_cfg=strict_cfg,skip_metadata_entry=skip_metadata_entry,
                 missing_static_targets=sum(m.get('missing_static_targets',0) for m in modules))
+    if negligence is not None:report['negligence']=negligence.manifest
     if guest_cpu is not None:report['guest_cpu']=guest_cpu
     if use_pads:report['embedded_landing_pads']=True
     if embedded_roots:report['embedded_roots']=True
@@ -584,6 +590,8 @@ def main():
     p.add_argument('--abi-switch-roots',action='store_true',help='seed independent candidate switch entries under an AAPCS64 hypothesis; never certify those edges')
     p.add_argument('--full-text-candidates',action='store_true',help='cover all decoder-supported aligned text addresses as independent candidates, not certified runtime edges')
     p.add_argument('--hosted-system',action='store_true',help='experimental coherent RAM and terminal undefined-instruction model; not production')
+    p.add_argument('--negligence-catalog',type=Path,help='private NEGLIGENCE catalog JSON or integration ZIP')
+    p.add_argument('--negligence-profile',help='one explicit NEGLIGENCE profile or alias')
     a=p.parse_args()
     if a.dossier and not a.embedded_roots:p.error('--dossier requires --embedded-roots')
     if a.relocation_roots and not a.relocations:p.error('--relocation-roots requires --relocations')
@@ -591,7 +599,7 @@ def main():
     if a.embedded_landing_pads and a.root_index is None:p.error('--embedded-landing-pads requires --root-index')
     try:
         result=audit(a.exefs,a.max_instructions,a.relocations,a.root_index,a.root_policy,a.strict_cfg,a.relocation_roots,a.skip_metadata_entry,guest_cpu=a.guest_cpu,
-                     embedded_landing_pads=a.embedded_landing_pads,embedded_roots=a.embedded_roots,dossier=a.dossier,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system)
+                     embedded_landing_pads=a.embedded_landing_pads,embedded_roots=a.embedded_roots,dossier=a.dossier,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,negligence_catalog=a.negligence_catalog,negligence_profile=a.negligence_profile)
         write_report(result,sys.stdout)
         return 2 if result['modules_error'] else 1 if result['modules_blocked'] or result.get('relocation_preflight',{}).get('status')=='blocked' else 0
     except (OSError,ImageError) as exc:p.exit(2,f'audit: {exc}\n')

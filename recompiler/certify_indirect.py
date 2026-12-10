@@ -206,6 +206,7 @@ def main():
         mpath=a.bundle/'bundle.experimental.json'
         require(mpath.is_file() and not mpath.is_symlink() and mpath.stat().st_size<=1<<20,'invalid experimental manifest')
         manifest=json.loads(mpath.read_text())
+        require('negligence' not in report and 'negligence' not in manifest,'pristine phase 09 certificate does not cover NEGLIGENCE variants')
         require(manifest.get('format')=='kart-experimental-aot-1' and manifest.get('hosted_system') is True and manifest.get('full_text_candidates') is True and manifest.get('engine_compatible') is False and manifest.get('coverage_complete') is False,'expected experimental hosted full-text bundle')
         modules=report['modules'];records=manifest['modules'];names=[m['name'] for m in modules]
         require(names==[m['name'] for m in records]==[n for n in NAMES if (a.exefs/n).exists()] and 'main' in names,'module set mismatch')

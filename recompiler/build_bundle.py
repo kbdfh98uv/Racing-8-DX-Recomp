@@ -20,6 +20,7 @@ from relocation_roots import roots_from_plan
 from root_index import read_root_index
 from unwind_roots import embedded_root_inventory
 from native_entry_map import entry_map
+from negligence import selected_plan
 from compile_units import compile_split, MIN_UNIT, MAX_UNIT
 
 NAMES=('rtld','main',*(f'subsdk{i}' for i in range(10)),'sdk')
@@ -43,7 +44,7 @@ def read_module(path):
 def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
           candidate=None, profile='portable', root_index=None,
           max_instructions=DEFAULT_MAX_INSTRUCTIONS, relocation_roots=None, guest_cpu=None,
-          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1, certification_build=False, relative_entries=False, split_linker=None):
+          embedded_roots=False, abi_switch_roots=False, full_text_candidates=False, hosted_system=False, unit_source_bytes=0, compile_jobs=1, certification_build=False, relative_entries=False, split_linker=None, negligence_catalog=None, negligence_profile=None):
     require(type(max_instructions) is int and max_instructions>0,'invalid instruction budget')
     require(guest_cpu is None or guest_cpu in GUEST_CTR_EL0,'unknown guest CPU profile')
     require(not hosted_system or guest_cpu=='cortex-a57','hosted system requires Cortex-A57 profile')
@@ -77,6 +78,9 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             require(src.stat().st_size<=LIMIT,f'module too large: {name}')
             sources.append((name,src))
     require(set(roots).issubset({n for n,_ in sources}),'root supplied for absent module')
+    negligence=selected_plan(negligence_catalog,negligence_profile,exefs)
+    require(negligence is None or (candidate is None and root_index is None),'NEGLIGENCE requires experimental embedded analysis, not production or external roots')
+    if negligence is not None:validate_relocations=True
     candidate_payload=None
     candidate_features=CANDIDATE_BASE_FEATURES
     if candidate is not None:
@@ -102,6 +106,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             validated_hashes[name]=hashlib.sha256(raw).hexdigest()
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
+            if negligence is not None:negligence.apply(name,raw,im)
             if root_index is not None:
                 indexed_roots[name],index_reports[name]=read_root_index(root_index,name,raw,im,'fde')
             if embedded_roots:
@@ -150,6 +155,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
                 require(input_hash==validated_hashes[name],f'input changed after {preflight} preflight: {name}')
             im=parse(raw)
             require(im.kind=='NSO0',f'expected NSO0 for {name}')
+            if negligence is not None:negligence.apply(name,raw,im)
             seeds=roots.get(name,())
             if root_index is not None or embedded_roots or relocation_roots is not None:
                 seeds=sorted(set(seeds).union(indexed_roots.get(name,()),initial_roots.get(name,())))
@@ -195,6 +201,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
         manifest=dict(format='kart-experimental-aot-1',guest_context_abi=6,
                       engine_compatible=False,coverage_complete=False,
                       compiler_target=triple,compiler_flags=flags,compiler_profile=profile,modules=entries)
+        if negligence is not None:manifest['negligence']=negligence.manifest
         if guest_cpu is not None:manifest['guest_cpu']=guest_cpu
         if embedded_roots:manifest['embedded_roots']=True
         if abi_switch_roots:manifest['abi_switch_roots']=True
@@ -248,6 +255,8 @@ def main():
     p.add_argument('--certification-build',action='store_true',help='experimental hosted split binary verification with -O0, not a performance build')
     p.add_argument('--relative-entries',action='store_true',help='split ELF signed PC-relative table entries; link fails if out of range')
     p.add_argument('--split-linker',choices=('lld',),help='explicit linker for experimental split builds')
+    p.add_argument('--negligence-catalog',type=Path,help='private NEGLIGENCE catalog JSON or integration ZIP')
+    p.add_argument('--negligence-profile',help='one explicit profile name or alias (visual-fix, clay, ultimate-rc1, microlod-rc2, ultra-low)')
     a=p.parse_args()
     try:
         roots={}
@@ -265,7 +274,7 @@ def main():
                     'candidate options require --candidate')
         manifest=build(a.exefs,a.out,a.cc,roots,a.validate_relocations,candidate=candidate,profile=a.profile,
                        root_index=a.root_index,max_instructions=a.max_instructions,
-                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs,certification_build=a.certification_build,relative_entries=a.relative_entries,split_linker=a.split_linker)
+                       relocation_roots=a.relocation_roots,guest_cpu=a.guest_cpu,embedded_roots=a.embedded_roots,abi_switch_roots=a.abi_switch_roots,full_text_candidates=a.full_text_candidates,hosted_system=a.hosted_system,unit_source_bytes=a.unit_source_bytes,compile_jobs=a.compile_jobs,certification_build=a.certification_build,relative_entries=a.relative_entries,split_linker=a.split_linker,negligence_catalog=a.negligence_catalog,negligence_profile=a.negligence_profile)
         print(json.dumps(manifest,sort_keys=True,indent=2))
     except (OSError,ValueError,subprocess.SubprocessError) as exc:
         p.exit(2,f'build bundle: {exc}\n')

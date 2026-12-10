@@ -14,6 +14,7 @@ from build_bundle import NAMES, digest, read_module
 from inspect_image import parse, require, LIMIT, ImageError, U64
 from relocate import prepare
 from native_entry_map import validated_parts, verify_lookup
+from negligence import selected_plan
 
 U64T=C.c_uint64
 P=C.c_void_p
@@ -54,7 +55,7 @@ def bind(lib,name,restype,args):
     f=getattr(lib,name);f.restype=restype;f.argtypes=args;return f
 
 class Bundle:
-    def __init__(self,exefs,bundle,runner,base=0x10000,heap_capacity=0,stack_size=0x10000,romfs=None):
+    def __init__(self,exefs,bundle,runner,base=0x10000,heap_capacity=0,stack_size=0x10000,romfs=None,negligence_catalog=None):
         exefs=Path(exefs).resolve(strict=True);bundle=Path(bundle).resolve(strict=True)
         manifest_path=bundle/'bundle.experimental.json'
         require(manifest_path.is_file() and not manifest_path.is_symlink() and
@@ -63,6 +64,11 @@ class Bundle:
         require(manifest['format']=='kart-experimental-aot-1' and manifest['guest_context_abi']==6
                 and manifest['engine_compatible'] is False and manifest['coverage_complete'] is False,
                 'wrong experimental manifest')
+        mod=manifest.get('negligence')
+        require(('negligence' in manifest)==(negligence_catalog is not None),'NEGLIGENCE bundle requires matching private catalog (unmodified bundles reject it)')
+        require(mod is None or isinstance(mod,dict),'invalid NEGLIGENCE manifest')
+        negligence=selected_plan(negligence_catalog,mod.get('profile') if mod else None,exefs)
+        if negligence is not None:require(negligence.manifest==mod,'NEGLIGENCE bundle profile/catalog mismatch')
         records=manifest['modules']; names=[m['name'] for m in records]
         require(names==[n for n in NAMES if (exefs/n).exists() or (exefs/n).is_symlink()] and 'main' in names,'module set/order mismatch')
         images=[];paths=[];mapped=0;entry_maps=[]
@@ -73,6 +79,7 @@ class Bundle:
             raw=read_module(src)
             require(hashlib.sha256(raw).hexdigest()==record['input_sha256'],f'input changed: {name}')
             im=parse(raw);require(im.kind=='NSO0' and record['entry']==im.entry,'entry/format mismatch')
+            if negligence is not None:negligence.apply(name,raw,im)
             mapped+=sum(s.memsz for s in im.segments)
             require(mapped<=LIMIT,'combined mapped images exceed limit')
             filename='recompiled_'+('image' if name=='main' else name)+'.so'
@@ -183,9 +190,10 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--exefs',type=Path,required=True);p.add_argument('--bundle',type=Path,required=True)
     p.add_argument('--runner',type=Path,required=True);p.add_argument('--budget',type=int,default=100000)
+    p.add_argument('--negligence-catalog',type=Path,help='same private catalog used to build the selected profile')
     a=p.parse_args()
     try:
-        b=Bundle(a.exefs,a.bundle,a.runner);c=b.context(budget=a.budget);status=b.run(c)
+        b=Bundle(a.exefs,a.bundle,a.runner,negligence_catalog=a.negligence_catalog);c=b.context(budget=a.budget);status=b.run(c)
         print(json.dumps(dict(status=status,pc=c.pc,x0=c.x[0],remaining_budget=c.chain_budget,
                               relocations=b.relocations,halted=c.halted,pending_svc=c.pending_svc),sort_keys=True))
         return 0 if status in (0,1,2) else 1
