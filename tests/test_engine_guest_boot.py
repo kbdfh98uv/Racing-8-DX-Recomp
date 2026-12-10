@@ -106,7 +106,8 @@ def run(argv, env):
 
 
 
-def run_until_native_abort(argv, env, cwd, stdout, coverage, engine_log):
+def run_until_native_abort(argv, env, cwd, stdout, coverage, engine_log,
+                           terminal_pattern=r'native kernel: thread \d+ stopped at pc 0x[0-9a-f]+ \(abort\)'):
     # Strict mode aborts the guest thread, not necessarily the frontend.
     # Wait for the engine's terminal evidence before cleaning up the process
     # we own; timeout's SIGKILL/124 exit behavior is not an engine result.
@@ -122,7 +123,7 @@ def run_until_native_abort(argv, env, cwd, stdout, coverage, engine_log):
                 report = coverage.read_text(errors='replace')
                 trace = engine_log.read_text(errors='replace')
                 if ('=== END RECOMP EXECUTION COVERAGE ===' in report and
-                        re.search(r'native kernel: thread \d+ stopped at pc 0x[0-9a-f]+ \(abort\)', trace)):
+                        re.search(terminal_pattern, trace)):
                     return
             if status is not None:
                 raise RuntimeError('engine exited without native abort evidence')
@@ -197,7 +198,7 @@ def main():
             return variant/'main'
 
         def boot(label, fast, image, bad=False, target_offset=0, missing_target=False,
-                 module_dir=None):
+                 module_dir=None, system_fault=None):
             case = root/label; case.mkdir()
             for name in ('home','data','config','cache'):
                 (case/name).mkdir()
@@ -213,9 +214,13 @@ def main():
             argv = [str(engine),'--module-dir',str(module_dir if module_dir is not None else bundles[fast]),str(image)]
             process_error = None
             with log.open('wb') as f:
-                if missing_target:
+                if missing_target or system_fault is not None:
                     try:
-                        run_until_native_abort(argv,boot_env,case,f,coverage,engine_log)
+                        if system_fault is not None:
+                            run_until_native_abort(argv,boot_env,case,f,coverage,engine_log,
+                                terminal_pattern=r"SE1 guest process exception:")
+                        else:
+                            run_until_native_abort(argv,boot_env,case,f,coverage,engine_log)
                     except (OSError,RuntimeError,subprocess.TimeoutExpired) as exc:
                         process_error = exc
                 else:
@@ -238,7 +243,7 @@ def main():
                 assert 'Early static dispatch #0:' not in text
                 print('PASS GW1 rejected modified NSO before native dispatch',flush=True)
                 return
-            if not missing_target:
+            if not missing_target and system_fault is None:
                 assert result.returncode==124, (label,result.returncode,text[-4000:])
                 assert 'system.Load returned: 0' in text
             report = coverage.read_text()
@@ -247,6 +252,17 @@ def main():
             rtld,main_base=(int(addr,16) for addr,_ in modules)
             assert main_base-rtld==0x3000
             assert f'Early static dispatch #0: pc={rtld:#x}' in text
+            if system_fault is not None:
+                offset, word, kind, op, address = system_fault
+                fault_pc = main_base + offset
+                event = rf"SE1 guest process exception: thread=\d+ pc={fault_pc:#x} word={word:#x} kind={kind} op={op} address={address:#x}"
+                trace = engine_log.read_text(errors="replace")
+                assert len(re.findall(event, trace)) == 1, (label, trace[-4000:])
+                assert trace.count("SE1 guest process exception:") == 1
+                assert "no JIT fallback available" not in trace
+                blocks = validate(report)
+                print(f"PASS real engine {label}: {blocks} native blocks; precise terminal SE1 event; zero transitions",flush=True)
+                return
             target = main_base + target_offset
             assert f'Early static return #0: pc={target:#x},' in text
             assert re.search(rf'Early static dispatch #1: pc={target:#x}(?=[^0-9a-fA-F]|$)', text)
@@ -299,6 +315,36 @@ def main():
             assert report['required_features'] == 67 and not report['engine_compatible']
             shutil.copyfile(candidate/'module.candidate.json',candidate/'module.json')
             boot(label,False,fixture/'main',target_offset=target_offset,module_dir=candidate)
+
+        # SE1 exercises real loader negotiation, authoritative cache callbacks,
+        # guard invalidation and retail terminal process delivery. Both
+        # fixtures are compiled by the first-party translator, not the fork.
+        cases = (
+            ('candidate-se1-all', (
+                0x14000002, 0x1000, adr(1,8,0x2061),
+                0xd5033f9f, 0xd50b7e21, 0xd50b7b21,
+                0xd5033b9f, 0xd50b7521, 0xd5033fdf,
+                0, 0x14000000), (36,0,0,7,0)),
+            ('candidate-se1-unmapped', (
+                0x14000002, 0x1000, 0xd2800001,
+                0xd50b7b21, 0x14000000), (12,0xd50b7b21,1,5,0)),
+        )
+        for label, words, fault in cases:
+            fixture = root/(label+'-exefs')
+            shutil.copytree(exefs,fixture)
+            (fixture/'rtld').write_bytes(nso('rtld',(
+                0x14000002,0x1000,adr(1,8,0x3000),0xd61f0020))[0])
+            (fixture/'main').write_bytes(nso('main',words)[0])
+            candidate = root/(label+'-modules')
+            run([sys.executable,builder,'--exefs',fixture,'--out',candidate,
+                 '--candidate','--engine-version',args.version,'--update','4.0.1',
+                 '--expected-module','rtld','--expected-module','main',
+                 '--guest-cpu','cortex-a57','--profile','n100',
+                 '--candidate-system-events'],env)
+            report = json.loads((candidate/'bundle.candidate.json').read_text())
+            assert report['required_features'] == 131 and not report['engine_compatible']
+            shutil.copyfile(candidate/'module.candidate.json',candidate/'module.json')
+            boot(label,False,fixture/'main',module_dir=candidate,system_fault=fault)
 
 
 if __name__=='__main__':
