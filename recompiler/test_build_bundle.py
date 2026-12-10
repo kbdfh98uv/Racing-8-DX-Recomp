@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from build_bundle import build,digest
+from build_bundle import build,digest,write_report
 from inspect_image import ImageError
 from test_inspect_image import nso
 
@@ -139,6 +139,18 @@ class BundleTest(unittest.TestCase):
                 with self.assertRaisesRegex(ImageError,'input changed after embedded roots preflight'):
                     build(src,dest,embedded_roots=True)
             self.assertFalse(dest.exists())
+
+    def test_streamed_metadata_is_byte_identical(self):
+        # Exercise nested values, escaped names, and multiple write batches.
+        report=dict(symbols=[dict(name='naïve\udcff',value=i,defined=True)
+                             for i in range(4096)],summary={'empty':[], 'state':None})
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            old=root/'old.json';new=root/'new.json'
+            old.write_text(json.dumps(report,sort_keys=True,indent=2)+'\n',encoding='utf-8')
+            write_report(new,report)
+            self.assertEqual(new.read_bytes(),old.read_bytes())
+            self.assertEqual(digest(new),digest(old))
 
     def test_digest_hashes_empty_and_partial_final_chunk(self):
         data=bytes(range(256))*1025+b'last'

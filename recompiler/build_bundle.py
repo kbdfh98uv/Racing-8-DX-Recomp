@@ -6,6 +6,7 @@ Neither mode publishes an engine acceptance manifest.
 """
 import argparse
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,15 @@ def digest(path):
         while (count:=f.readinto(buffer)):
             h.update(buffer[:count])
     return h.hexdigest()
+
+def write_report(path, metadata):
+    """Preserve the pretty JSON format without staging the full report."""
+    chunks=json.JSONEncoder(sort_keys=True,indent=2).iterencode(metadata)
+    with path.open('w',encoding='utf-8') as stream:
+        # Batch short tokens to avoid a write call for every key and value.
+        while batch:=list(islice(chunks,4096)):
+            stream.write(''.join(batch))
+        stream.write('\n')
 
 def read_module(path):
     require(path.is_file() and not path.is_symlink(),'invalid module file')
@@ -188,7 +198,7 @@ def build(exefs, output, cc='cc', roots=None, validate_relocations=False, *,
             header=dest/'aot_context.h'
             shutil.copyfile(Path(__file__).with_name('aot_context.h'),header)
             report=dest/'image.json'
-            report.write_text(json.dumps(metadata,sort_keys=True,indent=2)+'\n',encoding='utf-8')
+            write_report(report,metadata)
             # Do not retain the graph, generated C, or metadata JSON while
             # the system compiler is allocating its own working set.
             del metadata
