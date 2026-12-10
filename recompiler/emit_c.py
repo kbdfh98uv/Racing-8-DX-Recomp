@@ -702,6 +702,25 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                     targets=sorted({ed['target'] for ed in block['successors']
                                     if ed['kind'] in ('branch','fallthrough') and ed['target'] in starts})
                     if targets:
+                        # Candidate lookup and every entry label require a
+                        # page-aligned base and a complete image below 2^39.
+                        # Base changes are quiescent. For an exact static edge
+                        # lower() has already committed the architectural PC;
+                        # the destination still checks readiness, budget, PC
+                        # and its original word. Never infer an indirect edge.
+                        if production_candidate:
+                            flow=ins['flow']
+                            direct=ins['target'] if flow=='branch' else ins['pc']+4
+                            if flow in ('branch','next') and targets==[direct]:
+                                body_line(f'    goto L_{direct:x};')
+                                continue
+                            if flow=='conditional':
+                                taken,fall=ins['target'],ins['pc']+4
+                                if set(targets)=={taken,fall}:
+                                    if taken!=fall:
+                                        body_line(f'    if(c->pc=={pc_expr(taken)})goto L_{taken:x};')
+                                    body_line(f'    goto L_{fall:x};')
+                                    continue
                         # A retained entry can be called after an experimental
                         # rebase. Enforce the same alignment/range as lookup.
                         body_line('    if(c->pc>=load_bias&&!(c->pc&3)){')
