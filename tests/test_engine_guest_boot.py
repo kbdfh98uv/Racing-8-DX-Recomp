@@ -335,6 +335,9 @@ def main():
             0xc89ffc22, 0xc8dffc25, 0xf10024bf, 0x54000041, 0, 1)
         cases = (
             ('candidate-exclusive-status', exclusive_words, (168,0,0,7,0)),
+            ('candidate-exclusive-unmapped', (
+                0x14000002,0x1000,0xd2800001,0xc85f7c23,0),
+                (12,0xc85f7c23,1,8,0)),
             ('candidate-se1-all', (
                 0x14000002, 0x1000, adr(1,8,0x2061),
                 0xd5033f9f, 0xd50b7e21, 0xd50b7b21,

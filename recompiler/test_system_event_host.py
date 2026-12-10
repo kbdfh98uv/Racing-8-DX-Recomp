@@ -94,6 +94,13 @@ int main(){
     c=state(0x10000,0,1);recomp_image_run_slice(&c);
     assert(c.halted==2&&c.pc==0x10000&&c.chain_budget==1&&host.barriers==barriers);
     E empty({nullptr,nullptr,nullptr});
+    assert(empty.RecordExclusiveFault(E::FaultKind::UndefinedInstruction,E::Operation::ExclusiveLoad,0x10000,0,0)==E::Status::Rejected);
+    assert(empty.RecordExclusiveFault(E::FaultKind::Alignment,E::Operation::DsbSy,0x10000,0,3)==E::Status::Rejected);
+    assert(empty.RecordExclusiveFault(E::FaultKind::Translation,E::Operation::ExclusiveLoad,0x10000,0xc85f7c23,0)==E::Status::FaultQueued);
+    assert(empty.RecordExclusiveFault(E::FaultKind::Permission,E::Operation::ExclusiveStore,0x10004,0xc8047c22,0x20000)==E::Status::Rejected);
+    auto data=empty.Take();
+    assert(data&&data->kind==E::FaultKind::Translation&&data->operation==E::Operation::ExclusiveLoad&&data->pc==0x10000&&data->word==0xc85f7c23&&data->address==0);
+    assert(empty.Dispatch(8,0x10000,0,0)==E::Status::Rejected);
     assert(empty.Dispatch(1,0x10000,0,0)==E::Status::Rejected);
     assert(empty.Dispatch(6,0x10000,0,0)==E::Status::Rejected);
     assert(empty.Dispatch(7,0x10001,0,0)==E::Status::Rejected);

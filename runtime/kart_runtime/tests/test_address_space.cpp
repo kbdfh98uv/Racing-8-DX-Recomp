@@ -97,6 +97,23 @@ int main() {
     assert(as.MaintainCacheLine(0x8000'0043,0x8000'0040,maintain)==Cache::Completed);
     assert(cache_calls==1);
     assert(as.MaintainCacheLine(0x8000'0043,0x8000'0040,[](auto...){return false;})==Cache::Rejected);
+    using X=AddressSpace::ExclusiveAccessResult;
+    const auto expected_physical=as.PhysicalOf(0x8000'0040);
+    assert(expected_physical);
+    unsigned exclusive_calls=0;
+    auto exclusive=[&](uint64_t va,uint64_t pa){
+        ++exclusive_calls;assert(va==0x8000'0040&&pa==*expected_physical);return true;
+    };
+    assert(as.WithExclusiveAccess(0x8000'0041,8,false,exclusive)==X::AlignmentFault);
+    assert(as.WithExclusiveAccess(0x8000'0040,3,false,exclusive)==X::Rejected);
+    assert(as.WithExclusiveAccess(UINT64_C(1)<<39,8,false,exclusive)==X::TranslationFault);
+    assert(as.WithExclusiveAccess(0x9000'0000,8,false,exclusive)==X::TranslationFault);
+    assert(as.WithExclusiveAccess(0x8000'0040,8,true,exclusive)==X::PermissionFault);
+    assert(!exclusive_calls);
+    assert(as.WithExclusiveAccess(0x8000'0040,8,false,exclusive)==X::Completed);
+    assert(exclusive_calls==1);
+    assert(as.WithExclusiveAccess(0x8001'0000,8,true,[](auto...){return true;})==X::Completed);
+    assert(as.WithExclusiveAccess(0x8001'0000,8,true,[](auto...){return false;})==X::Rejected);
     std::printf("code: mapped, queried, overlap refused\n");
 
     // Heap: grows and shrinks in 2 MiB steps.

@@ -418,6 +418,29 @@ public:
             return R::Rejected;
         return maintain(line,b.phys+offset,b.attr,b.device_count)?R::Completed:R::Rejected;
     }
+    enum class ExclusiveAccessResult { Completed, TranslationFault, PermissionFault, AlignmentFault, Rejected };
+    // Keep the authoritative mapping alive through the complete monitor
+    // operation. The callback must not re-enter this address space.
+    template<class Access>
+    [[nodiscard]] ExclusiveAccessResult WithExclusiveAccess(uint64_t addr, uint32_t size,
+                                                             bool write, Access&& access) {
+        using R=ExclusiveAccessResult;
+        if(size!=1&&size!=2&&size!=4&&size!=8&&size!=16)return R::Rejected;
+        if(addr&(size-1))return R::AlignmentFault;
+        std::scoped_lock lk{mutex};
+        if(addr>=SystemEventHost::Limit||addr<layout.space_start||
+           size>layout.space_size||addr-layout.space_start>layout.space_size-size)
+            return R::TranslationFault;
+        auto it=Find(addr);
+        const auto& b=it->second;
+        if(b.state==MemState::Free||b.state==MemState::Inaccessible)return R::TranslationFault;
+        if(b.state==MemState::Io||b.state==MemState::Kernel)return R::Rejected;
+        const auto perm=write?MemPerm::Write:MemPerm::Read;
+        if(!(b.perm&perm))return R::PermissionFault;
+        const auto offset=addr-it->first;
+        if(size>b.size||offset>b.size-size||b.phys>UINT64_MAX-offset)return R::Rejected;
+        return access(addr,b.phys+offset)?R::Completed:R::Rejected;
+    }
     /// The physical offset behind a guest address (nullopt when not mapped).
     std::optional<uint64_t> PhysicalOf(uint64_t addr) {
         std::scoped_lock lk{mutex};

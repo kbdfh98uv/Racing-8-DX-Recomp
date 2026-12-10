@@ -1,0 +1,223 @@
+diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
+--- a/src/core/arm/recomp/arm_recomp.cpp
++++ b/src/core/arm/recomp/arm_recomp.cpp
+@@ -1100,107 +1100,114 @@
+-    // Never degrade an exclusive operation into an ordinary access. A
+-    // missing monitor or invalid mapping is a terminal strict-native error.
+-    static bool ValidateExclusive(Impl* self, u64 va, u32 size, bool write) {
+-        if (!self->exclusive_monitor || !self->owner_process ||
+-            (size != 1 && size != 2 && size != 4 && size != 8 && size != 16) ||
+-            (va & (size - 1)) || va >= (u64{1} << 39) ||
+-            size > (u64{1} << 39) - va ||
+-            !self->owner_process->GetMemory().IsValidVirtualAddressRange(va, size)) {
+-            self->ctx.halted = 2;
+-            return false;
+-        }
+-        if (Kernel::NativeGame::OnGameThread()) {
+-            auto* space = Kernel::NativeGame::Memory();
+-            if (!space) {
+-                self->ctx.halted = 2;
+-                return false;
+-            }
+-            const auto info = space->Query(va);
+-            const auto perm = write ? KartRuntime::MemPerm::Write : KartRuntime::MemPerm::Read;
+-            if (info.size < size || va < info.base_address ||
+-                va - info.base_address > info.size - size || !(info.permission & perm) ||
+-                info.state == KartRuntime::MemState::Free ||
+-                info.state == KartRuntime::MemState::Inaccessible ||
+-                info.state == KartRuntime::MemState::Io ||
+-                info.state == KartRuntime::MemState::Kernel) {
+-                self->ctx.halted = 2;
+-                return false;
+-            }
+-        }
+-        return true;
+-    }
+-    static u64 HostExclusiveLoad(void* user, u64 va, u32 size) {
+-        auto* self = static_cast<Impl*>(user);
+-        if (size > 8 || !ValidateExclusive(self, va, size, false)) {
+-            self->ctx.halted = 2;
+-            return 0;
+-        }
+-        const auto core = self->core_index;
+-        switch (size) {
+-        case 1: return self->exclusive_monitor->ExclusiveRead8(core, va);
+-        case 2: return self->exclusive_monitor->ExclusiveRead16(core, va);
+-        case 4: return self->exclusive_monitor->ExclusiveRead32(core, va);
+-        case 8: return self->exclusive_monitor->ExclusiveRead64(core, va);
+-        default: self->ctx.halted = 2; return 0;
+-        }
+-    }
+-
+-    /// Returns 0 on success, 1 when the reservation was lost - the sense of the
+-    /// status register STXR writes.
+-    static u32 HostExclusiveStore(void* user, u64 va, u32 size, u64 value) {
+-        auto* self = static_cast<Impl*>(user);
+-        if (size > 8 || !ValidateExclusive(self, va, size, true)) {
+-            self->ctx.halted = 2;
+-            return 1;
+-        }
+-        const auto core = self->core_index;
+-        bool ok = false;
+-        switch (size) {
+-        case 1: ok = self->exclusive_monitor->ExclusiveWrite8(core, va, static_cast<u8>(value)); break;
+-        case 2: ok = self->exclusive_monitor->ExclusiveWrite16(core, va, static_cast<u16>(value)); break;
+-        case 4: ok = self->exclusive_monitor->ExclusiveWrite32(core, va, static_cast<u32>(value)); break;
+-        case 8: ok = self->exclusive_monitor->ExclusiveWrite64(core, va, value); break;
+-        default: self->ctx.halted = 2; return 1;
+-        }
+-        return ok ? 0u : 1u;
+-    }
+-
+-    /// LDXP/LDAXP. The 64-bit pair takes a real 128-bit reservation; the
+-    /// 32-bit pair is a 64-bit reservation whose two words are the registers,
+-    /// which is what the architecture specifies rather than a shortcut.
+-    static void HostExclusiveLoadPair(void* user, u64 va, u32 size, u64* lo, u64* hi) {
+-        auto* self = static_cast<Impl*>(user);
+-        if ((size != 4 && size != 8) || !ValidateExclusive(self, va, size * 2, false)) {
+-            self->ctx.halted = 2;
+-            return;
+-        }
+-        const auto core = self->core_index;
+-        if (size == 8) {
+-            const u128 v = self->exclusive_monitor->ExclusiveRead128(core, va);
+-            *lo = v[0];
+-            *hi = v[1];
+-        } else {
+-            const u64 v = self->exclusive_monitor->ExclusiveRead64(core, va);
+-            *lo = static_cast<u32>(v);
+-            *hi = static_cast<u32>(v >> 32);
+-        }
+-    }
+-
+-    /// STXP/STLXP. Returns 0 on success, matching STXR's status sense.
+-    static u32 HostExclusiveStorePair(void* user, u64 va, u32 size, u64 lo, u64 hi) {
+-        auto* self = static_cast<Impl*>(user);
+-        if ((size != 4 && size != 8) || !ValidateExclusive(self, va, size * 2, true)) {
+-            self->ctx.halted = 2;
+-            return 1;
+-        }
+-        const auto core = self->core_index;
+-        bool ok = false;
+-        if (size == 8) {
+-            ok = self->exclusive_monitor->ExclusiveWrite128(core, va, u128{lo, hi});
+-        } else {
+-            ok = self->exclusive_monitor->ExclusiveWrite64(
+-                core, va, static_cast<u32>(lo) | (static_cast<u64>(static_cast<u32>(hi)) << 32));
+-        }
+-        return ok ? 0u : 1u;
+-    }
++    // Hold the authoritative mapping across the actual monitor operation.
++    // A host fault is a distinct terminal guest event, not an unhandled opcode.
++    template<class Access>
++    static bool PerformExclusive(Impl* self, u64 va, u32 size, bool write, Access&& access) {
++        if (!self->exclusive_monitor || !self->owner_process ||
++            (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        auto& memory = self->owner_process->GetMemory();
++        if (!Kernel::NativeGame::OnGameThread()) {
++            if ((va & (size - 1)) || va >= EventHost::Limit ||
++                size > EventHost::Limit - va ||
++                !memory.IsValidVirtualAddressRange(va, size)) {
++                self->ctx.halted = 2;
++                return false;
++            }
++            access();
++            return true;
++        }
++        auto* space = Kernel::NativeGame::Memory();
++        if (!space) {
++            self->ctx.halted = 2;
++            return false;
++        }
++        using R = KartRuntime::AddressSpace::ExclusiveAccessResult;
++        const auto result = space->WithExclusiveAccess(va, size, write, [&](u64 address, u64) {
++            if (!memory.IsValidVirtualAddressRange(address, size)) return false;
++            access();
++            return true;
++        });
++        if (result == R::Completed) return true;
++        self->exclusive_monitor->ClearExclusive(self->core_index);
++        if (result != R::Rejected && memory.IsValidVirtualAddressRange(self->ctx.pc, 4)) {
++            const auto kind = result == R::TranslationFault ? EventHost::FaultKind::Translation :
++                              result == R::PermissionFault ? EventHost::FaultKind::Permission :
++                              EventHost::FaultKind::Alignment;
++            const auto op = write ? EventHost::Operation::ExclusiveStore :
++                                    EventHost::Operation::ExclusiveLoad;
++            const auto status = self->system_events.RecordExclusiveFault(
++                kind, op, self->ctx.pc, memory.Read32(self->ctx.pc), va);
++            if (status == EventHost::Status::FaultQueued) {
++                self->ctx.halted = EventHost::FaultHalt;
++                return false;
++            }
++        }
++        self->ctx.halted = 2;
++        return false;
++    }
++
++    static u64 HostExclusiveLoad(void* user, u64 va, u32 size) {
++        auto* self = static_cast<Impl*>(user);
++        if (size > 8) { self->ctx.halted = 2; return 0; }
++        const auto core = self->core_index;
++        u64 value = 0;
++        PerformExclusive(self, va, size, false, [&] {
++            switch (size) {
++            case 1: value = self->exclusive_monitor->ExclusiveRead8(core, va); break;
++            case 2: value = self->exclusive_monitor->ExclusiveRead16(core, va); break;
++            case 4: value = self->exclusive_monitor->ExclusiveRead32(core, va); break;
++            case 8: value = self->exclusive_monitor->ExclusiveRead64(core, va); break;
++            }
++        });
++        return value;
++    }
++
++    static u32 HostExclusiveStore(void* user, u64 va, u32 size, u64 value) {
++        auto* self = static_cast<Impl*>(user);
++        if (size > 8) { self->ctx.halted = 2; return 1; }
++        const auto core = self->core_index;
++        bool ok = false;
++        PerformExclusive(self, va, size, true, [&] {
++            switch (size) {
++            case 1: ok = self->exclusive_monitor->ExclusiveWrite8(core, va, static_cast<u8>(value)); break;
++            case 2: ok = self->exclusive_monitor->ExclusiveWrite16(core, va, static_cast<u16>(value)); break;
++            case 4: ok = self->exclusive_monitor->ExclusiveWrite32(core, va, static_cast<u32>(value)); break;
++            case 8: ok = self->exclusive_monitor->ExclusiveWrite64(core, va, value); break;
++            }
++        });
++        return ok ? 0u : 1u;
++    }
++
++    static void HostExclusiveLoadPair(void* user, u64 va, u32 size, u64* lo, u64* hi) {
++        auto* self = static_cast<Impl*>(user);
++        if (size != 4 && size != 8) { self->ctx.halted = 2; return; }
++        const auto core = self->core_index;
++        PerformExclusive(self, va, size * 2, false, [&] {
++            if (size == 8) {
++                const u128 v = self->exclusive_monitor->ExclusiveRead128(core, va);
++                *lo = v[0]; *hi = v[1];
++            } else {
++                const u64 v = self->exclusive_monitor->ExclusiveRead64(core, va);
++                *lo = static_cast<u32>(v); *hi = static_cast<u32>(v >> 32);
++            }
++        });
++    }
++
++    static u32 HostExclusiveStorePair(void* user, u64 va, u32 size, u64 lo, u64 hi) {
++        auto* self = static_cast<Impl*>(user);
++        if (size != 4 && size != 8) { self->ctx.halted = 2; return 1; }
++        const auto core = self->core_index;
++        bool ok = false;
++        PerformExclusive(self, va, size * 2, true, [&] {
++            if (size == 8) {
++                ok = self->exclusive_monitor->ExclusiveWrite128(core, va, u128{lo, hi});
++            } else {
++                ok = self->exclusive_monitor->ExclusiveWrite64(
++                    core, va, static_cast<u32>(lo) | (static_cast<u64>(static_cast<u32>(hi)) << 32));
++            }
++        });
++        return ok ? 0u : 1u;
++    }
+ 
+     /// Re-read the page table description into the bridge.

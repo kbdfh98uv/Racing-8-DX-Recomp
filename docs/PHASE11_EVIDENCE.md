@@ -62,3 +62,7 @@ The initial 0059 patch failed at apply because historical patch 0002 already ins
 ### Same-value and alias invalidation
 
 Memory CAS now returns false when no backing pointer exists. Standalone monitor tracks physical backing pointer identity and invalidates corresponding 64-byte granules, including aliases. Ordinary AOT scalar stores share the reservation critical section and invalidate same-value writes; skip backing lookup when no reservation is active. Added alias, same-value and independent-granule test cases. Synchronization overhead remains unmeasured. Other writers (GPU, raw pointers, services), mapping lifetime, precise fault delivery and private rebuild remain open. Exact CI pending.
+
+### Exclusive mapping lifetime and host fault transport
+
+The authoritative AddressSpace now validates the exact aligned exclusive access and holds its mapping mutex through the monitor operation, eliminating the prior check-then-remap window during each access. Mapped normal-memory access is separated from translation, permission, alignment and host rejection. Aligned guest faults that reach the native exclusive callbacks are queued with exact guest PC, instruction word and address through the existing terminal mailbox; SE1 module operations 1–7 remain unchanged. Added mapping and mailbox tests and a real-engine unmapped LDXR fixture. Generated misalignment checks still stop before the host callback; ordinary LDAR/STLR and external raw-pointer/device writers are not yet fully certified. Exact CI pending.

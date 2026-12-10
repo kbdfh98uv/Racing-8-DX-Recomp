@@ -17,10 +17,10 @@ public:
     static constexpr int FaultHalt = 5;
     static constexpr uint64_t Limit = uint64_t{1} << 39;
     static constexpr uint64_t CacheLine = 64; // negotiated Cortex-A57 CTR_EL0
-    enum class Operation : unsigned { DsbSy=1, DsbIsh, Isb, DcCivac, DcCvau, IcIvau, Undefined };
+    enum class Operation : unsigned { DsbSy=1, DsbIsh, Isb, DcCivac, DcCvau, IcIvau, Undefined, ExclusiveLoad, ExclusiveStore };
     enum class Status : unsigned { Rejected=0, Retired=1, FaultQueued=2 };
     enum class CacheResult { Completed, TranslationFault, PermissionFault, Rejected };
-    enum class FaultKind { UndefinedInstruction, Translation, Permission };
+    enum class FaultKind { UndefinedInstruction, Translation, Permission, Alignment };
     struct Fault {
         FaultKind kind;
         Operation operation;
@@ -71,6 +71,16 @@ public:
             return Queue(FaultKind::Permission,operation,pc,word,address);
         default:return Status::Rejected;
         }
+    }
+    // Host-side memory callbacks report only an already-determined fault.
+    // The SE1 module dispatch contract (operations 1..7) is unchanged.
+    [[nodiscard]] Status RecordExclusiveFault(FaultKind kind,Operation op,uint64_t pc,
+                                               uint32_t word,uint64_t address) noexcept {
+        if(pending_||pc>=Limit||(pc&3)||
+           (op!=Operation::ExclusiveLoad&&op!=Operation::ExclusiveStore)||
+           (kind!=FaultKind::Translation&&kind!=FaultKind::Permission&&kind!=FaultKind::Alignment))
+            return Status::Rejected;
+        return Queue(kind,op,pc,word,address);
     }
     [[nodiscard]] const std::optional<Fault>& Pending() const noexcept {return pending_;}
     // Called only after native execution returns and the kernel accepts
