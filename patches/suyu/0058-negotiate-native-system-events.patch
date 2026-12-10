@@ -39,9 +39,8 @@ diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/ka
 diff --git a/src/core/arm/recomp/arm_recomp.h b/src/core/arm/recomp/arm_recomp.h
 --- a/src/core/arm/recomp/arm_recomp.h
 +++ b/src/core/arm/recomp/arm_recomp.h
-@@ -12,2 +12,3 @@
+@@ -12,1 +12,2 @@
  #include "core/arm/arm_interface.h"
- #include "core/arm/recomp/recomp_guard_gen.h"
 +#include "kart_runtime/system_event_host.h"
 @@ -205,2 +206,4 @@
      HaltReason RunThread(Kernel::KThread* thread) override;
@@ -51,9 +50,10 @@ diff --git a/src/core/arm/recomp/arm_recomp.h b/src/core/arm/recomp/arm_recomp.h
 diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
 --- a/src/core/arm/recomp/arm_recomp.cpp
 +++ b/src/core/arm/recomp/arm_recomp.cpp
-@@ -49,3 +49,5 @@
+@@ -49,3 +49,6 @@
  #include "core/memory.h"
 +#include "core/hle/kernel/native_game.h"
++#include "kart_runtime/address_space.h"
 +#include "video_core/gpu.h"
  
  namespace Core {
@@ -98,12 +98,7 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 +    }
 +    EventHost system_events{EventHost::Backend{this, SystemBarrier, SystemCache}};
      Impl(System& system_, RecompLookupFn lookup_) : system{system_}, lookup{lookup_} {
-@@ -2035,5 +2077,21 @@
- void ArmRecomp::SetNativeThreadToken(const void* token) {
-     t_native_token = token;
- }
- 
--HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
+@@ -2039,2 +2082,18 @@
 +unsigned ArmRecomp::HandleSystemEvent(void* user, unsigned op, u64 pc, u32 word, u64 address) {
 +    if (!user || !Kernel::NativeGame::OnGameThread()) return 0;
 +    auto& self = *static_cast<Impl*>(user);
@@ -119,11 +114,14 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 +    return impl->system_events.Take();
 +}
 +
-+HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
+ HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
 +    if (impl->system_events.Pending()) return HaltReason::PrefetchAbort;
-@@ -2681,2 +2740,4 @@
-+        if (impl->ctx.halted == KartRuntime::SystemEventHost::FaultHalt)
+     // A context switch voids any outstanding reservation. A thread preempted
+@@ -2681,2 +2740,6 @@
++        if (impl->ctx.halted == KartRuntime::SystemEventHost::FaultHalt) {
++            WriteRecompCoverageFile(FormatRecompCoverage());
 +            return HaltReason::PrefetchAbort; // NativeGame consumes the precise mailbox.
++        }
          if (impl->ctx.halted == kHaltIcIvau) {
              if (!g_code_guard_ready.load(std::memory_order_acquire)) {
 @@ -2756,2 +2817,3 @@
