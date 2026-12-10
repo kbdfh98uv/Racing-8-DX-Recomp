@@ -22,8 +22,19 @@ CANDIDATE_COUNTER1=1<<5
 CANDIDATE_CACHE_GEOMETRY1=1<<6
 
 def u(n): return f'UINT64_C(0x{n&MASK:x})'
-def reg(r,width=64,sp=False): return f'aot_read(c,{r},{width},{int(sp)})'
-def wr(r,value,width=64,sp=False): return f'aot_write(c,{r},{width},{int(sp)},{value});'
+def reg(r,width=64,sp=False):
+    # Register indices and W/X/SP interpretation are already decoded.
+    # Keep W reads unsigned 64-bit after truncation: lower() relies on
+    # that promotion for shifts, complements and modular arithmetic.
+    if r==31 and not sp:return 'UINT64_C(0)'
+    return f'((uint64_t)(uint32_t)c->x[{r}])' if width==32 else f'c->x[{r}]'
+
+def wr(r,value,width=64,sp=False):
+    # Discarding XZR/WZR must still evaluate the RHS (e.g. NZCV updates
+    # in ADDS/SUBS). W writes zero-extend, including WSP writes.
+    if r==31 and not sp:return f'(void)({value});'
+    cast='(uint32_t)' if width==32 else '(uint64_t)'
+    return f'c->x[{r}]={cast}({value});'
 def pc_expr(pc): return f'(load_bias+{u(pc)})'
 def function(pc): return f'blk_{pc:016x}'
 

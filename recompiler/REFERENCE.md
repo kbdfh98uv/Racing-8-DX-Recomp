@@ -512,3 +512,7 @@ wrong-version evidence exits 2. The optional JSON input is limited to 256 MiB
 on disk, not a bound on Python memory. The comparison is not a proof of
 emitted native entries or mutable GOT behavior. Synthetic comparison tests
 passed locally; a fresh real strict report has not yet been joined.
+
+### Phase 10 — decoded scalar register operands
+
+The emitter now specializes decoded register indices and W/X/SP/XZR access directly in generated C, with unsigned 64-bit W-read promotion, zero-extension of W writes, and explicit evaluation of discarded results to preserve flag updates. No guest context layout or guard change. Regression fixtures exercise O0/O2 on GCC/Clang and split native output reproducibility across directory and worker counts. Optimized compilers may already fold equivalent helpers; no throughput or binary-size gain is claimed before measurement. Exact-revision CI pending.

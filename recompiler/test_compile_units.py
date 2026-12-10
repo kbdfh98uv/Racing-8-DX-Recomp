@@ -73,6 +73,27 @@ class CompileUnitsTests(unittest.TestCase):
                         return subprocess.check_output(['readelf','-rW',str(path)],text=True).count('R_X86_64_RELATIVE')
                     self.assertEqual(relative_count(paths[0])-relative_count(paths[1]),len(words))
 
+    @unittest.skipUnless(shutil.which('cc'),'requires C compiler')
+    def test_native_split_is_reproducible_across_paths_and_workers(self):
+        words=[0x91000421,0x14000001]*160;words[-1]=0xd65f03c0
+        code,_=generate(image(words),full_text_candidates=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for cc in ('gcc','clang'):
+                if not shutil.which(cc):continue
+                with self.subTest(cc=cc):
+                    results=[]
+                    for jobs in (1,2):
+                        dest=root/f'{cc}-{jobs}';dest.mkdir()
+                        source=dest/'image.c';source.write_text(code)
+                        shutil.copyfile(Path(__file__).with_name('aot_context.h'),dest/'aot_context.h')
+                        output=dest/'image.so'
+                        count=compile_split(source,output,cc,FLAGS,MIN_UNIT,jobs,relative_entries=True)
+                        self.assertGreater(count,1)
+                        import hashlib
+                        results.append((count,hashlib.sha256(output.read_bytes()).hexdigest()))
+                    self.assertEqual(results[0],results[1])
+
     def test_sparse_and_malformed_tables_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);c=root/'image.c';c.write_text(generate(image([0xd65f03c0]))[0])

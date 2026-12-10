@@ -50,6 +50,40 @@ class NativeTests(unittest.TestCase):
                     if candidate:
                         self.assertIn('!candidate_cntpct||!candidate_ctr||!candidate_gg',source)
 
+    def test_static_register_lowering_preserves_width_sp_zero_and_flags(self):
+        from emit_c import reg,wr
+        self.assertEqual(reg(31),'UINT64_C(0)')
+        self.assertEqual(reg(31,32,True),'((uint64_t)(uint32_t)c->x[31])')
+        self.assertEqual(wr(31,'side_effect()',32),'(void)(side_effect());')
+        # ADD SP,SP,#16; SUB WSP,WSP,#1; ORR X0,XZR,XZR;
+        # ADDS XZR,X1,#1; MOVZ W2,#42; RET.
+        im=image([0x910043ff,0x510007ff,0xaa1f03e0,0xb100043f,
+                  0x52800542,0xd65f03c0])
+        code,_=generate(im)
+        self.assertNotIn('aot_read(c,',code)
+        self.assertNotIn('aot_write(c,',code)
+        self.assertEqual(code,generate(im)[0])
+        for cc in ('gcc','clang'):
+            if not shutil.which(cc):continue
+            for opt in ('-O0','-O2'):
+                with self.subTest(cc=cc,opt=opt),tempfile.TemporaryDirectory() as tmp:
+                    p=Path(tmp);(p/'image.c').write_text(code)
+                    shutil.copyfile(Path(__file__).with_name('aot_context.h'),p/'aot_context.h')
+                    subprocess.run([cc,'-std=c11',opt,'-Wall','-Wextra','-Werror','-shared','-fPIC',
+                                    str(p/'image.c'),'-o',str(p/'image.so')],check=True)
+                    lib=C.CDLL(str(p/'image.so'))
+                    lib.recomp_image_set_base.argtypes=[U64];lib.recomp_image_set_base(0x10000)
+                    lib.recomp_image_run_slice.argtypes=[C.POINTER(Context)]
+                    for value,flags in ((0xffffffffffffffff,(0,1,1,0)),
+                                        (0x7fffffffffffffff,(1,0,0,1))):
+                        c=Context();c.pc=0x10000;c.x[0]=123;c.x[1]=value
+                        c.x[2]=0xffffffffffffffff;c.x[31]=0xffffffff00000000;c.x[30]=0x20000
+                        c.pending_svc=(1<<64)-1;c.chain_budget=6
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((c.x[0],c.x[2],c.x[31],c.pc,c.halted,c.chain_budget),
+                                         (0,42,15,0x20000,0,0))
+                        self.assertEqual((c.n,c.z,c.c,c.v),flags)
+
     def test_native_execution(self):
         # movz x0,42; adds x0,x0,1; str x0,[x2]; ldr x3,[x2]; ret
         im=image([0xd2800540,0xb1000400,0xf9000040,0xf9400043,0xd65f03c0])
