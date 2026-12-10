@@ -70,13 +70,21 @@ class NativeMinMaxTests(unittest.TestCase):
                         else:b=a
                         src={r:tuple(c.vreg[r]) for r in (rn,rm) if r!=rd}
                         c.z=1;c.v=1;c.fpsr=flags
-                        expected,extra=reference(a,b,width,minimum,number)
+                        c.fpcr=((a^b)&31)<<22
+                        sign=1<<(width-1);frac=23 if width==32 else 52;inf=((1<<(width-frac-1))-1)<<frac
+                        aa,bb=a,b;input_flags=0
+                        if c.fpcr&(1<<24):
+                            if 0<(aa&~sign)<1<<frac:aa&=sign;input_flags|=128
+                            if 0<(bb&~sign)<1<<frac:bb&=sign;input_flags|=128
+                        expected,extra=reference(aa,bb,width,minimum,number)
+                        if c.fpcr&(1<<25) and (expected&~sign)>inf:expected=inf|(1<<(frac-1))
+                        extra|=input_flags
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
                             (0,0x10004+off,(expected,0),flags|extra),(width,minimum,number,hex(a),hex(b)))
                         self.assertEqual({r:tuple(c.vreg[r]) for r in src},src)
                         self.assertEqual((c.n,c.z,c.c,c.v),(0,1,0,1))
-                    for mode in (2,1<<8,1<<22,1<<24,1<<25):
+                    for mode in (2,1<<8):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.fpcr=mode;c.fpsr=flags;c.vreg[rd][:]=(0xabc,0xdef)
                         lib.recomp_image_run_slice(C.byref(c))

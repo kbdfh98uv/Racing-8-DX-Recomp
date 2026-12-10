@@ -92,14 +92,14 @@ class SimdConversionTests(unittest.TestCase):
                     n=16//lane
                     for i in range(len(samples)):
                         values=[samples[(i+j)%len(samples)] for j in range(n)]
-                        # Exercise all four rounding modes and a rejected FZ mode.
-                        for fpcr in (0,1<<22,2<<22,3<<22,1<<24):
+                        # Exercise all four rounding modes and defined FZ/DN controls and a rejected trap bit.
+                        for fpcr in (0,1<<22,2<<22,3<<22,1<<24,1<<25,1<<8):
                             c=ctx(off,fpcr)
                             c.vreg[rd][:]=(0x0123456789abcdef,0xfedcba9876543210)
                             raw=struct.pack('<'+ifmt*n,*values)
                             c.vreg[rn][:]=struct.unpack('<2Q',raw)
                             active=values[:total//lane]
-                            rejected=bool(fpcr&(1<<24))
+                            rejected=bool(fpcr&(1<<8))
                             ref=[integer_fp_reference(x,width,(fpcr>>22)&3) for x in active]
                             z=b''.join(bits.to_bytes(lane,'little') for bits,_ in ref)
                             inexact=any(flag for _,flag in ref)

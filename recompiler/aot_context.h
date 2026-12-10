@@ -1012,16 +1012,19 @@ static inline int aot_fp_denormal(uint64_t x,uint64_t exp,uint64_t frac) {
 static inline void aot_fp_write(GuestContext*c,unsigned rd,unsigned width,uint64_t x) {
     c->vreg[rd][0]=width==32?(uint32_t)x:x;c->vreg[rd][1]=0;
 }
-/* Default-FPCR scalar FMIN/FMAX and their number variants. Select the
- * original operand without host FP state changes or flushing subnormals. */
+/* Scalar FMIN/FMAX and number variants, with A57 FP controls. */
 static inline int aot_fp_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
                                 unsigned width,int minimum,int number) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     const uint64_t mask=width==32?UINT32_MAX:UINT64_MAX;
     const uint64_t sign=UINT64_C(1)<<(width-1);
     const uint64_t frac=(UINT64_C(1)<<(width==32?23:52))-1;
     const uint64_t exp=mask&~(sign|frac),quiet=(frac+1)>>1;
-    const uint64_t a=c->vreg[rn][0]&mask,b=c->vreg[rm][0]&mask;
+    uint64_t a=c->vreg[rn][0]&mask,b=c->vreg[rm][0]&mask;
+    if(c->fpcr&UINT64_C(0x01000000)){
+        if(aot_fp_denormal(a,exp,frac)){a&=sign;c->fpsr|=0x80;}
+        if(aot_fp_denormal(b,exp,frac)){b&=sign;c->fpsr|=0x80;}
+    }
     const int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
     uint64_t value;
     if(an||bn){
@@ -1036,6 +1039,7 @@ static inline int aot_fp_minmax(GuestContext*c,unsigned rd,unsigned rn,unsigned 
         const uint64_t ka=a^((a&sign)?mask:sign),kb=b^((b&sign)?mask:sign);
         value=(minimum?ka<kb:ka>kb)?a:b;
     }
+    if((c->fpcr&UINT64_C(0x02000000))&&aot_fp_nan(value,exp,frac))value=exp|quiet;
     aot_fp_write(c,rd,width,value);
     return 1;
 }
@@ -1067,12 +1071,12 @@ static inline uint64_t aot_int_to_fp_bits(uint64_t x,unsigned iw,unsigned fw,int
         (significand&((UINT64_C(1)<<frac)-1));
 }
 static inline int aot_int_to_fp(GuestContext*c,unsigned rd,uint64_t x,unsigned iw,unsigned fw,int is_signed) {
-    if(c->fpcr&~(UINT64_C(3)<<22)){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     aot_fp_write(c,rd,fw,aot_int_to_fp_bits(x,iw,fw,is_signed,(unsigned)(c->fpcr>>22)&3,&c->fpsr));
     return 1;
 }
 static inline int aot_vec_scvtf(GuestContext*c,unsigned rd,unsigned rn,unsigned width,unsigned total) {
-    if(c->fpcr&~(UINT64_C(3)<<22)){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     const unsigned rm=(unsigned)(c->fpcr>>22)&3;
     uint64_t result[2]={0,0},flags=c->fpsr;
     const unsigned bytes=width/8;
@@ -1083,78 +1087,38 @@ static inline int aot_vec_scvtf(GuestContext*c,unsigned rd,unsigned rn,unsigned 
     memcpy(c->vreg[rd],result,16);c->fpsr=flags;
     return 1;
 }
-/* FCVT S,D / D,S under default FPCR. Convert the bit representation rather
- * than changing host FP state. ARM detects tininess before rounding in this
- * mode, including a rounded subnormal that carries into the normal range. */
+/* Shared exact integer rounding helper, also used by portable FMA. */
+static inline uint64_t aot_fp_round128(__uint128_t n,int scale,uint64_t sign,
+                                       unsigned width,unsigned rm,int fz,uint64_t*flags);
+/* FCVT S,D / D,S. ARM tininess is before rounding. */
 static inline int aot_fp_cvt_sd(GuestContext*c,unsigned rd,unsigned rn,int widen) {
-    if(c->fpcr){c->halted=2;return 0;}
-    const uint64_t src=c->vreg[rn][0];
-    const uint64_t frac64=(UINT64_C(1)<<52)-1;
-    const uint64_t frac32=(UINT64_C(1)<<23)-1;
-    uint64_t out,flags=0;
-    if(widen){
-        const uint64_t sign=((src>>31)&1)<<63;
-        const unsigned exp=(src>>23)&255;
-        const uint64_t fraction=src&frac32;
-        if(exp==255){
-            out=sign|(UINT64_C(2047)<<52)|(fraction<<29);
-            if(fraction){
-                if(!(fraction&(UINT64_C(1)<<22)))flags=1; /* IOC */
-                out|=UINT64_C(1)<<51;
-            }
-        }else if(exp){
-            out=sign|((uint64_t)(exp+896)<<52)|(fraction<<29);
-        }else if(fraction){
-            const unsigned top=63u-(unsigned)__builtin_clzll(fraction);
-            out=sign|((uint64_t)(top+874)<<52)|((fraction<<(52-top))&frac64);
-        }else out=sign;
-    }else{
-        const uint64_t sign=(src>>63)<<31;
-        const unsigned exp=(src>>52)&2047;
-        const uint64_t fraction=src&frac64;
-        out=sign;
-        if(exp==2047){
-            out|=UINT64_C(255)<<23;
-            if(fraction){
-                if(!(fraction&(UINT64_C(1)<<51)))flags=1; /* IOC */
-                out|=(fraction>>29)|(UINT64_C(1)<<22);
-            }
-        }else if(!exp){
-            if(fraction)flags=24; /* Binary64 subnormals round to signed zero; UFC | IXC. */
-        }else{
-            int exponent=(int)exp-1023;
-            if(exponent>127){
-                out|=UINT64_C(255)<<23;
-                flags=20; /* OFC | IXC */
-            }else{
-                const int tiny=exponent< -126;
-                const unsigned shift=29+(tiny?(unsigned)(-126-exponent):0);
-                const uint64_t sig=(UINT64_C(1)<<52)|fraction;
-                uint64_t rounded=0;
-                if(shift<=53){
-                    const uint64_t remainder=sig&((UINT64_C(1)<<shift)-1);
-                    const uint64_t halfway=UINT64_C(1)<<(shift-1);
-                    rounded=sig>>shift;
-                    if(remainder){flags=16;if(tiny)flags|=8;}
-                    if(remainder>halfway||(remainder==halfway&&(rounded&1)))++rounded;
-                }else flags=24; /* Nonzero, below half a subnormal ULP. */
-                if(tiny)out|=rounded; /* Carry into bit 23 gives the smallest normal. */
-                else{
-                    if(rounded==(UINT64_C(1)<<24)){rounded>>=1;++exponent;}
-                    if(exponent>127){out|=UINT64_C(255)<<23;flags=20;}
-                    else out|=((uint64_t)(exponent+127)<<23)|(rounded&frac32);
-                }
-            }
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
+    const unsigned sf=widen?23:52,df=widen?52:23;
+    const unsigned sb=widen?127:1023,db=widen?1023:127,dw=widen?64:32;
+    const uint64_t src=c->vreg[rn][0],sign=((src>>(sf+(widen?8:11)))&1)<<(dw-1);
+    const uint64_t frac=src&((UINT64_C(1)<<sf)-1),exp=(src>>sf)&(2*sb+1);
+    const uint64_t inf=(uint64_t)(2*db+1)<<df;
+    const unsigned rm=(unsigned)(c->fpcr>>22)&3;
+    const int fz=(c->fpcr&UINT64_C(0x01000000))!=0,dn=(c->fpcr&UINT64_C(0x02000000))!=0;
+    uint64_t out=sign,flags=0;
+    if(exp==2*sb+1){
+        out|=inf;
+        if(frac){
+            if(!(frac&(UINT64_C(1)<<(sf-1))))flags=1;
+            const uint64_t payload=widen?frac<<29:frac>>29;
+            out=dn?inf|(UINT64_C(1)<<(df-1)):out|payload|(UINT64_C(1)<<(df-1));
         }
+    }else if(!exp&&frac&&fz)flags=0x80;
+    else if(exp||frac){
+        const uint64_t sig=frac|(exp?UINT64_C(1)<<sf:0);
+        const int scale=(int)(exp?exp:1)-(int)sb-(int)sf;
+        out=aot_fp_round128(sig,scale,sign,dw,rm,fz,&flags);
     }
-    c->fpsr|=flags;
-    aot_fp_write(c,rd,widen?64:32,out);
-    return 1;
+    c->fpsr|=flags;aot_fp_write(c,rd,dw,out);return 1;
 }
 /* FRINTN/A/P/M/Z/I/X. Round directly in IEEE representation:
  * preserves signed zero and large integers, never uses host FP state.
- * Only FPCR.RMode is supported here; trap enables, DN, FZ, etc. are
- * deliberately rejected. With FZ disabled, subnormals round like any
+ * With FZ disabled, subnormals round like any
  * other nonzero magnitude below one half.
  * FRINTX alone signals IXC; signaling NaNs set IOC and become quiet. */
 static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned width,unsigned mode) {
@@ -1164,12 +1128,14 @@ static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned w
     const uint64_t fmask=(UINT64_C(1)<<frac)-1,emask=(UINT64_C(1)<<eb)-1;
     const uint64_t x=c->vreg[rn][0]&mask,mag=x&~sign,m=mag&fmask,ef=mag>>frac;
     const int negative=(x&sign)!=0,exact=mode==6;
-    if((c->fpcr&~(UINT64_C(3)<<22))||mode>6){c->halted=2;return 0;}
+    if((c->fpcr&~UINT64_C(0x07c00000))||mode>6){c->halted=2;return 0;}
     if(ef==emask){
         uint64_t v=x;
         if(m&&!(m&(UINT64_C(1)<<(frac-1)))){v|=UINT64_C(1)<<(frac-1);c->fpsr|=1;}
+        if(m&&(c->fpcr&UINT64_C(0x02000000)))v=(emask<<frac)|(UINT64_C(1)<<(frac-1));
         aot_fp_write(c,rd,width,v);return 1;
     }
+    if(!ef&&m&&(c->fpcr&UINT64_C(0x01000000))){c->fpsr|=0x80;aot_fp_write(c,rd,width,x&sign);return 1;}
     if(!mag){aot_fp_write(c,rd,width,x);return 1;}
     if(mode>=5){const unsigned map[4]={0,2,3,4};mode=map[(c->fpcr>>22)&3];}
     const int exponent=(int)ef-(int)bias;
@@ -1204,9 +1170,10 @@ static inline int aot_fp_to_int_impl(GuestContext*c,uint64_t x,unsigned iw,unsig
     const int neg=(x>>(fw-1))&1;
     /* FCVT rounding is encoded in the instruction, not FPCR.RMode.
      * With FZ disabled all subnormals remain below half even after 2^64 scaling. */
-    if((c->fpcr&~(UINT64_C(3)<<22))||rounding>4||fbits>iw){
+    if((c->fpcr&~UINT64_C(0x07c00000))||rounding>4||fbits>iw){
         c->halted=2;return 0;
     }
+    if(!ef&&mant&&(c->fpcr&UINT64_C(0x01000000))){c->fpsr|=0x80;*out=0;return 1;}
     const uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
     const uint64_t sign=UINT64_C(1)<<(iw-1);
     const uint64_t limit=is_signed?(neg?sign:sign-1):(neg?0:mask);
@@ -1247,7 +1214,7 @@ static inline int aot_fp_to_int_scaled(GuestContext*c,uint64_t x,unsigned iw,uns
 }
 static inline int aot_vec_fp_to_int_z(GuestContext*c,unsigned rd,unsigned rn,unsigned width,
                                       unsigned total,int is_signed) {
-    if(c->fpcr&~(UINT64_C(3)<<22)){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     uint64_t result[2]={0,0};
     const unsigned bytes=width/8;
     for(unsigned i=0;i<total/bytes;++i){

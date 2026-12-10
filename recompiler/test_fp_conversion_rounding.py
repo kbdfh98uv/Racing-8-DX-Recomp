@@ -90,14 +90,15 @@ class FpConversionRoundingTests(unittest.TestCase):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.x[rd]=0x123456789abcdef0;c.vreg[1][:]=(raw,0xaabb)
                         c.n=1;c.c=1;c.fpsr=0x08000002
-                        c.fpcr=(raw&3)<<22
+                        c.fpcr=(raw&15)<<22
                         value,flags=ref(raw,iw,fw,signed,mode)
+                        if c.fpcr&(1<<24) and 0<(raw&((1<<(fw-1))-1))<1<<(23 if fw==32 else 52):value,flags=0,128
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr,c.fpcr),
-                            (0,0x10004+off,0x123456789abcdef0 if rd==31 else value,0x08000002|flags,(raw&3)<<22))
+                            (0,0x10004+off,0x123456789abcdef0 if rd==31 else value,0x08000002|flags,(raw&15)<<22))
                         self.assertEqual((c.n,c.z,c.c,c.v,tuple(c.vreg[1])),(1,0,1,0,(raw,0xaabb)))
                     c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
-                    c.fpcr=1<<24;c.x[rd]=123;c.fpsr=2
+                    c.fpcr=1<<8;c.x[rd]=123;c.fpsr=2
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr),(2,0x10000+off,123,2))
 
@@ -145,14 +146,14 @@ class FpConversionRoundingTests(unittest.TestCase):
                         c.vreg[rn][:]=((0x8877aa55<<32)|raw if width==32 else raw,0xdeadcafe)
                         src=tuple(c.vreg[rn]);c.x[31]=0x11223344;c.n=1;c.c=1;c.fpsr=flags
                         num=raw-(1<<width) if signed and raw>>(width-1) else raw
-                        rm=raw&3;c.fpcr=rm<<22
+                        rm=raw&3;c.fpcr=(raw&31)<<22
                         expected,inexact=integer_fp_reference(num,width,rm)
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
                                          (0,0x10004+off,(expected,0),flags|inexact))
                         self.assertEqual((c.x[31],c.n,c.z,c.c,c.v),(0x11223344,1,0,1,0))
                         if rd!=rn:self.assertEqual(tuple(c.vreg[rn]),src)
-                    for mode in (1<<24,1<<25,1<<12):
+                    for mode in (1<<8,1<<12):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.fpcr=mode;c.fpsr=flags;c.vreg[rn][:]=(0xffff,0x1234)
                         if rd!=rn:c.vreg[rd][:]=(0xaabb,0x3344)
@@ -189,25 +190,18 @@ class FpConversionRoundingTests(unittest.TestCase):
             cases64.update((exp<<52)|rng.getrandbits(52) for _ in range(64))
         cases32.update(rng.getrandbits(31) for _ in range(1024))
         cases64.update(rng.getrandbits(63) for _ in range(1024))
-        def reference(raw,widen):
-            src_width,src_frac,src_eb=(32,23,8) if widen else (64,52,11)
-            dst_width,dst_frac,dst_eb=(64,52,11) if widen else (32,23,8)
-            sign=raw>>(src_width-1)
-            frac=raw&((1<<src_frac)-1);exp=(raw>>src_frac)&((1<<src_eb)-1)
-            if exp==(1<<src_eb)-1:
-                value=(sign<<(dst_width-1))|(((1<<dst_eb)-1)<<dst_frac)
-                if not frac:return value,0
-                payload=frac<<(dst_frac-src_frac) if widen else frac>>(src_frac-dst_frac)
-                return value|payload|(1<<(dst_frac-1)),0 if frac&(1<<(src_frac-1)) else 1
-            src_fmt,dst_fmt=('<f','<d') if widen else ('<d','<f')
-            value=struct.unpack(src_fmt,raw.to_bytes(src_width//8,'little'))[0]
-            try:encoded=struct.pack(dst_fmt,value)
-            except OverflowError:return (sign<<31)|0x7f800000,20
-            decoded=struct.unpack(dst_fmt,encoded)[0]
-            if value!=decoded:
-                flags=20 if abs(decoded)==float('inf') else 24 if abs(value)<2.0**-126 else 16
-            else:flags=0
-            return int.from_bytes(encoded,'little'),flags
+        def reference(raw,widen,fpcr):
+            from test_fp_arith_modes import layout,rational,round_value
+            sw,dw=(32,64) if widen else (64,32)
+            sf,sb,ss,si=layout(sw);df,db,ds,di=layout(dw)
+            neg=ds if raw&ss else 0;mag=raw&~ss
+            if mag>=si:
+                if mag==si:return neg|di,0
+                frac=mag-si;payload=frac<<29 if widen else frac>>29
+                value=di|(1<<(df-1))
+                return (value if fpcr&(1<<25) else value|neg|payload),int(not frac&(1<<(sf-1)))
+            if fpcr&(1<<24) and 0<mag<1<<sf:return neg,128
+            return round_value(rational(raw,sw),dw,(fpcr>>22)&3,bool(fpcr&(1<<24)),neg)
 
         for cc in ('gcc','clang'):
             if not shutil.which(cc):continue
@@ -226,14 +220,15 @@ class FpConversionRoundingTests(unittest.TestCase):
                             c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                             c.vreg[rn][:]=(raw|((0x8877aa55<<32) if widen else 0),0xdeadcafe)
                             src=tuple(c.vreg[rn]);c.n=1;c.c=1;c.fpsr=flags
-                            expected,extra=reference(raw,widen)
+                            c.fpcr=((low&31)<<22)
+                            expected,extra=reference(raw,widen,c.fpcr)
                             lib.recomp_image_run_slice(C.byref(c))
                             self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
                                              (0,0x10004+off,(expected,0),flags|extra),
                                              (widen,hex(raw)))
                             if rn!=rd:self.assertEqual(tuple(c.vreg[rn]),src)
                             self.assertEqual((c.n,c.z,c.c,c.v),(1,0,1,0))
-                    for mode in (2,1<<12,1<<22,1<<24,1<<25):
+                    for mode in (2,1<<12):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.fpcr=mode;c.fpsr=flags;c.vreg[rn][:]=(1,0x1234)
                         if rd!=rn:c.vreg[rd][:]=(0xaabb,0x3344)

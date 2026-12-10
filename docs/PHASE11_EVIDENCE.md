@@ -36,3 +36,7 @@ Scalar FP32/64 arithmetic and per-lane vector paths implement four rounding mode
 ## Portable fused FP — fifth increment
 
 The title inventory contains 3,211 vector fused forms. Preserve FMA3 on supported x86-64 hosts, but use a native portable integer 128-bit exact single-rounding implementation on other hosts and exceptional inputs. It handles finite cancellation, subnormals, overflow, NaN precedence, zero-times-infinity, all four rounding modes, FZ, DN and cumulative flags without an interpreter, JIT, libm or separate multiply/add rounding. `KART_AOT_PORTABLE_FMA` forces the portable route in tests. Six focused native FMA, packed arithmetic and title vector tests passed locally (14.922 s, GCC/Clang); exact CI pending. Arm FPMulAdd/FPRoundBase pseudocode used as reference. Arm Cortex-A57 TRM DDI0488G §§14.1.2, 14.4.1 confirms this specific guest model does not support FP exception trapping and defines FPCR bits 26:22 only; actual MRS/MSR masking and remaining FP helper contracts still need verification. No production semantic closure claimed.
+
+### Conversion and min/max controls
+
+Defined Cortex-A57 FP controls now apply to FMIN/FMAX and NM variants, integer/fixed-point and precision conversion, and FRINT, including FZ/IDC, DN and directed rounding. Local focused GCC/Clang generated-code suite: 13 tests passed (19.645 s). Source blob identities must match the tested files; exact-revision CI still required. Reserved FPCR register write semantics, reciprocal instructions and production exclusive/atomic verification remain open.

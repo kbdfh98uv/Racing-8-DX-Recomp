@@ -28,12 +28,13 @@ class FrintTests(unittest.TestCase):
         code,_=generate(image(words),roots=[x[0] for x in forms])
         rng=random.Random(0x4652494e54)
         def pack(x,fw):return int.from_bytes(struct.pack('<f' if fw==32 else '<d',x),'little')
-        def ref(raw,fw,mode,rm):
+        def ref(raw,fw,mode,rm,controls):
             frac,eb,bias=(23,8,127) if fw==32 else (52,11,1023)
             sign=1<<(fw-1);negative=bool(raw&sign);m=raw&((1<<frac)-1);ef=(raw>>frac)&((1<<eb)-1)
             quiet=1<<(frac-1)
             if ef==(1<<eb)-1:
-                return (raw|quiet if m else raw,1 if m and not m&quiet else 0)
+                return (((((1<<eb)-1)<<frac)|quiet) if m and controls&2 else raw|quiet if m else raw,1 if m and not m&quiet else 0)
+            if not ef and m and controls&1:return raw&sign,128
             if not ef and not m:return raw,0
             v=Fraction((1<<frac)|m)*Fraction(2)**(ef-bias-frac) if ef else Fraction(m)*Fraction(2)**(1-bias-frac)
             if negative:v=-v
@@ -70,16 +71,17 @@ class FrintTests(unittest.TestCase):
                     for rm in range(4):
                         for raw in values[fw]:
                             c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
-                            c.fpcr=rm<<22;c.fpsr=0x08000002;c.n=1;c.c=1
+                            controls=(raw&3);fpcr=(rm<<22)|(controls<<24)
+                            c.fpcr=fpcr;c.fpsr=0x08000002;c.n=1;c.c=1
                             c.vreg[0][:]=(0x1234,0x5678);c.vreg[1][:]=(raw,0xaabb)
-                            v,flags=ref(raw,fw,mode,rm)
+                            v,flags=ref(raw,fw,mode,rm,controls)
                             lib.recomp_image_run_slice(C.byref(c))
                             self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
                                              (0,0x10004+off,(v,0),0x08000002|flags))
-                            self.assertEqual((c.n,c.z,c.c,c.v,c.fpcr),(1,0,1,0,rm<<22))
+                            self.assertEqual((c.n,c.z,c.c,c.v,c.fpcr),(1,0,1,0,fpcr))
                             if rd==0:self.assertEqual(tuple(c.vreg[1]),(raw,0xaabb))
                     c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
-                    c.fpcr=1<<24;c.fpsr=2;c.vreg[rd][:]=(123,456)
+                    c.fpcr=1<<8;c.fpsr=2;c.vreg[rd][:]=(123,456)
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),(2,0x10000+off,(123,456),2))
 if __name__=='__main__':unittest.main()

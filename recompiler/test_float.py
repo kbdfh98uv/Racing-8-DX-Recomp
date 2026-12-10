@@ -123,7 +123,7 @@ class FloatingTests(unittest.TestCase):
                         self.assertEqual((tuple(c.vreg[0]),c.fpsr,c.halted,c.pc,c.n,c.z,c.c,c.v,c.fpcr),
                                          ((expected,0),0x08000002|flags,0,0x10000+off+4,1,0,1,1,rm<<22))
                     c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
-                    c.fpcr=1<<24;c.vreg[0][:]=(123,456);c.fpsr=2
+                    c.fpcr=1<<8;c.vreg[0][:]=(123,456);c.fpsr=2
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((tuple(c.vreg[0]),c.fpsr,c.halted,c.pc),((123,456),2,2,0x10000+off))
 
@@ -185,7 +185,7 @@ class FloatingTests(unittest.TestCase):
                                          (expected,0x1111,(raw,0xdeadbeef),0x08000002|flag,
                                           0,0x10000+off+4,1,0,1,1))
                     c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
-                    c.fpcr=1<<24;c.x[0]=123;c.fpsr=2
+                    c.fpcr=1<<8;c.x[0]=123;c.fpsr=2
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.x[0],c.fpsr,c.halted,c.pc),(123,2,2,0x10000+off))
 
