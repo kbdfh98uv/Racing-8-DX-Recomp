@@ -113,6 +113,12 @@ class NativeFpPairsSignTests(unittest.TestCase):
                             (0,0x10004+off,tuple(want+[0]*(count-lanes)),0x08000002))
                         self.assertEqual((c.n,c.z,c.c,c.v),(1,0,0,1))
                         if rn!=rd:self.assertEqual(bits(c,rn,width),tuple(vals))
+                    for mode in (1<<22,2<<22,3<<22,1<<24,1<<25,1<<26,1<<8,1<<15,0x07c09f00):
+                        c=context(off);c.fpcr=mode;set_bits(c,rn,width,[sign|sNaN]*count)
+                        want=sNaN
+                        lib.recomp_image_run_slice(C.byref(c))
+                        self.assertEqual((c.halted,c.pc,bits(c,rd,width),c.fpsr,c.fpcr),
+                            (0,0x10004+off,tuple([want]*lanes+[0]*(count-lanes)),0x08000002,mode))
                     c=context(off);c.fpcr=2;set_bits(c,rn,width,[sNaN]*count)
                     before=tuple(c.vreg[rd])
                     lib.recomp_image_run_slice(C.byref(c))

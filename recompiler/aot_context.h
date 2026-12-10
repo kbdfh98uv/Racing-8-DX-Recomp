@@ -1638,12 +1638,21 @@ static inline __m128i aot_fp32_order(__m128i bits,__m128i magnitude) {
 }
 static inline int aot_vec_fp32_compare(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
                                        unsigned total,unsigned op,int zero) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     const __m128i z=_mm_setzero_si128(),all=_mm_set1_epi32(-1);
     const __m128i mag=_mm_set1_epi32(0x7fffffff),inf=_mm_set1_epi32(0x7f800000);
     __m128i a,b=z;
     memcpy(&a,c->vreg[rn],16);if(!zero)memcpy(&b,c->vreg[rm],16);
-    const __m128i am=_mm_and_si128(a,mag),bm=_mm_and_si128(b,mag);
+    __m128i am=_mm_and_si128(a,mag),bm=_mm_and_si128(b,mag);
+    if(c->fpcr&UINT64_C(0x01000000)){
+        const __m128i normal=_mm_set1_epi32(0x00800000);
+        const __m128i ad=_mm_andnot_si128(_mm_cmpeq_epi32(am,z),_mm_cmpgt_epi32(normal,am));
+        const __m128i bd=_mm_andnot_si128(_mm_cmpeq_epi32(bm,z),_mm_cmpgt_epi32(normal,bm));
+        if(_mm_movemask_ps(_mm_castsi128_ps(_mm_or_si128(ad,bd)))&(total==8?3:15))c->fpsr|=0x80;
+        a=_mm_andnot_si128(_mm_and_si128(ad,mag),a);
+        b=_mm_andnot_si128(_mm_and_si128(bd,mag),b);
+        am=_mm_andnot_si128(ad,am);bm=_mm_andnot_si128(bd,bm);
+    }
     const __m128i an=_mm_cmpgt_epi32(am,inf),bn=_mm_cmpgt_epi32(bm,inf);
     const __m128i unordered=_mm_or_si128(an,bn);
     __m128i invalid=unordered;
@@ -1679,11 +1688,11 @@ static inline int aot_vec_fp_pair_add(GuestContext*c,unsigned rd,unsigned rn,uns
     memcpy(c->vreg[rd],result,16);c->fpsr=flags;
     return 1;
 }
-/* Default-FPCR FABS/FNEG use masks over both halves, without FP dispatch or
- * host rounding. In particular they do not quiet signaling NaNs. */
+/* Cortex-A57 FABS/FNEG are bit operations independent of defined FPCR
+ * controls, including trap enables; they do not quiet signaling NaNs. */
 static inline int aot_vec_fp_sign(GuestContext*c,unsigned rd,unsigned rn,unsigned width,
                                   unsigned total,int negate) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c09f00)){c->halted=2;return 0;}
     const uint64_t sign=width==32?UINT64_C(0x8000000080000000):UINT64_C(0x8000000000000000);
     const uint64_t lo=c->vreg[rn][0],hi=c->vreg[rn][1];
     c->vreg[rd][0]=negate?lo^sign:lo&~sign;
@@ -1707,7 +1716,13 @@ static inline int aot_fp_compare(GuestContext*c,unsigned rn,unsigned rm,unsigned
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
     const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff),quiet=(frac+1)>>1;
     uint64_t a=c->vreg[rn][0]&mask,b=zero?0:c->vreg[rm][0]&mask;
-    if(c->fpcr||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)){c->halted=2;return 0;}
+    /* RMode, DN and AHP do not change FP32/64 comparison results.
+     * FZ flushes signed subnormal inputs and records IDC; reject traps. */
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
+    if(c->fpcr&UINT64_C(0x01000000)){
+        if(aot_fp_denormal(a,exp,frac)){a&=sign;c->fpsr|=0x80;}
+        if(aot_fp_denormal(b,exp,frac)){b&=sign;c->fpsr|=0x80;}
+    }
     const int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
     if(an||bn){
         c->n=0;c->z=0;c->c=1;c->v=1;

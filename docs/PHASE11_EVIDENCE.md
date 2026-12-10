@@ -22,3 +22,7 @@ Removed the scalar unscaled-subnormal rejection in FPToFixed and FRINT. All four
 ## Integer to FP — second increment
 
 Scalar GPR and SIMD integer-to-FP conversions and vector SCVTF now implement all four FPCR.RMode values using the existing integer magnitude and significand path. Directed rounding increments only for nonzero discarded bits and the appropriate sign; IXC remains sticky. No host FP state change or ISA increase. Exact rational neighbor reference covers generated scalar/vector code, sign, aliasing and upper-half clearing. FZ, DN and trap enables remain explicitly rejected. Exact CI acceptance pending.
+
+## FP comparisons and sign — third increment
+
+FCMP/FCMPE and FCCMP/FCCMPE now compare unflushed FP32/64 subnormals exactly and support FZ (signed zero, sticky IDC) as well as rounding/default-NaN/AHP controls that do not change comparisons. Existing NEON FP32 comparisons use SSE2 integer masks for FZ and record IDC only in active lanes. Vector FABS/FNEG accept defined Cortex-A57 FPCR controls without arithmetic or quieting signaling NaNs, consistent with scalar bitwise lowering. Unimplemented trap handling for arithmetic comparisons remains explicitly rejected. Expanded native tests include conditional paths, NaN/denormal interaction, inactive lanes and status preservation. Architectural reference: Arm A64 FPCompare, FPCompareEQ/GE, FPUnpack, FPAbs and FPNeg. CI pending.

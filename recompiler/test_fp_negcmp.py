@@ -95,7 +95,11 @@ class NativeFloatNegCompareTests(unittest.TestCase):
                     sign,inf,quiet,one,two,_=bits(width)
                     cases=((one,two,0,8,0),(two,one,0,2,0),(sign,0,0,6,0),
                            (inf|quiet|1,one,0,3,int(signal)),(one,inf|5,0,3,1),
-                           (1,one,0,None,0),(inf|5,one,1<<25,None,0))
+                           (1,one,0,8,0),(inf|5,one,1<<25,3,1),
+                           (1,0,0,2,0),(sign|1,0,0,8,0),
+                           (1,0,1<<24,6,0x80),(sign|1,1,1<<24,6,0x80),
+                           (1,inf|quiet,1<<24,3,0x80|int(signal)),
+                           (one,two,3<<22,8,0),(one,two,1<<8,None,0))
                     for initial in range(16):
                         for a,b,fpcr,want,extra in cases:
                             c=context(off);put_flags(c,initial);c.fpcr=fpcr

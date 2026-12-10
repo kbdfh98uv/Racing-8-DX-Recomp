@@ -84,19 +84,27 @@ unsigned run_with_host_mode(GuestContext *c,unsigned mode) {
                     if rn==rm:b=a
                     before=[tuple(v) for v in c.vreg]
                     lanes=total//4
-                    passed=[ref(a[i],0 if zero else b[i],op) for i in range(lanes)]
+                    def flush(x):
+                        return x&0x80000000 if fpcr&(1<<24) and 0<(x&0x7fffffff)<0x00800000 else x
+                    inputs=[(a[i],0 if zero else b[i]) for i in range(lanes)]
+                    passed=[ref(flush(x),flush(y),op) for x,y in inputs]
                     expected_fpsr=c.fpsr
-                    if not fpcr:
+                    rejected=bool(fpcr&~0x07c00000)
+                    if not rejected:
+                        if any(flush(x)!=x or flush(y)!=y for x,y in inputs):expected_fpsr|=0x80
                         output=[v for v,_ in passed]+[0]*(4-lanes)
                         before[rd]=struct.unpack('<2Q',struct.pack('<4I',*output))
                         expected_fpsr|=any(inv for _,inv in passed)
                     self.assertEqual(lib.run_with_host_mode(C.byref(c),host),host)
                     self.assertEqual([tuple(v) for v in c.vreg],before)
                     self.assertEqual((c.pc,c.halted,c.fpsr,c.n,c.z,c.c,c.v,c.fpcr),
-                                     (pc if fpcr else pc+4,2 if fpcr else 0,expected_fpsr,1,1,0,1,fpcr))
+                                     (pc if rejected else pc+4,2 if rejected else 0,expected_fpsr,1,1,0,1,fpcr))
 
                 for case in cases:
                     for i,(a,b) in enumerate(samples):
                         run(*case,a,b,host=(0x1f80 if i%2 else 0x9fc4))
-                    run(*case,*samples[0],fpcr=1<<24)
+                    for mode in (1<<22,2<<22,3<<22,1<<25,1<<26,1<<24,(1<<24)|(1<<25)):
+                        for a,b in samples[::31]:run(*case,a,b,fpcr=mode)
+                    run(*case,(0,0,1,0x80000001),(0,0,0,0),fpcr=1<<24)
+                    run(*case,(1,0x80000001,0,0),(0,0,0,0),fpcr=1<<24)
                     run(*case,*samples[-1],fpcr=1<<8)
