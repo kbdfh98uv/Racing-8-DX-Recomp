@@ -52,6 +52,19 @@ class Memory {
     }
 public:
     const u8* GetPointer(VAddr a) const{return bytes.data()+a%bytes.size();}
+    bool ReadReserved(VAddr a,std::size_t size,void* out,KartRuntime::ReservationJournal::Stamp& stamp) {
+        auto journal=KartRuntime::ReservationJournal::Process().Acquire();
+        a%=bytes.size();std::scoped_lock g(lock);assert(a+size<=bytes.size());
+        std::memcpy(out,bytes.data()+a,size);
+        stamp=journal.Capture(reinterpret_cast<uintptr_t>(bytes.data()+a));return true;
+    }
+    bool WriteReserved(VAddr a,std::size_t size,const void* v,const void* expected,KartRuntime::ReservationJournal::Stamp stamp) {
+        auto journal=KartRuntime::ReservationJournal::Process().Acquire();
+        a%=bytes.size();std::scoped_lock g(lock);assert(a+size<=bytes.size());
+        if(!journal.Matches(stamp,reinterpret_cast<uintptr_t>(bytes.data()+a))||
+           std::memcmp(bytes.data()+a,expected,size)!=0)return false;
+        std::memcpy(bytes.data()+a,v,size);journal.RecordWrite(bytes.data()+a,size);return true;
+    }
     void Write8(VAddr a,u8 v){Write(a,v);}
     void Write16(VAddr a,u16 v){Write(a,v);}
     void Write32(VAddr a,u32 v){Write(a,v);}

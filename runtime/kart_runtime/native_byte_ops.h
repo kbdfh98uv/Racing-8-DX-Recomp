@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include "reservation_journal.h"
 #if !defined(KART_NATIVE_BYTES_SCALAR) && (defined(__SSE2__) || defined(_M_X64))
 #include <emmintrin.h>
 #endif
@@ -57,7 +58,9 @@ template <class Page>
     auto* d = page(dst);
     const auto* s = page(src);
     if (!d || !s) return PageResult::Invalid;
+    auto journal=ReservationJournal::Process().Acquire();
     std::memmove(d,s,static_cast<std::size_t>(n));
+    journal.RecordWrite(d,static_cast<std::size_t>(n));
     return PageResult::Done;
 }
 
@@ -69,7 +72,9 @@ template <class Page>
     if (n > PageRemaining(dst)) return PageResult::Fragmented;
     auto* d = page(dst);
     if (!d) return PageResult::Invalid;
+    auto journal=ReservationJournal::Process().Acquire();
     std::memset(d,value,static_cast<std::size_t>(n));
+    journal.RecordWrite(d,static_cast<std::size_t>(n));
     return PageResult::Done;
 }
 

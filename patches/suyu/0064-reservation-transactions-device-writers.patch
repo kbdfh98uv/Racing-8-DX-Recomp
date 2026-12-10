@@ -1,0 +1,451 @@
+diff --git a/src/core/arm/standalone_exclusive_monitor.cpp b/src/core/arm/standalone_exclusive_monitor.cpp
+--- a/src/core/arm/standalone_exclusive_monitor.cpp
++++ b/src/core/arm/standalone_exclusive_monitor.cpp
+@@ -11,151 +11,94 @@
+ 
+-StandaloneExclusiveMonitor::StandaloneExclusiveMonitor(Memory::Memory& memory_,
+-                                                       std::size_t core_count_)
+-    : exclusive_addresses(core_count_, kInvalidAddress), exclusive_values(core_count_),
+-      exclusive_sizes(core_count_, 0), exclusive_keys(core_count_, 0),
+-      exclusive_stamps(core_count_), memory{memory_} {}
+-
+-StandaloneExclusiveMonitor::~StandaloneExclusiveMonitor() = default;
+-
+-template <typename T, typename Function>
+-T StandaloneExclusiveMonitor::ReadAndMark(std::size_t core_index, VAddr addr, Function op) {
+-    static_assert(std::is_trivially_copyable_v<T>);
+-    auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+-    std::scoped_lock guard{lock};
+-    exclusive_addresses[core_index] = addr;
+-    const auto key = BackingKey(addr);
+-    exclusive_keys[core_index] = key;
+-    exclusive_sizes[core_index] = key ? sizeof(T) : 0;
+-    const T value = op();
+-    exclusive_stamps[core_index] = journal.Capture(key);
+-    std::memcpy(exclusive_values[core_index].data(), &value, sizeof(T));
+-    return value;
+-}
+-
+-std::uintptr_t StandaloneExclusiveMonitor::BackingKey(VAddr addr) const {
+-    // Resolve through common device backing, not the guest fastmem address.
+-    return reinterpret_cast<std::uintptr_t>(static_cast<const Memory::Memory&>(memory).GetPointer(addr));
+-}
+-
+-void StandaloneExclusiveMonitor::InvalidateRange(VAddr addr, std::size_t size) {
+-    // Only scalar and pair accesses (at most sixteen bytes) enter here.
+-    const auto first = BackingKey(addr);
+-    const auto last = BackingKey(addr + size - 1);
+-    for (std::size_t i = 0; i < exclusive_sizes.size(); ++i) {
+-        if (!exclusive_sizes[i]) continue;
+-        const auto key = exclusive_keys[i] >> 6;
+-        if (!first || !last || key == (first >> 6) || key == (last >> 6)) {
+-            exclusive_addresses[i] = kInvalidAddress;
+-            exclusive_sizes[i] = 0;
+-        }
+-    }
+-}
+-
+-bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr,
+-                                               std::size_t size,
+-                                               const KartRuntime::ReservationJournal::Guard& journal) {
+-    lock.lock();
+-    const auto key = BackingKey(addr);
+-    const bool matches = key && exclusive_keys[core_index] == key &&
+-                         journal.Matches(exclusive_stamps[core_index], key) &&
+-                         exclusive_sizes[core_index] == size &&
+-                         exclusive_addresses[core_index] == addr;
+-    exclusive_addresses[core_index] = kInvalidAddress;
+-    exclusive_sizes[core_index] = 0;
+-    if (!matches) {
+-        lock.unlock();
+-        return false;
+-    }
+-    InvalidateRange(addr, size);
+-    return true;
+-}
+-
+-bool StandaloneExclusiveMonitor::StoreOrdinary(VAddr addr, u32 size, u64 value) {
+-    // Memory's actual write participates in the journal. No second monitor
+-    // lock or full reservation scan on this hot ordinary-store path.
+-    if (size != 1 && size != 2 && size != 4 && size != 8) return false;
+-    switch (size) {
+-    case 1: memory.Write8(addr, static_cast<u8>(value)); break;
+-    case 2: memory.Write16(addr, static_cast<u16>(value)); break;
+-    case 4: memory.Write32(addr, static_cast<u32>(value)); break;
+-    case 8: memory.Write64(addr, value); break;
+-    }
+-    return true;
+-}
+-
+-template <typename T, typename Function>
+-bool StandaloneExclusiveMonitor::DoExclusiveOperation(std::size_t core_index, VAddr addr,
+-                                                      Function op) {
+-    static_assert(std::is_trivially_copyable_v<T>);
+-    auto journal = KartRuntime::ReservationJournal::Process().Acquire();
+-    if (!CheckAndClear(core_index, addr, sizeof(T), journal)) {
+-        return false;
+-    }
+-    T expected;
+-    std::memcpy(&expected, exclusive_values[core_index].data(), sizeof(T));
+-    const bool result = op(expected);
+-    lock.unlock();
+-    return result;
+-}
+-
+-u8 StandaloneExclusiveMonitor::ExclusiveRead8(std::size_t core_index, VAddr addr) {
+-    return ReadAndMark<u8>(core_index, addr, [&]() -> u8 { return memory.Read8(addr); });
+-}
+-
+-u16 StandaloneExclusiveMonitor::ExclusiveRead16(std::size_t core_index, VAddr addr) {
+-    return ReadAndMark<u16>(core_index, addr, [&]() -> u16 { return memory.Read16(addr); });
+-}
+-
+-u32 StandaloneExclusiveMonitor::ExclusiveRead32(std::size_t core_index, VAddr addr) {
+-    return ReadAndMark<u32>(core_index, addr, [&]() -> u32 { return memory.Read32(addr); });
+-}
+-
+-u64 StandaloneExclusiveMonitor::ExclusiveRead64(std::size_t core_index, VAddr addr) {
+-    return ReadAndMark<u64>(core_index, addr, [&]() -> u64 { return memory.Read64(addr); });
+-}
+-
+-u128 StandaloneExclusiveMonitor::ExclusiveRead128(std::size_t core_index, VAddr addr) {
+-    return ReadAndMark<u128>(core_index, addr, [&]() -> u128 {
+-        u128 result;
+-        result[0] = memory.Read64(addr);
+-        result[1] = memory.Read64(addr + 8);
+-        return result;
+-    });
+-}
+-
+-void StandaloneExclusiveMonitor::ClearExclusive(std::size_t core_index) {
+-    std::scoped_lock guard{lock};
+-    exclusive_addresses[core_index] = kInvalidAddress;
+-    exclusive_sizes[core_index] = 0;
+-}
+-
+-bool StandaloneExclusiveMonitor::ExclusiveWrite8(std::size_t core_index, VAddr vaddr, u8 value) {
+-    return DoExclusiveOperation<u8>(core_index, vaddr, [&](u8 expected) -> bool {
+-        return memory.WriteExclusive8(vaddr, value, expected);
+-    });
+-}
+-
+-bool StandaloneExclusiveMonitor::ExclusiveWrite16(std::size_t core_index, VAddr vaddr, u16 value) {
+-    return DoExclusiveOperation<u16>(core_index, vaddr, [&](u16 expected) -> bool {
+-        return memory.WriteExclusive16(vaddr, value, expected);
+-    });
+-}
+-
+-bool StandaloneExclusiveMonitor::ExclusiveWrite32(std::size_t core_index, VAddr vaddr, u32 value) {
+-    return DoExclusiveOperation<u32>(core_index, vaddr, [&](u32 expected) -> bool {
+-        return memory.WriteExclusive32(vaddr, value, expected);
+-    });
+-}
+-
+-bool StandaloneExclusiveMonitor::ExclusiveWrite64(std::size_t core_index, VAddr vaddr, u64 value) {
+-    return DoExclusiveOperation<u64>(core_index, vaddr, [&](u64 expected) -> bool {
+-        return memory.WriteExclusive64(vaddr, value, expected);
+-    });
+-}
+-
+-bool StandaloneExclusiveMonitor::ExclusiveWrite128(std::size_t core_index, VAddr vaddr, u128 value) {
+-    return DoExclusiveOperation<u128>(core_index, vaddr, [&](u128 expected) -> bool {
+-        return memory.WriteExclusive128(vaddr, value, expected);
+-    });
+-}
++StandaloneExclusiveMonitor::StandaloneExclusiveMonitor(Memory::Memory& memory_,
++                                                       std::size_t core_count_)
++    : exclusive_addresses(core_count_, kInvalidAddress), exclusive_values(core_count_),
++      exclusive_sizes(core_count_, 0), exclusive_stamps(core_count_), memory{memory_} {}
++
++StandaloneExclusiveMonitor::~StandaloneExclusiveMonitor() = default;
++
++template <typename T>
++T StandaloneExclusiveMonitor::ReadAndMark(std::size_t core_index, VAddr addr) {
++    static_assert(std::is_trivially_copyable_v<T>);
++    std::scoped_lock guard{lock};
++    T value{};
++    KartRuntime::ReservationJournal::Stamp stamp{};
++    const bool read = memory.ReadReserved(addr, sizeof(T), &value, stamp);
++    exclusive_addresses[core_index] = read ? addr : kInvalidAddress;
++    exclusive_sizes[core_index] = read ? sizeof(T) : 0;
++    exclusive_stamps[core_index] = stamp;
++    std::memcpy(exclusive_values[core_index].data(), &value, sizeof(T));
++    return value;
++}
++
++template <typename T>
++bool StandaloneExclusiveMonitor::DoExclusiveOperation(std::size_t core_index, VAddr addr, T value) {
++    static_assert(std::is_trivially_copyable_v<T>);
++    std::scoped_lock guard{lock};
++    const bool matches = exclusive_sizes[core_index] == sizeof(T) &&
++                         exclusive_addresses[core_index] == addr;
++    exclusive_addresses[core_index] = kInvalidAddress;
++    exclusive_sizes[core_index] = 0;
++    if (!matches) return false;
++    T expected{};
++    std::memcpy(&expected, exclusive_values[core_index].data(), sizeof(T));
++    // The journal stamp is checked by Memory only AFTER pointer translation
++    // and GPU coherency callbacks, atomically with the actual CAS.
++    return memory.WriteReserved(addr, sizeof(T), &value, &expected, exclusive_stamps[core_index]);
++}
++
++bool StandaloneExclusiveMonitor::StoreOrdinary(VAddr addr, u32 size, u64 value) {
++    switch (size) {
++    case 1: memory.Write8(addr, static_cast<u8>(value)); return true;
++    case 2: memory.Write16(addr, static_cast<u16>(value)); return true;
++    case 4: memory.Write32(addr, static_cast<u32>(value)); return true;
++    case 8: memory.Write64(addr, value); return true;
++    default: return false;
++    }
++}
++
++u8 StandaloneExclusiveMonitor::ExclusiveRead8(std::size_t core_index, VAddr addr) {
++    return ReadAndMark<u8>(core_index, addr);
++}
++
++u16 StandaloneExclusiveMonitor::ExclusiveRead16(std::size_t core_index, VAddr addr) {
++    return ReadAndMark<u16>(core_index, addr);
++}
++
++u32 StandaloneExclusiveMonitor::ExclusiveRead32(std::size_t core_index, VAddr addr) {
++    return ReadAndMark<u32>(core_index, addr);
++}
++
++u64 StandaloneExclusiveMonitor::ExclusiveRead64(std::size_t core_index, VAddr addr) {
++    return ReadAndMark<u64>(core_index, addr);
++}
++
++u128 StandaloneExclusiveMonitor::ExclusiveRead128(std::size_t core_index, VAddr addr) {
++    return ReadAndMark<u128>(core_index, addr);
++}
++
++void StandaloneExclusiveMonitor::ClearExclusive(std::size_t core_index) {
++    std::scoped_lock guard{lock};
++    exclusive_addresses[core_index] = kInvalidAddress;
++    exclusive_sizes[core_index] = 0;
++}
++
++bool StandaloneExclusiveMonitor::ExclusiveWrite8(std::size_t core_index, VAddr addr, u8 value) {
++    return DoExclusiveOperation<u8>(core_index, addr, value);
++}
++
++bool StandaloneExclusiveMonitor::ExclusiveWrite16(std::size_t core_index, VAddr addr, u16 value) {
++    return DoExclusiveOperation<u16>(core_index, addr, value);
++}
++
++bool StandaloneExclusiveMonitor::ExclusiveWrite32(std::size_t core_index, VAddr addr, u32 value) {
++    return DoExclusiveOperation<u32>(core_index, addr, value);
++}
++
++bool StandaloneExclusiveMonitor::ExclusiveWrite64(std::size_t core_index, VAddr addr, u64 value) {
++    return DoExclusiveOperation<u64>(core_index, addr, value);
++}
++
++bool StandaloneExclusiveMonitor::ExclusiveWrite128(std::size_t core_index, VAddr addr, u128 value) {
++    return DoExclusiveOperation<u128>(core_index, addr, value);
++}
+ 
+diff --git a/src/core/arm/standalone_exclusive_monitor.h b/src/core/arm/standalone_exclusive_monitor.h
+--- a/src/core/arm/standalone_exclusive_monitor.h
++++ b/src/core/arm/standalone_exclusive_monitor.h
+@@ -27,7 +27,5 @@
+ ///
+-/// The semantics are dynarmic's, deliberately: a reservation is one address per
+-/// core, a successful store clears that address on *every* core holding it, and
+-/// the lock is held across the compare-and-write so two cores cannot both win
+-/// the same reservation. The lock being held between CheckAndClear returning
+-/// true and the store completing is load-bearing, not an oversight.
++/// A reservation has an exact address, width, value and backing-write stamp.
++/// Memory validates the stamp and performs CAS in one journal transaction.
++/// No journal lock is held while waiting for rasterizer coherency.
+ class StandaloneExclusiveMonitor final : public ExclusiveMonitor {
+@@ -52,16 +50,6 @@
+ private:
+-    /// Reserve `addr` for `core_index` and read through `op`.
+-    template <typename T, typename Function>
+-    T ReadAndMark(std::size_t core_index, VAddr addr, Function op);
+-
+-    /// True with the lock still held when `core_index` still owns `addr`; the
+-    /// caller must complete its store and then unlock. False with the lock
+-    /// released.
+-    bool CheckAndClear(std::size_t core_index, VAddr addr, std::size_t size,
+-                       const KartRuntime::ReservationJournal::Guard& journal);
+-    std::uintptr_t BackingKey(VAddr addr) const;
+-    void InvalidateRange(VAddr addr, std::size_t size);
+-
+-    template <typename T, typename Function>
+-    bool DoExclusiveOperation(std::size_t core_index, VAddr addr, Function op);
++    template <typename T>
++    T ReadAndMark(std::size_t core_index, VAddr addr);
++    template <typename T>
++    bool DoExclusiveOperation(std::size_t core_index, VAddr addr, T value);
+ 
+@@ -73,4 +61,3 @@
+     std::vector<std::size_t> exclusive_sizes;
+-    std::vector<std::uintptr_t> exclusive_keys;
+-    std::vector<KartRuntime::ReservationJournal::Stamp> exclusive_stamps;
++    std::vector<KartRuntime::ReservationJournal::Stamp> exclusive_stamps;
+     Memory::Memory& memory;
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -709,3 +709,54 @@
+ 
+-    /// @brief Writes a particular data type to memory at the given virtual address.
++    // Native monitor access: no global journal lock across device callbacks.
++    bool ReadReserved(Common::ProcessAddress addr, std::size_t size, void* out,
++                      KartRuntime::ReservationJournal::Stamp& stamp) {
++        stamp = {};
++        if ((size != 1 && size != 2 && size != 4 && size != 8 && size != 16) ||
++            (GetInteger(addr) & (size - 1))) return false;
++        const u8* ptr = GetPointerImpl(GetInteger(addr), []() {},
++            [&]() { HandleRasterizerDownload(GetInteger(addr), size); });
++        if (!ptr) return false;
++        auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++        std::memcpy(out, ptr, size);
++        stamp = journal.Capture(reinterpret_cast<std::uintptr_t>(ptr));
++        return true;
++    }
++
++    bool WriteReserved(Common::ProcessAddress addr, std::size_t size, const void* data,
++                       const void* expected, KartRuntime::ReservationJournal::Stamp stamp) {
++        if ((size != 1 && size != 2 && size != 4 && size != 8 && size != 16) ||
++            (GetInteger(addr) & (size - 1))) return false;
++        u8* ptr = GetPointerImpl(GetInteger(addr), []() {},
++            [&]() { HandleRasterizerWrite(GetInteger(addr), size); });
++        if (!ptr || (reinterpret_cast<std::uintptr_t>(ptr) & (size - 1))) return false;
++        bool stored = false;
++        {
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            if (!journal.Matches(stamp, reinterpret_cast<std::uintptr_t>(ptr))) return false;
++            auto compare = [&]<typename T>() {
++                T v{}, e{};
++                std::memcpy(&v, data, sizeof(T));
++                std::memcpy(&e, expected, sizeof(T));
++                return Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), v, e);
++            };
++            switch (size) {
++            case 1: stored = compare.template operator()<u8>(); break;
++            case 2: stored = compare.template operator()<u16>(); break;
++            case 4: stored = compare.template operator()<u32>(); break;
++            case 8: stored = compare.template operator()<u64>(); break;
++            case 16: {
++                u128 v{}, e{};
++                std::memcpy(&v, data, sizeof(v));
++                std::memcpy(&e, expected, sizeof(e));
++                stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), v, e);
++                break;
++            }
++            }
++            if (stored) journal.RecordWrite(ptr, size);
++        }
++        if (stored) NoteRecompWrite(GetInteger(addr), size);
++        return stored;
++    }
++
++    /// @brief Writes a particular data type to memory at the given virtual address.
+     /// @param vaddr The virtual address to write the data type to.
+@@ -969,5 +1020,15 @@
+ 
+-u64 Memory::Read64(const Common::ProcessAddress addr) {
+-    return impl->Read64(addr);
+-}
++u64 Memory::Read64(const Common::ProcessAddress addr) {
++    return impl->Read64(addr);
++}
++
++bool Memory::ReadReserved(Common::ProcessAddress addr, std::size_t size, void* out,
++                          KartRuntime::ReservationJournal::Stamp& stamp) {
++    return impl->ReadReserved(addr, size, out, stamp);
++}
++
++bool Memory::WriteReserved(Common::ProcessAddress addr, std::size_t size, const void* data,
++                           const void* expected, KartRuntime::ReservationJournal::Stamp stamp) {
++    return impl->WriteReserved(addr, size, data, expected, stamp);
++}
+ 
+diff --git a/src/core/memory.h b/src/core/memory.h
+--- a/src/core/memory.h
++++ b/src/core/memory.h
+@@ -18,3 +18,4 @@
+ #include "core/guest_memory.h"
+-#include "core/hle/result.h"
++#include "core/hle/result.h"
++#include "kart_runtime/reservation_journal.h"
+ 
+@@ -227,3 +228,10 @@
+      */
+-    u64 Read64(Common::ProcessAddress addr);
++    u64 Read64(Common::ProcessAddress addr);
++
++    // Standalone AOT monitor: atomically read/capture and validate/CAS
++    // against the physical backing-write journal.
++    bool ReadReserved(Common::ProcessAddress addr, std::size_t size, void* out,
++                      KartRuntime::ReservationJournal::Stamp& stamp);
++    bool WriteReserved(Common::ProcessAddress addr, std::size_t size, const void* data,
++                       const void* expected, KartRuntime::ReservationJournal::Stamp stamp);
+ 
+diff --git a/src/core/device_memory_manager.inc b/src/core/device_memory_manager.inc
+--- a/src/core/device_memory_manager.inc
++++ b/src/core/device_memory_manager.inc
+@@ -25,3 +25,4 @@
+ #include "core/device_memory_manager.h"
+-#include "core/memory.h"
++#include "core/memory.h"
++#include "kart_runtime/reservation_journal.h"
+ 
+@@ -371,3 +372,5 @@
+     }
+-    std::memcpy(ptr, &value, sizeof(T));
++    auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++    std::memcpy(ptr, &value, sizeof(T));
++    journal.RecordWrite(ptr, sizeof(T));
+ }
+@@ -463,3 +466,5 @@
+         [&](size_t copy_amount, u8* const dst_ptr) {
+-            std::memcpy(dst_ptr, src_pointer, copy_amount);
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memcpy(dst_ptr, src_pointer, copy_amount);
++            journal.RecordWrite(dst_ptr, copy_amount);
+         },
+@@ -522,3 +527,5 @@
+         [&](size_t copy_amount, u8* const dst_ptr) {
+-            std::memcpy(dst_ptr, src_pointer, copy_amount);
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memcpy(dst_ptr, src_pointer, copy_amount);
++            journal.RecordWrite(dst_ptr, copy_amount);
+         },
+diff --git a/src/video_core/memory_manager.cpp b/src/video_core/memory_manager.cpp
+--- a/src/video_core/memory_manager.cpp
++++ b/src/video_core/memory_manager.cpp
+@@ -14,3 +14,4 @@
+ #include "core/hle/kernel/k_process.h"
+-#include "memory_manager.h"
++#include "memory_manager.h"
++#include "kart_runtime/reservation_journal.h"
+ #include "video_core/guest_memory.h"
+@@ -263,3 +264,5 @@
+         // NOTE: Avoid adding any extra logic to this fast-path block
+-        std::memcpy(page_pointer, &data, sizeof(T));
++        auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++        std::memcpy(page_pointer, &data, sizeof(T));
++        journal.RecordWrite(page_pointer, sizeof(T));
+         return;
+@@ -433,3 +436,7 @@
+         u8* physical = memory.GetPointer<u8>(dev_addr_base);
+-        std::memcpy(physical, src_buffer, copy_amount);
++        {
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memcpy(physical, src_buffer, copy_amount);
++            journal.RecordWrite(physical, copy_amount);
++        }
+         src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
+@@ -446,3 +453,7 @@
+             u8* physical = memory.GetPointer<u8>(dev_addr_base);
+-            std::memcpy(physical, src_buffer, copy_amount);
++            {
++                auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++                std::memcpy(physical, src_buffer, copy_amount);
++                journal.RecordWrite(physical, copy_amount);
++            }
+         }
