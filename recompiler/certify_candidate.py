@@ -110,6 +110,26 @@ def state(pc,budget=1):
     c.n=1;c.c=1;c.fpsr=0x10;return c
 
 
+def alignment_form(word):
+    """Independent raw encoding inventory; no translator decoder dependency."""
+    scalar=word&0x3ffffc00
+    store=word&0x3fe0fc00
+    pair_load=word&0xbfff8000
+    pair_store=word&0xbfe08000
+    rt,rn,rt2,rs=word&31,(word>>5)&31,(word>>10)&31,(word>>16)&31
+    size=1<<(word>>30)
+    if scalar in (0x085f7c00,0x085ffc00):return 8,size,rn
+    if scalar==0x08dffc00:return 10,size,rn
+    if scalar==0x089ffc00:return 11,size,rn
+    if store in (0x08007c00,0x0800fc00) and (rs==31 or rs not in (rt,rn)):
+        return 9,size,rn
+    if pair_load in (0x887f0000,0x887f8000) and rt!=rt2:
+        return 8,8<<((word>>30)&1),rn
+    if pair_store in (0x88200000,0x88208000) and (rs==31 or rs not in (rt,rt2,rn)):
+        return 9,8<<((word>>30)&1),rn
+    return None
+
+
 def verify(session,mappings):
     results=[];targets=[0,1,U64];choices=[]
     for m in mappings:
@@ -117,7 +137,7 @@ def verify(session,mappings):
         targets.extend((m.bias+seg.va,m.bias+seg.va+len(seg.data)-4,m.bias+seg.va+1))
     targets=tuple(dict.fromkeys(targets))
     for m in mappings:
-        counts=Counter();cases=0;direct=0;events=Counter();faults=0;br=blr=ret=None
+        counts=Counter();cases=0;direct=0;events=Counter();alignment=Counter();faults=0;br=blr=ret=None
         seg=next(s for s in m.image.segments if 'x' in s.flags)
         begin=m.bias+seg.va;end=begin+len(seg.data)
         for pc in (begin,end-4):require(session.lookup(session.handle,pc)==1,'registry entry missing')
@@ -143,6 +163,20 @@ def verify(session,mappings):
                 c=state(pc);expected=Context.from_buffer_copy(c);expected.pc=(pc+4*imm)&U64;expected.chain_budget=0
                 if major==0x25:expected.x[30]=pc+4
                 status,_=session.execute(c);require(status==0 and bytes(c)==bytes(expected),'native direct mismatch');direct+=1
+            form=alignment_form(word)
+            if form and form[1]>1:
+                op,size,rn=form
+                # Fault on mapped immutable text, deliberately offset one byte.
+                # No ordinary or exclusive memory callback may be reached.
+                address=begin+1
+                require(address&(size-1),'alignment fixture address unexpectedly aligned')
+                c=state(pc);c.x[rn]=address
+                expected=Context.from_buffer_copy(c);expected.chain_budget=0;expected.halted=5
+                status,fault=session.execute(c)
+                require(status==2 and bytes(c)==bytes(expected) and
+                    (fault.kind,fault.op,fault.pc,fault.word,fault.address)==(3,op,pc,word,address),
+                    'native alignment fault mismatch')
+                alignment[str(op)]+=1
             name=known_fallthrough(word)
             op=HOSTED_SYSTEM_OPS.get(name,0)
             if not op and exception_encoding(word,'cortex-a57'):op=7
@@ -164,7 +198,8 @@ def verify(session,mappings):
                 status,f=session.execute(c);require(status==2 and bytes(c)==bytes(expected) and
                     (f.kind,f.op,f.pc,f.word,f.address)==(1,op,pc,word,U64),'native SE1 translation fault mismatch')
         results.append(dict(module=m.name,entries=len(seg.data)//4,direct_sites=direct,
-                    indirect_sites=dict(counts),indirect_cases=cases,events=dict(events),undefined_events=faults))
+                    indirect_sites=dict(counts),indirect_cases=cases,events=dict(events),
+                    alignment_events=dict(alignment),undefined_events=faults))
     cross=miss=0;return_pc=0x7ffffffffc
     for br,blr,_ in choices:
         for src,call in ((br,False),(blr,True)):
@@ -181,7 +216,7 @@ def verify(session,mappings):
                 require(status==1 and c.pc==dest and c.chain_budget==1 and not c.halted,'native invalid target accepted');miss+=1
     return dict(modules=results,entries=sum(m['entries'] for m in results),
                 cross_module=cross,invalid_targets=miss,production_ready=False,
-                scope='native ABI6 full-text coverage, control transfers and SE1 event transport; not Horizon delivery')
+                scope='native ABI6 full-text coverage, control transfers and SE1 event/alignment transport; not Horizon delivery')
 
 
 def certify(exefs,bundle,expected,cxx='c++'):
