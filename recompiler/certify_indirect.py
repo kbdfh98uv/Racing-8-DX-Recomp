@@ -199,6 +199,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--exefs',required=True,type=Path);p.add_argument('--audit',required=True,type=Path)
     p.add_argument('--bundle',required=True,type=Path);p.add_argument('--runner',required=True,type=Path)
+    p.add_argument('--negligence-catalog',type=Path,help='explicitly certify a modified bundle against its own audit and private catalog')
     a=p.parse_args()
     try:
         require(a.audit.is_file() and a.audit.stat().st_size<=LIMIT,'invalid audit file')
@@ -206,7 +207,11 @@ def main():
         mpath=a.bundle/'bundle.experimental.json'
         require(mpath.is_file() and not mpath.is_symlink() and mpath.stat().st_size<=1<<20,'invalid experimental manifest')
         manifest=json.loads(mpath.read_text())
-        require('negligence' not in report and 'negligence' not in manifest,'pristine phase 09 certificate does not cover NEGLIGENCE variants')
+        modified='negligence' in manifest or 'negligence' in report
+        require(modified==(a.negligence_catalog is not None),'NEGLIGENCE certificate requires explicit private catalog')
+        if modified:
+            require(isinstance(manifest.get('negligence'),dict) and manifest['negligence']==report.get('negligence'),
+                    'NEGLIGENCE audit/bundle identity mismatch')
         require(manifest.get('format')=='kart-experimental-aot-1' and manifest.get('hosted_system') is True and manifest.get('full_text_candidates') is True and manifest.get('engine_compatible') is False and manifest.get('coverage_complete') is False,'expected experimental hosted full-text bundle')
         modules=report['modules'];records=manifest['modules'];names=[m['name'] for m in modules]
         require(names==[m['name'] for m in records]==[n for n in NAMES if (a.exefs/n).exists()] and 'main' in names,'module set mismatch')
@@ -214,7 +219,7 @@ def main():
             name=m['name'];raw=read_module(a.exefs/name)
             require(hashlib.sha256(raw).hexdigest()==m['input_sha256']==r['input_sha256'],'native original identity mismatch')
             im=parse(raw);require(im.kind=='NSO0','expected NSO0')
-        bundle=Bundle(a.exefs,a.bundle,a.runner)
+        bundle=Bundle(a.exefs,a.bundle,a.runner,negligence_catalog=a.negligence_catalog)
         targets=[0,1,U64]
         for m in bundle.maps:
             for start,n in spans(m.image):targets.extend((m.bias+start,m.bias+start+4*(n-1),m.bias+start+1))
@@ -229,7 +234,9 @@ def main():
             results.append(dict(module=m['name'],**result))
         require(sum(r['unresolved_sites_checked'] for r in results)==report['missing_static_targets'],
                 'unaccounted whole-title CFG transfer')
-        print(json.dumps(dict(cfg_native_coverage_certified=True,modules=results,unresolved_sites_checked=sum(r['unresolved_sites_checked'] for r in results),single_step_cases=sum(r['single_step_cases'] for r in results),lookup_checks=sum(r['lookup_checks'] for r in results),registry_checks=registry_checks,cross_module=cross_module,production_ready=False),sort_keys=True))
+        result=dict(cfg_native_coverage_certified=True,modules=results,unresolved_sites_checked=sum(r['unresolved_sites_checked'] for r in results),single_step_cases=sum(r['single_step_cases'] for r in results),lookup_checks=sum(r['lookup_checks'] for r in results),registry_checks=registry_checks,cross_module=cross_module,production_ready=False)
+        if modified:result.update(certificate_scope='negligence-variant',negligence=manifest['negligence'])
+        print(json.dumps(result,sort_keys=True))
     except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:p.exit(2,f'indirect certification: {exc}\n')
 
 if __name__=='__main__':main()

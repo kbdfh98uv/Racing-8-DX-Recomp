@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import copy
-import hashlib
 import json
 from pathlib import Path
-import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -80,5 +80,29 @@ class NegligenceTests(unittest.TestCase):
             catalog.write_text(json.dumps(doc))
             with self.assertRaisesRegex(ImageError,'profile/catalog mismatch'):Bundle(exefs,out,runner,negligence_catalog=catalog)
             self.assertEqual((exefs/'main').read_bytes(),raw);self.assertEqual((exefs/'sdk').read_bytes(),raw)
+
+    def test_certifier_binds_variant_to_its_own_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);exefs,catalog,doc,_=self.fixture(root)
+            opts=dict(embedded_roots=True,full_text_candidates=True,hosted_system=True,
+                      guest_cpu='cortex-a57',negligence_catalog=catalog,negligence_profile='profile-a')
+            report=audit(exefs,strict_cfg=True,check_relocations=True,**opts)
+            audit_file=root/'audit.json';audit_file.write_text(json.dumps(report))
+            out=root/'mod';build(exefs,out,**opts)
+            runner=root/'runner.so';compile_runner(runner)
+            cmd=[sys.executable,str(Path(__file__).with_name('certify_indirect.py')),
+                 '--exefs',str(exefs),'--audit',str(audit_file),'--bundle',str(out),'--runner',str(runner)]
+            missing=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+            self.assertEqual(missing.returncode,2);self.assertIn('explicit private catalog',missing.stderr)
+            cmd+=['--negligence-catalog',str(catalog)]
+            checked=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+            self.assertEqual(checked.returncode,0,checked.stderr)
+            result=json.loads(checked.stdout)
+            self.assertTrue(result['cfg_native_coverage_certified']);self.assertFalse(result['production_ready'])
+            self.assertEqual(result['certificate_scope'],'negligence-variant')
+            self.assertEqual(result['negligence'],report['negligence'])
+            report['negligence']['profile']='profile-b';audit_file.write_text(json.dumps(report))
+            rejected=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+            self.assertEqual(rejected.returncode,2);self.assertIn('audit/bundle identity mismatch',rejected.stderr)
 
 if __name__=='__main__':unittest.main()

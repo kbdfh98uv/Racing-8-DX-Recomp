@@ -157,3 +157,28 @@ class Plan:
 def selected_plan(catalog, profile, exefs):
     require((catalog is None) == (profile is None), 'NEGLIGENCE requires catalog and profile together')
     return None if catalog is None else Plan(catalog, profile, exefs)
+
+
+def main():
+    import argparse
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--catalog',required=True,type=Path)
+    p.add_argument('--list',action='store_true',help='list profile names and record counts')
+    p.add_argument('--exefs',type=Path)
+    p.add_argument('--profile')
+    a=p.parse_args()
+    try:
+        if a.list:
+            require(a.exefs is None and a.profile is None,'--list does not select a profile')
+            doc,_=read_catalog(a.catalog)
+            aliases={v:k for k,v in ALIASES.items()}
+            for profile in doc['profiles']:
+                name=profile['name']
+                print(name+(' ['+aliases[name]+']' if name in aliases else '')+
+                      (' (excluded: 30FPS)' if '30fps' in name.lower() else ''))
+        else:
+            require(a.exefs is not None and a.profile is not None,'validation requires --exefs and --profile')
+            print(json.dumps(Plan(a.catalog,a.profile,a.exefs).manifest,sort_keys=True,indent=2))
+    except (OSError,ValueError) as exc:p.exit(2,f'negligence: {exc}\n')
+
+if __name__=='__main__':main()
