@@ -1354,10 +1354,14 @@ static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned 
 /* FMA3 is available on Gracemont, but not on every x86-64 host.
  * Isolate AVX/FMA instructions in a target-specific function and check
  * the OS-enabled AVX feature before calling it. Do not globally raise ISA.
- * Finite normal/zero operands only; unsupported exception cases fail closed.
+ * Finite normal/zero fast path; portable integer FMA handles other cases.
  * Sign changes implement the ARM addend/product signs before ONE rounding. */
 static inline int aot_fma_available(void){
+#ifdef KART_AOT_PORTABLE_FMA
+    return 0;
+#else
     return __builtin_cpu_supports("avx")&&__builtin_cpu_supports("fma");
+#endif
 }
 __attribute__((target("avx,fma")))
 static inline int aot_fma_native(uint64_t a,uint64_t b,uint64_t z,unsigned width,
@@ -1378,47 +1382,129 @@ static inline int aot_fma_native(uint64_t a,uint64_t b,uint64_t z,unsigned width
     const unsigned exceptions=_mm_getcsr()&63;_mm_setcsr(saved);
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
     const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
-    if((exceptions&19)||aot_fp_denormal(result,exp,frac))return 0;
+    if((exceptions&19)||aot_fp_denormal(result,exp,frac)||
+       ((exceptions&32)&&(result&~(UINT64_C(1)<<(width-1)))<=frac+1))return 0;
     *flags|=(exceptions&60)>>1;*output=result;return 1;
 }
-static inline int aot_fp_fused(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned ra,unsigned width,unsigned op){
+/* Portable exact FMA fallback: align two integer terms to bit 126. A binary64
+ * product has at most 106 significant bits, an addend 53. Cancellation that
+ * can affect the high bits occurs only when both terms are exact in this
+ * window. For distant terms, right-shift-jam retains rounding direction and
+ * inexactness; the dominant term has ample trailing zeros. */
+static inline unsigned aot_u128_top(__uint128_t n) {
+    const uint64_t hi=(uint64_t)(n>>64);
+    return hi?127u-(unsigned)__builtin_clzll(hi):63u-(unsigned)__builtin_clzll((uint64_t)n);
+}
+static inline __uint128_t aot_u128_align(__uint128_t n,int shift) {
+    if(shift>=0)return n<<(unsigned)shift;
+    unsigned r=(unsigned)-shift;
+    if(r>=128)return n!=0;
+    return (n>>r)|((n&(((__uint128_t)1<<r)-1))!=0);
+}
+static inline uint64_t aot_fp_round128(__uint128_t n,int scale,uint64_t sign,
+                                       unsigned width,unsigned rm,int fz,uint64_t*flags) {
+    const unsigned frac=width==32?23:52,bias=width==32?127:1023;
+    const uint64_t inf=(uint64_t)(bias*2+1)<<frac;
+    const unsigned top=aot_u128_top(n);
+    int e=(int)top+scale;
+    const int minimum=1-(int)bias,tiny=e<minimum;
+    if(tiny&&fz){*flags|=8;return sign;}
+    const int shift=(tiny?minimum:e)-(int)frac-scale;
+    uint64_t q=0;int rem=0,half_cmp=-1;
+    if(shift<=0)q=(uint64_t)n<<(unsigned)-shift;
+    else if(shift<128){
+        const __uint128_t half=(__uint128_t)1<<(shift-1),low=n&((half<<1)-1);
+        q=(uint64_t)(n>>shift);rem=low!=0;half_cmp=low<half?-1:low>half?1:0;
+    }else{
+        rem=1;
+        if(shift==128){const __uint128_t half=(__uint128_t)1<<127;half_cmp=n<half?-1:n>half?1:0;}
+    }
+    if(rem){
+        if(rm==0?(half_cmp>0||(half_cmp==0&&(q&1))):((rm==1&&!sign)||(rm==2&&sign)))++q;
+        *flags|=16|(tiny?8:0);
+    }
+    if(q==(UINT64_C(1)<<(frac+1))){q>>=1;++e;}
+    if(e>(int)bias){
+        *flags|=20;
+        return sign|((rm==0||(rm==1&&!sign)||(rm==2&&sign))?inf:inf-1);
+    }
+    return sign|(tiny?q:(((uint64_t)(e+(int)bias)<<frac)|(q&((UINT64_C(1)<<frac)-1))));
+}
+static inline uint64_t aot_fma_portable(uint64_t a,uint64_t b,uint64_t z,unsigned width,
+                                       uint64_t fpcr,uint64_t*flags) {
+    const unsigned frac=width==32?23:52,bias=width==32?127:1023;
+    const uint64_t sign=UINT64_C(1)<<(width-1),mask=(UINT64_C(1)<<frac)-1;
+    const uint64_t inf=(uint64_t)(bias*2+1)<<frac,quiet=(mask+1)>>1;
+    const unsigned rm=(unsigned)(fpcr>>22)&3;
+    const int fz=(fpcr&UINT64_C(0x01000000))!=0,dn=(fpcr&UINT64_C(0x02000000))!=0;
+    if(fz){
+        if(aot_fp_denormal(a,inf,mask)){a&=sign;*flags|=0x80;}
+        if(aot_fp_denormal(b,inf,mask)){b&=sign;*flags|=0x80;}
+        if(aot_fp_denormal(z,inf,mask)){z&=sign;*flags|=0x80;}
+    }
+    const uint64_t am=a&~sign,bm=b&~sign,zm=z&~sign;
+    const int invalid_product=(am==inf&&!bm)||(bm==inf&&!am);
+    const uint64_t operands[3]={z,a,b};
+    for(unsigned i=0;i<3;++i){
+        const uint64_t v=operands[i];
+        if((v&~sign)>inf&&!(v&quiet)){*flags|=1;return dn?inf|quiet:v|quiet;}
+    }
+    if(zm>inf&&invalid_product){*flags|=1;return inf|quiet;}
+    for(unsigned i=0;i<3;++i){
+        const uint64_t v=operands[i];
+        if((v&~sign)>inf)return dn?inf|quiet:v;
+    }
+    const uint64_t ps=(a^b)&sign,zs=z&sign;
+    const int pi=am==inf||bm==inf;
+    if(invalid_product||(pi&&zm==inf&&ps!=zs)){*flags|=1;return inf|quiet;}
+    if(pi)return ps|inf;
+    if(zm==inf)return z;
+    const int ea=(int)(am>>frac),eb=(int)(bm>>frac),ez=(int)(zm>>frac);
+    const uint64_t ma=(am&mask)|(ea?mask+1:0),mb=(bm&mask)|(eb?mask+1:0),mz=(zm&mask)|(ez?mask+1:0);
+    const int ep=(ea?ea:1)+(eb?eb:1)-2*((int)bias+(int)frac);
+    const int sz=(ez?ez:1)-(int)bias-(int)frac;
+    const __uint128_t p=(__uint128_t)ma*mb;
+    if(!p&&!mz)return ps==zs?ps:rm==2?sign:0;
+    if(!p)return aot_fp_round128(mz,sz,zs,width,rm,fz,flags);
+    if(!mz)return aot_fp_round128(p,ep,ps,width,rm,fz,flags);
+    const int pt=(int)aot_u128_top(p)+ep,zt=(int)aot_u128_top(mz)+sz;
+    const int scale=(pt>zt?pt:zt)-126;
+    const __uint128_t x=aot_u128_align(p,ep-scale),y=aot_u128_align(mz,sz-scale);
+    if(ps==zs)return aot_fp_round128(x+y,scale,ps,width,rm,fz,flags);
+    if(x==y)return rm==2?sign:0;
+    return x>y?aot_fp_round128(x-y,scale,ps,width,rm,fz,flags):aot_fp_round128(y-x,scale,zs,width,rm,fz,flags);
+}
+static inline int aot_fma_bits(uint64_t a,uint64_t b,uint64_t z,unsigned width,
+                               uint64_t fpcr,uint64_t*flags,uint64_t*out){
+    if(fpcr&~UINT64_C(0x07c00000))return 0;
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
     const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    if(aot_fma_available()&&(a&exp)!=exp&&(b&exp)!=exp&&(z&exp)!=exp&&
+       !aot_fp_denormal(a,exp,frac)&&!aot_fp_denormal(b,exp,frac)&&!aot_fp_denormal(z,exp,frac)&&
+       aot_fma_native(a,b,z,width,(unsigned)(fpcr>>22)&3,flags,out))return 1;
+    *out=aot_fma_portable(a,b,z,width,fpcr,flags);return 1;
+}
+static inline int aot_fp_fused(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned ra,unsigned width,unsigned op){
     const uint64_t mask=width==32?UINT32_MAX:UINT64_MAX,sign=UINT64_C(1)<<(width-1);
     uint64_t a=c->vreg[rn][0]&mask,b=c->vreg[rm][0]&mask,z=c->vreg[ra][0]&mask;
-    if((c->fpcr&~(UINT64_C(3)<<22))||!aot_fma_available()||
-       (a&exp)==exp||(b&exp)==exp||(z&exp)==exp||
-       aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)||aot_fp_denormal(z,exp,frac)){
-        c->halted=2;return 0;
-    }
     if(((op&1)!=0)!=((op&2)!=0))a^=sign;
     if(op&2)z^=sign;
     uint64_t flags=c->fpsr,value=0;
-    if(!aot_fma_native(a,b,z,width,(unsigned)(c->fpcr>>22)&3,&flags,&value)){
-        c->halted=2;return 0;
-    }
+    if(!aot_fma_bits(a,b,z,width,c->fpcr,&flags,&value)){c->halted=2;return 0;}
     c->fpsr=flags;aot_fp_write(c,rd,width,value);return 1;
 }
-/* AdvSIMD fused multiply-accumulate. Preserve the original addend and all
- * input lanes until the entire instruction succeeds (including aliases).
- * Reuse the existing FMA3 restricted FP contract; no multiply/add split. */
+/* Preserve all inputs until every lane succeeds, including register aliases. */
 static inline int aot_vec_fused(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,
                                 unsigned width,unsigned total,int index,int subtract){
     const unsigned bytes=width/8;
-    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
-    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
     const uint64_t sign=UINT64_C(1)<<(width-1);
     uint64_t result[2]={0,0},flags=c->fpsr;
-    if((c->fpcr&~(UINT64_C(3)<<22))||!aot_fma_available()){c->halted=2;return 0;}
+    if(c->fpcr&~UINT64_C(0x07c00000)){c->halted=2;return 0;}
     for(unsigned i=0;i<total/bytes;++i){
         uint64_t a=aot_lane(c->vreg[rn],bytes,i);
         uint64_t b=aot_lane(c->vreg[rm],bytes,index<0?i:(unsigned)index);
         uint64_t z=aot_lane(c->vreg[rd],bytes,i),v=0;
-        if((a&exp)==exp||(b&exp)==exp||(z&exp)==exp||
-           aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac)||aot_fp_denormal(z,exp,frac)||
-           !aot_fma_native(subtract?a^sign:a,b,z,width,(unsigned)(c->fpcr>>22)&3,&flags,&v)){
-            c->halted=2;return 0;
-        }
+        if(!aot_fma_bits(subtract?a^sign:a,b,z,width,c->fpcr,&flags,&v)){c->halted=2;return 0;}
         aot_set_lane(result,bytes,i,v);
     }
     memcpy(c->vreg[rd],result,sizeof result);c->fpsr=flags;return 1;

@@ -115,14 +115,14 @@ class TitleVectorTests(unittest.TestCase):
                         c.n=1;c.fpsr=2
                         for r,vs in ((0,[10,20,30,40]),(1,[2,3,4,5]),(rm,[5,7,9,11])):
                             raw=pack(vs[:16//lane]);c.vreg[r][:]=struct.unpack('<QQ',raw)
-                        if bad:c.vreg[1][0]=1
+                        if bad:c.fpcr=1<<8
                         original=tuple(c.vreg[rd])
                         def lanes(r):
                             raw=struct.pack('<QQ',*c.vreg[r])
                             return [struct.unpack(fmt,raw[i:i+lane])[0] for i in range(0,16,lane)]
                         a,b,z=lanes(1),lanes(rm),lanes(rd)
                         lib.recomp_image_run_slice(C.byref(c))
-                        if bad or not lib.test_has_fma():
+                        if bad:
                             self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),(2,0x10000+off,original,2))
                         else:
                             want=pack([z[i]+(-1 if sub else 1)*a[i]*b[i if index<0 else index] for i in range(total//lane)])

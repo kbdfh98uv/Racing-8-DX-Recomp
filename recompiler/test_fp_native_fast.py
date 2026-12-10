@@ -90,7 +90,6 @@ class FpNativeFastTests(unittest.TestCase):
             with self.subTest(cc=cc),tempfile.TemporaryDirectory() as tmp:
                 lib=compile_source(Path(tmp)/'fma',cc,code,'fma.so')
                 lib.recomp_image_set_base(0x10000)
-                available=bool(lib.test_has_fma())
                 for off,fw,kind,rd in forms:
                     frac,bias=(23,127) if fw==32 else (52,1023)
                     sign=1<<(fw-1);one=bias<<frac
@@ -104,15 +103,13 @@ class FpNativeFastTests(unittest.TestCase):
                             c.fpcr=rm<<22;c.fpsr=2;c.n=1;c.c=1
                             for reg,val in ((0,0x1234),(1,a),(2,b),(3,z)):c.vreg[reg][:]=(val,0x5678)
                             old=tuple(c.vreg[rd]);lib.recomp_image_run_slice(C.byref(c))
-                            if not available:
-                                self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),(2,0x10000+off,old,2));continue
                             x,y,w=[fraction(t,fw) for t in (a,b,z)]
                             v=w+x*y if kind==0 else w-x*y if kind==1 else -w-x*y if kind==2 else -w+x*y
                             want,flags=rounded(v,fw,rm)
                             self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr,c.n,c.c),
                                 (0,0x10004+off,(want,0),2|flags,1,1),(fw,kind,rm,a,b,z))
                     c=Context();c.pc=0x10000+off;c.pending_svc=(1<<64)-1;c.chain_budget=1
-                    c.vreg[1][0]=1;c.vreg[2][0]=one;c.vreg[3][0]=one
+                    c.fpcr=1<<8;c.vreg[1][0]=1;c.vreg[2][0]=one;c.vreg[3][0]=one
                     old=tuple(c.vreg[rd]);lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd])),(2,0x10000+off,old))
 if __name__=='__main__':unittest.main()
