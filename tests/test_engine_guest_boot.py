@@ -358,6 +358,18 @@ def main():
                 0x14000002, 0x1000, 0xd2800001,
                 0xd50b7b21, 0x14000000), (12,0xd50b7b21,1,5,0)),
         )
+        # Misalignment on a mapped data address must queue the original
+        # instruction, not reach a memory callback or the following UDF.
+        cases += tuple(
+            (label, (0x14000002,0x1000,adr(1,8,0x2061),word,0),
+             (12,word,3,op,(0x2061,)))
+            for label, word, op in (
+                ('candidate-ldxr-misaligned',0xc85f7c23,8),
+                ('candidate-stxr-misaligned',0xc8047c22,9),
+                ('candidate-ldar-misaligned',0xc8dffc23,10),
+                ('candidate-stlr-misaligned',0xc89ffc22,11),
+                ('candidate-ldxp-misaligned',0xc87f1023,8),
+                ('candidate-stxp-misaligned',0xc8251023,9)))
         for label, words, fault in cases:
             fixture = root/(label+'-exefs')
             shutil.copytree(exefs,fixture)

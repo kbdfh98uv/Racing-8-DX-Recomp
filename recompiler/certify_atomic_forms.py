@@ -27,6 +27,7 @@ LOAD = C.CFUNCTYPE(U64, C.c_void_p, U64, C.c_uint32)
 STORE = C.CFUNCTYPE(None, C.c_void_p, U64, C.c_uint32, U64)
 EXSTORE = C.CFUNCTYPE(C.c_uint32, C.c_void_p, U64, C.c_uint32, U64)
 CLEAR = C.CFUNCTYPE(None, C.c_void_p)
+EVENT = C.CFUNCTYPE(C.c_uint, C.c_void_p, C.c_uint, U64, C.c_uint32, U64)
 
 
 def form(w):
@@ -71,7 +72,8 @@ def exercise(words, compilers=('gcc','clang')):
     words = sorted(set(words)); require(bool(words),'no forms')
     body = [item for w in words for item in (w, 0xd65f03c0)]
     code, _ = generate(image(body), roots=list(range(0, len(body)*4,8)),
-                       production_candidate=True, guest_cpu='cortex-a57', local_chains=True)
+                       production_candidate=True, guest_cpu='cortex-a57', local_chains=True,
+                       candidate_system_events=True)
     result = {}
     for cc in compilers:
         require(bool(shutil.which(cc)), 'missing requested compiler')
@@ -88,6 +90,13 @@ def exercise(words, compilers=('gcc','clang')):
             assert lib.recomp_image_guard_v2(2) == 2
             lib.recomp_image_set_base(BASE);generation[0]=1
             calls=[]; mode='ok'; memory=0; current=None
+            @EVENT
+            def event(_,op,pc,word,addr):
+                calls.append(('event',op,pc,word,addr))
+                return 2
+            if any(form(w)[1]>1 for w in words):
+                lib.recomp_image_system_events_v1.argtypes = [C.c_uint,EVENT]
+                assert lib.recomp_image_system_events_v1(1,event)
             @LOAD
             def load(_,addr,size):
                 if not size:
@@ -134,7 +143,10 @@ def exercise(words, compilers=('gcc','clang')):
                     memory=0xfedcba9876543210; initial=memory
                     want=Context.from_buffer_copy(bytes(c));want.chain_budget=0
                     expected=[]; want_memory=initial
-                    if mode=='misaligned':want.halted=2
+                    if mode=='misaligned':
+                        want.halted=5
+                        event_op=10 if op=='LDAR' else 11 if op=='STLR' else 8 if op in ('LDXR','LDAXR') else 9
+                        expected=[('event',event_op,c.pc,w,ADDRESS+1)]
                     else:
                         if op in ('LDAR','LDXR','LDAXR'):
                             expected=[('load' if op=='LDAR' else 'exload',ADDRESS,size)]
@@ -161,7 +173,7 @@ def main():
     p.add_argument('--cc',action='append',choices=('gcc','clang'));args=p.parse_args()
     words,counts=inventory(args.exefs)
     report={'modules':counts,'unique_forms':len(words),'cases':exercise(words,args.cc or ('gcc','clang')),
-            'scope':'generated ABI6 scalar exclusive/ordered forms with synthetic callback memory; not a production backend certificate'}
+            'scope':'generated ABI6/SE1 scalar exclusive/ordered forms with synthetic callback memory and precise alignment events; not a production backend certificate'}
     print(json.dumps(report,sort_keys=True))
 
 if __name__=='__main__':main()
