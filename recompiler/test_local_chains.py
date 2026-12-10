@@ -38,12 +38,16 @@ class LocalChainTests(unittest.TestCase):
         # are local and every aligned PC remains independently callable.
         words=[0x91000400,0x14000001,0xf1000421,0x54ffffa1,0xd65f03c0]
         im=image(words)
-        old,_=generate(im,production_candidate=True,local_chains=False)
+        old,_=generate(im,production_candidate=True,local_chains=False,candidate_entry_gate=False)
         new,_=generate(im,production_candidate=True,local_chains=True)
         self.assertIn('    goto L_8;',new)
         self.assertIn('if(c->pc==(load_bias+UINT64_C(0x0)))goto L_0;',new)
         self.assertIn('    goto L_10;',new)
         self.assertNotIn('if(c->pc>=load_bias&&!(c->pc&3)){',new)
+        gate='!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2'
+        self.assertEqual(new.count(gate),new.count('static void body_')+2)
+        self.assertNotIn('guard_enabled&&!aot_guard_word',new)
+        self.assertIn('guard_enabled&&!aot_guard_word',old)
         self.assertEqual(new,generate(im,production_candidate=True,local_chains=True)[0])
         # Experimental rebasing retains the previous alignment/range checks.
         self.assertIn('if(c->pc>=load_bias&&!(c->pc&3)){',

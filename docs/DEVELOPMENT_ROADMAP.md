@@ -53,7 +53,7 @@ milestones closed; not a percentage of code, effort or actual game readiness.
 
 ## Active implementation phase: 10
 
-Phase 07 certification remains open (private-title boot and Windows engine), explicitly deferred, not waived. Phases 08 and 09 are closed for the inventoried private module set and scoped CFG/native-address coverage. Phase 10 now owns native lowering and production ABI work; phases 11–17 retain earlier work but remain frozen until preceding implementation gates close. Phase 18–20 are acceptance phases and remain pending. Follow [CONTRIBUTING.md](../CONTRIBUTING.md).
+Phase 07 certification remains open (private-title boot and Windows engine), explicitly deferred, not waived. Phases 08 and 09 are closed for the inventoried private module set and scoped CFG/native-address coverage. Phase 10 now owns native lowering and production ABI work (see [phase 10 evidence and open exit gates](PHASE10_EVIDENCE.md)); phases 11–17 retain earlier work but remain frozen until preceding implementation gates close. Phase 18–20 are acceptance phases and remain pending. Follow [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ### Phase 09 exit checklist (closed)
 

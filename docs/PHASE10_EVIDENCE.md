@@ -8,7 +8,8 @@ acceptance remains deferred, not waived.
 
 - Candidate-only exact local direct edges remove redundant dispatch checks
   at a negotiated base; retain all target instruction guards and budgets.
-  Commit 178a7e8; exact independent recompiler workflow 48440221500 passed.
+  Commit 178a7e8; exact independent recompiler workflow 48440221500 passed
+  (320 tests; all informational A/B steps completed).
 - Decoded scalar register access is emitted directly; W promotion,
   zero-extension, SP/XZR distinction and discarded-result side effects are
   preserved by design. O0/O2 regression and deterministic split DSO tests
@@ -18,6 +19,13 @@ acceptance remains deferred, not waived.
   dispatches BLR/RET cross-module transfers, stale-code rejection,
   generation invalidation and fail-closed address misses. This does not
   wire the production engine's loader or mapping lifecycle. CI pending.
+- Local exact source archive for c544fba verified against the Actions SHA-256;
+  all six focused register/reproducibility/direct-chain/router tests passed.
+- Candidate ABI negotiation checks now run once per native entry when local
+  chains are enabled; quiescent host reconfiguration is mandatory. Retained
+  pointers still reject revoked capabilities, and every instruction checks
+  generation, PC, original word and execution budget. Fourteen focused tests
+  passed locally (GCC/Clang). No change to the unchained default.
 
 ## Exit checklist
 
@@ -39,3 +47,32 @@ acceptance remains deferred, not waived.
 The phase 11 complete architectural semantics gate stays separate; any
 required phase 10 dependency must be explicit and fail closed. No interpreter,
 JIT, dummy success callbacks or fallback is permitted.
+
+## Entry-gate local A/B (synthetic, not game FPS)
+
+AMD EPYC 9V74 virtual x86-64 environment; GCC 14.2.0 and Clang 17.0.0,
+-O2, portable x86-64, identical checksums, 7 samples (first discarded).
+Compare the same local chains and cold-path guard with the former per-instruction
+ABI gate. Guest instruction throughput in millions per second:
+
+| Compiler | Dispatch old → new | Vector old → new | Executable bytes old → new |
+|---|---:|---:|---:|
+| GCC | 192.917 → 298.601 (+54.78%) | 119.777 → 205.475 (+71.55%) | 212040 → 208384 |
+| Clang | 239.750 → 288.285 (+20.24%) | 261.472 → 264.014 (+0.97%) | 208128 → 179416 |
+
+Unchained results were mixed (GCC vector -1.37%, Clang vector -3.59% and
+Clang executable +4.96%), so entry-gate hoisting is enabled by default only
+when native local chains are selected. This is a single synthetic benchmark
+on a virtual host, not representative low-end hardware evidence. CI and
+private-title production system/exception semantics remain open.
+
+## Pinned engine trap incompatibility
+
+Source audit of pinned Suyu `5949cab3ba93233ddd1c319bfc6f010f6cfa910a`
+`src/core/arm/recomp/arm_recomp.cpp`: halt 2 is unhandled, halt 3 is an
+instruction breakpoint, halt 4 is IC IVAU (address transported in pending_svc,
+PC retained until the host invalidates the instruction cache). The experimental
+undefined stop uses 3, which must not be presented to that host as genuine
+undefined-instruction delivery. The existing IC IVAU handler is not proof of
+complete address-translation/cache-maintenance semantics. Keep production
+hosted-system lowering blocked until the explicit contracts are implemented.

@@ -630,12 +630,14 @@ def _guard_index(instructions):
 
 def generate(image, roots=(), production_candidate=False, *, compact_dispatch=True,
              local_chains=False, max_instructions=DEFAULT_MAX_INSTRUCTIONS, guest_cpu=None,
-             compact_graph=False, source_stream=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False):
+             compact_graph=False, source_stream=None, abi_switch_roots=False, full_text_candidates=False, hosted_system=False,
+             candidate_entry_gate=None):
     """Return native source and graph, or write source to a supplied text stream.
 
     The caller owns and closes the stream. Bundle builds can discard partial
     output on error; guards and dispatch tables are identical in both modes.
     """
+    if candidate_entry_gate is None:candidate_entry_gate=local_chains
     require(not (production_candidate and hosted_system),'hosted system is experimental only')
     graph=discover(image,max_instructions=max_instructions,extra_roots=roots,
                    guest_cpu=guest_cpu,compact_records=compact_graph,abi_switch_roots=abi_switch_roots,full_text_candidates=full_text_candidates,hosted_system=hosted_system)
@@ -671,10 +673,15 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         code.append('static unsigned candidate_gg, candidate_fm, candidate_base;')
     profile_gates=('!candidate_cntpct||' if has_cntpct else '')+('!candidate_ctr||' if has_ctr else '')
     body_guard='    { if(c->chain_budget<=0||c->halted||c->pending_svc!=UINT64_MAX)return;'
-    if production_candidate:
-        body_guard=('    { if('+profile_gates+
-                    '!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;} '+
-                    body_guard.removeprefix('    { '))
+    candidate_gate='if('+profile_gates+'!candidate_gg||!candidate_fm||!candidate_base||!guard_host_v2){c->halted=2;return;}'
+    # ABI negotiation and rebasing are quiescent host operations. Check the
+    # capability gate once on every native entry, not on each internal label.
+    # GG1 generation and the architectural PC/word are still checked for
+    # every instruction, including intra-region backward edges.
+    if production_candidate and not candidate_entry_gate:
+        body_guard='    { '+candidate_gate+' '+body_guard.removeprefix('    { ')
+    guard_prefix='if(!aot_guard_word' if production_candidate and candidate_entry_gate else 'if(guard_enabled&&!aot_guard_word'
+    guard_version='1' if production_candidate and candidate_entry_gate else 'guard_host_v2'
     if source_stream is None:
         body=code
         body_line=body.append
@@ -693,6 +700,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
         starts={block['start'] for block in region}
         name=f'body_{region[0]["start"]:016x}'
         body_line(f'static void {name}(GuestContext*c,unsigned entry) {{')
+        if production_candidate and candidate_entry_gate:body_line('    '+candidate_gate)
         if len(pcs)>1:
             body_line('    switch(entry){')
             for j,pc in enumerate(pcs):body_line(f'    case {j}:goto L_{pc:x};')
@@ -704,7 +712,7 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                 body_line(body_guard)
                 index=guard_index(pc)
                 ins=instructions[index]
-                body_line(f'      if(guard_enabled&&!aot_guard_word(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],guard_host_v2))return;')
+                body_line(f'      {guard_prefix}(c,load_bias,{u(pc)},UINT32_C({ins["word"]}),&guard_generation,&guard_seen[{index}],{guard_version}))return;')
                 body_line('      --c->chain_budget;')
                 body_line('      '+lower(ins,production_candidate,guest_cpu=guest_cpu)+' }')
             if local_chains and len(pcs)>1:
@@ -717,8 +725,8 @@ def generate(image, roots=(), production_candidate=False, *, compact_dispatch=Tr
                         # page-aligned base and a complete image below 2^39.
                         # Base changes are quiescent. For an exact static edge
                         # lower() has already committed the architectural PC;
-                        # the destination still checks readiness, budget, PC
-                        # and its original word. Never infer an indirect edge.
+                        # the destination still checks budget, PC and its
+                        # original word; readiness is checked on native entry. Never infer an indirect edge.
                         if production_candidate:
                             flow=ins['flow']
                             direct=ins['target'] if flow=='branch' else ins['pc']+4

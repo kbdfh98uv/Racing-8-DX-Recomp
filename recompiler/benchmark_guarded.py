@@ -68,15 +68,17 @@ int main(void){
 '''
 def run(cc):
     im,vec=make_image()
-    variants=(('guarded_compact_inline',False,True),('guarded_chains_inline',True,True),
-              ('guarded_compact',False,False),('guarded_chains',True,False))
+    variants=(('guarded_compact_inline',False,True,True),('guarded_chains_inline',True,True,True),
+              ('guarded_compact',False,False,True),('guarded_chains',True,False,True),
+              ('guarded_compact_per_instruction_gate',False,False,False),
+              ('guarded_chains_per_instruction_gate',True,False,False))
     results={};reference=None
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         words=[w[0] for w in struct.iter_unpack('<I',im.segments[0].data)]
-        for name,chained,inline in variants:
+        for name,chained,inline,entry_gate in variants:
             p=root/name;p.mkdir()
-            code,g=generate(im,roots=[vec],production_candidate=True,local_chains=chained)
+            code,g=generate(im,roots=[vec],production_candidate=True,local_chains=chained,candidate_entry_gate=entry_gate)
             assert len(g['instructions'])==577
             (p/'image.c').write_text(code);(p/'bench.c').write_text(HARNESS)
             (p/'words.h').write_text('static const uint32_t words[]={'+','.join(hex(w)+'u' for w in words)+'};\n')
@@ -86,7 +88,7 @@ def run(cc):
                             *(['-DKART_AOT_INLINE_GUARD'] if inline else []),
                             str(p/'image.c'),str(p/'bench.c'),'-o',str(p/'bench')],check=True,timeout=180)
             results[name]={'native_file_bytes':(p/'bench').stat().st_size}
-        for name,_,_ in variants:
+        for name,_,_,_ in variants:
             rows=[list(map(int,x.split())) for x in subprocess.check_output([str(root/name/'bench')],text=True,timeout=120).splitlines()]
             assert len(rows)==7 and all(len(r)==6 and r[2:]==rows[0][2:] for r in rows)
             if reference is None:reference=rows[0][2:]
