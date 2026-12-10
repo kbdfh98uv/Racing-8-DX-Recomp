@@ -89,12 +89,10 @@ class NativeFpPairsSignTests(unittest.TestCase):
                     if not scalar:set_bits(c,rm,width,[0]*count)
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.halted,bits(c,rd,width)[0],c.fpsr),(0,sNaN|quiet,0x08000003))
-                    for blocked in ('fpcr','subnormal'):
+                    for blocked in ('trap','reserved'):
                         c=context(off);set_bits(c,rn,width,[sNaN,0]+[0]*(count-2))
                         if not scalar:set_bits(c,rm,width,[0]*count)
-                        if blocked=='fpcr':c.fpcr=1<<22
-                        elif scalar:set_bits(c,rn,width,[sNaN,1]+[0]*(count-2))
-                        else:set_bits(c,rm,width,[1]+[0]*(count-1))
+                        c.fpcr=1<<8 if blocked=='trap' else 2
                         before=tuple(c.vreg[rd])
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),

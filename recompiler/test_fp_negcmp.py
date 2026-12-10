@@ -78,7 +78,8 @@ class NativeFloatNegCompareTests(unittest.TestCase):
                            (inf|quiet|7,inf|3|sign,0,inf|quiet|3,1),
                            (inf|3,inf|5,0,inf|quiet|3|sign,1),
                            (inf-1,two,0,inf|sign,20),(one+1,one+1,0,(one+2)|sign,16),
-                           (tiny,one>>1,0,None,0),(1,one,0,None,0),(one,one,1<<22,None,0))
+                           (tiny,one-tiny,0,(tiny>>1)|sign,0),(1,one,0,1|sign,0),(one,one,1<<22,one|sign,0),
+                           (one,one,1<<8,None,0))
                     for a,b,fpcr,want,extra in cases:
                         c=context(off);c.fpcr=fpcr;put_flags(c,9)
                         c.vreg[rn][:]=(a|upper,0xaabb);c.vreg[rm][:]=(b|upper,0xccdd)

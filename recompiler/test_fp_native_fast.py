@@ -40,7 +40,9 @@ class FpNativeFastTests(unittest.TestCase):
                           1<<frac,(1<<frac)-1,inf-1,pack(1),pack(-1),pack(4),pack(.5)]
                     for k in range(192):
                         c=Context();c.pc=0x10000+off;c.pending_svc=(1<<64)-1;c.chain_budget=1
-                        c.fpsr=0x08000002;c.n=1;c.c=1
+                        c.fpsr=0x08000002;c.n=1;c.c=1;c.fpcr=(k%4)<<22
+                        if k%7==0:c.fpcr|=1<<24
+                        if k%5==0:c.fpcr|=1<<25
                         for r in range(3):
                             lanes=[rng.choice(edge) if k<64 else
                                    rng.getrandbits(fw) if k<128 else pack(rng.uniform(-100,100))

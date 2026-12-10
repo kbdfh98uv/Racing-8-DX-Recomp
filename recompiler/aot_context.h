@@ -1000,10 +1000,9 @@ static inline void aot_vec_sha256(GuestContext*c,unsigned rd,unsigned rn,unsigne
     c->vreg[rd][0]=out[0]|((uint64_t)out[1]<<32);
     c->vreg[rd][1]=out[2]|((uint64_t)out[3]<<32);
 }
-/* Scalar default-FPCR arithmetic. SSE2 is part of x86-64 baseline.
+/* Scalar FP arithmetic. SSE2 is part of x86-64 baseline.
  * Explicit asm prevents optimization from changing exception/rounding behavior.
- * Subnormal and underflow cases stop rather than assuming ARM tininess rules.
- * MXCSR is saved/restored for every operation; the host environment is unchanged. */
+ * MXCSR is saved/restored; ARM tininess is determined before rounding. */
 static inline int aot_fp_nan(uint64_t x,uint64_t exp,uint64_t frac) {
     return (x&exp)==exp&&(x&frac)!=0;
 }
@@ -1267,20 +1266,8 @@ static inline int aot_fp_to_int_round(GuestContext*c,uint64_t x,unsigned iw,unsi
 static inline int aot_fp_to_int(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,int is_signed,uint64_t*out) {
     return aot_fp_to_int_round(c,x,iw,fw,is_signed,4,out);
 }
-static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,uint64_t fpcr,uint64_t* fpsr,uint64_t* output) {
-    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
-    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
-    const uint64_t quiet=(frac+1)>>1,mask=width==32?UINT32_MAX:UINT64_MAX;
-    a&=mask;b=op==4?0:b&mask;uint64_t result=0;
-    if(fpcr||aot_fp_denormal(a,exp,frac)||aot_fp_denormal(b,exp,frac))return 0;
-    int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
-    if(an||bn){
-        int as=an&&!(a&quiet),bs=bn&&!(b&quiet);
-        if(as||bs)*fpsr|=1;
-        result=((as||(!bs&&an))?a:b)|quiet;
-        *output=result;return 1;
-    }
-    const unsigned saved=_mm_getcsr();_mm_setcsr(0x1f80);
+static inline uint64_t aot_fp_sse(uint64_t a,uint64_t b,unsigned width,unsigned op) {
+    uint64_t result=0;
     if(width==32){
         uint32_t aa=(uint32_t)a,bb=(uint32_t)b,rr;float x,y;
         memcpy(&x,&aa,4);memcpy(&y,&bb,4);
@@ -1305,10 +1292,53 @@ static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,u
         }
         memcpy(&result,&x,8);
     }
-    const unsigned exceptions=_mm_getcsr()&63;_mm_setcsr(saved);
-    if((exceptions&18)||aot_fp_denormal(result,exp,frac))return 0;
+    return result;
+}
+static inline unsigned aot_fp_mxcsr(unsigned rm) {
+    /* ARM +inf/-inf encodings are reversed relative to MXCSR. */
+    return 0x1f80|((rm&1)<<14)|((rm&2)<<12);
+}
+static inline int aot_fp_bits(uint64_t a,uint64_t b,unsigned width,unsigned op,uint64_t fpcr,uint64_t* fpsr,uint64_t* output) {
+    const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
+    const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
+    const uint64_t quiet=(frac+1)>>1,mask=width==32?UINT32_MAX:UINT64_MAX;
+    const uint64_t sign=UINT64_C(1)<<(width-1),normal=frac+1;
+    a&=mask;b=op==4?0:b&mask;
+    if(fpcr&~UINT64_C(0x07c00000))return 0;
+    const int fz=(fpcr&UINT64_C(0x01000000))!=0;
+    if(fz){
+        if(aot_fp_denormal(a,exp,frac)){a&=sign;*fpsr|=0x80;}
+        if(aot_fp_denormal(b,exp,frac)){b&=sign;*fpsr|=0x80;}
+    }
+    int an=aot_fp_nan(a,exp,frac),bn=aot_fp_nan(b,exp,frac);
+    if(an||bn){
+        int as=an&&!(a&quiet),bs=bn&&!(b&quiet);
+        if(as||bs)*fpsr|=1;
+        *output=fpcr&UINT64_C(0x02000000)?exp|quiet:((as||(!bs&&an))?a:b)|quiet;
+        return 1;
+    }
+    const unsigned saved=_mm_getcsr();
+    const unsigned rm=(unsigned)(fpcr>>22)&3;
+    _mm_setcsr(aot_fp_mxcsr(rm));
+    uint64_t result=aot_fp_sse(a,b,width,op);
+    const unsigned exceptions=_mm_getcsr()&63;
+    const uint64_t magnitude=result&~sign;
+    const int inexact=(exceptions&32)!=0;
+    int tiny=magnitude<normal&&(magnitude!=0||inexact);
+    /* If rounding reached min-normal, truncation distinguishes a genuinely
+     * tiny exact value from a value on or above the boundary. Cold path only. */
+    if(inexact&&magnitude==normal&&rm!=3){
+        _mm_setcsr(aot_fp_mxcsr(3));
+        tiny=(aot_fp_sse(a,b,width,op)&~sign)<normal;
+    }
+    _mm_setcsr(saved);
+    if(tiny&&fz){
+        *fpsr|=8; /* ARM flushes before rounding: UFC, not IXC. */
+        *output=result&sign;return 1;
+    }
     if(aot_fp_nan(result,exp,frac))result=exp|quiet;
-    *fpsr|=(exceptions&1)|((exceptions&60)>>1);
+    /* Host denormal-operand and underflow flags do not define ARM status. */
+    *fpsr|=(exceptions&1)|((exceptions&44)>>1)|(tiny&&inexact?8:0);
     *output=result;return 1;
 }
 static inline int aot_fp_binary(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned op) {
@@ -1409,7 +1439,7 @@ static inline int aot_fp_bad32(__m128i x,int finite){
     return _mm_movemask_ps(_mm_castsi128_ps(bad));
 }
 static inline int aot_vec_fp_packed(GuestContext*c,unsigned rd,unsigned rn,unsigned rm,unsigned width,unsigned total,unsigned op){
-    if(c->fpcr)return 0;
+    if(c->fpcr&~UINT64_C(0x06c00000))return 0;
     const unsigned bytes=width/8;
     const uint64_t exp=width==32?UINT64_C(0x7f800000):UINT64_C(0x7ff0000000000000);
     const uint64_t frac=width==32?UINT64_C(0x007fffff):UINT64_C(0x000fffffffffffff);
@@ -1427,7 +1457,7 @@ static inline int aot_vec_fp_packed(GuestContext*c,unsigned rd,unsigned rn,unsig
             if((x&exp)==exp||(y&exp)==exp||aot_fp_denormal(x,exp,frac)||aot_fp_denormal(y,exp,frac))return 0;
         }
     }
-    const unsigned saved=_mm_getcsr();_mm_setcsr(0x1f80);
+    const unsigned saved=_mm_getcsr();_mm_setcsr(aot_fp_mxcsr((unsigned)(c->fpcr>>22)&3));
     if(width==32){
         __m128 x=_mm_castsi128_ps(a),y=_mm_castsi128_ps(b);
         switch(op){
@@ -1459,6 +1489,12 @@ static inline int aot_vec_fp_packed(GuestContext*c,unsigned rd,unsigned rn,unsig
     }else{
         for(unsigned i=0;i<total/bytes;++i)
             if(aot_fp_denormal(aot_lane(result,bytes,i),exp,frac))return 0;
+    }
+    if(exceptions&32){
+        for(unsigned i=0;i<total/bytes;++i){
+            const uint64_t mag=aot_lane(result,bytes,i)&~(UINT64_C(1)<<(width-1));
+            if(mag<=frac+1)return 0;
+        }
     }
     if(total==8)result[1]=0;
     memcpy(c->vreg[rd],result,16);c->fpsr|=(exceptions&1)|((exceptions&60)>>1);return 1;

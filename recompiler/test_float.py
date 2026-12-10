@@ -45,7 +45,7 @@ class FloatingTests(unittest.TestCase):
                 self.assertEqual((c.n,c.z,c.c,c.v),(1,0,0,0))
                 c=step(8,bits(-0.0),bits(0.0))
                 self.assertEqual((c.n,c.z,c.c,c.v),(0,1,1,0))
-                for a,b,fpcr in [(1,bits(1.0),0),(bits(1.0),bits(1.0),1<<22)]:
+                for a,b,fpcr in [(1,bits(1.0),1<<8),(bits(1.0),bits(1.0),1<<8)]:
                     c=step(0,a,b,fpcr)
                     self.assertEqual((c.pc,c.halted,c.vreg[0][1]),(0x10000,2,123))
     def test_vector_fp(self):
@@ -76,7 +76,7 @@ class FloatingTests(unittest.TestCase):
                 c=step(16,(packed(4,9),packed(16,25)),(0,0))
                 self.assertEqual(tuple(c.vreg[0]),(packed(2,3),packed(4,5)))
                 c=step(0,(packed(1,2),1),(packed(3,4),packed(5,6)))
-                self.assertEqual((tuple(c.vreg[0]),c.pc,c.halted,c.fpsr),((123,456),0x10000,2,0))
+                self.assertEqual((tuple(c.vreg[0]),c.pc,c.halted,c.fpsr),((packed(4,6),packed(5,6)),0x10004,0,16))
     def test_integer_to_float_native(self):
         import random
         from test_fp_conversion_rounding import integer_fp_reference
