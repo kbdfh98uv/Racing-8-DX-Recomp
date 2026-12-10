@@ -61,6 +61,16 @@ build "$tmp/bound-cache-type" image -DFEATURES=65 -DEXPORT_CACHE_GEOMETRY=1
 check 0 "$tmp/bound-cache-type" LGU
 build "$tmp/bound-counter-and-cache" image -DFEATURES=97 -DEXPORT_COUNTER=1 -DEXPORT_CACHE_GEOMETRY=1
 check 0 "$tmp/bound-counter-and-cache" LCGU
+# SE1 is an explicit negotiated contract and cannot bypass GG1.
+build "$tmp/missing-system-events" image -DFEATURES=131
+check 4 "$tmp/missing-system-events" LU
+build "$tmp/system-events-without-gg1" image -DFEATURES=129 -DEXPORT_SYSTEM_EVENTS=1
+check 4 "$tmp/system-events-without-gg1" LU
+build "$tmp/refused-system-events" image -DFEATURES=131 -DEXPORT_SYSTEM_EVENTS=2
+check 4 "$tmp/refused-system-events" LEU
+build "$tmp/system-events-incomplete-gg1" image -DFEATURES=131 -DEXPORT_SYSTEM_EVENTS=1
+check 4 "$tmp/system-events-incomplete-gg1" LEU
+
 build "$tmp/rollback" rtld
 build "$tmp/rollback" image -DABI=5
 printf '{"engineVersion":"%s","update":"4.0.1","modules":["rtld","image"]}\n' "$version" > "$tmp/rollback/module.json"
@@ -79,4 +89,4 @@ check 4 "$tmp/missing-library" ''
 build "$tmp/extra-library" sdk
 build "$tmp/extra-library" image
 check 4 "$tmp/extra-library" ''
-echo 'PASS: 22 real-engine preflight scenarios (no game execution)'
+echo 'PASS: 26 real-engine preflight scenarios (no game execution)'

@@ -54,3 +54,13 @@ API unsigned recomp_image_guest_ctr_v1(uint32_t version,uint64_t value) {
     return EXPORT_CACHE_GEOMETRY==1 && version==1 && value==UINT64_C(0x8444c004);
 }
 #endif
+
+#ifdef EXPORT_SYSTEM_EVENTS
+typedef unsigned (*EventCallback)(void*,unsigned,uint64_t,uint32_t,uint64_t);
+API unsigned recomp_image_system_events_v1(unsigned version,EventCallback callback) {
+#ifndef _WIN32
+    record('E');
+#endif
+    return EXPORT_SYSTEM_EVENTS==1 && version==1 && callback!=0;
+}
+#endif
