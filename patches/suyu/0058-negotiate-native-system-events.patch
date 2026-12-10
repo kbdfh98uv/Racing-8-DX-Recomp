@@ -39,13 +39,10 @@ diff --git a/src/frontend_common/kart_static_recomp.cpp b/src/frontend_common/ka
 diff --git a/src/core/arm/recomp/arm_recomp.h b/src/core/arm/recomp/arm_recomp.h
 --- a/src/core/arm/recomp/arm_recomp.h
 +++ b/src/core/arm/recomp/arm_recomp.h
-@@ -12,1 +12,2 @@
- #include "core/arm/arm_interface.h"
-+#include "kart_runtime/system_event_host.h"
 @@ -205,2 +206,4 @@
      HaltReason RunThread(Kernel::KThread* thread) override;
 +    static unsigned HandleSystemEvent(void* user, unsigned op, u64 pc, u32 word, u64 address);
-+    std::optional<KartRuntime::SystemEventHost::Fault> TakeSystemFault();
++    bool TakeSystemFault(unsigned& kind, unsigned& op, u64& pc, u32& word, u64& address);
      /// kart-recomp: a runtime thread (no kernel thread) runs on this host thread; RunThread(nullptr) then runs it.
 diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp.cpp
 --- a/src/core/arm/recomp/arm_recomp.cpp
@@ -98,7 +95,7 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 +    }
 +    EventHost system_events{EventHost::Backend{this, SystemBarrier, SystemCache}};
      Impl(System& system_, RecompLookupFn lookup_) : system{system_}, lookup{lookup_} {
-@@ -2039,2 +2082,18 @@
+@@ -2039,2 +2082,21 @@
 +unsigned ArmRecomp::HandleSystemEvent(void* user, unsigned op, u64 pc, u32 word, u64 address) {
 +    if (!user || !Kernel::NativeGame::OnGameThread()) return 0;
 +    auto& self = *static_cast<Impl*>(user);
@@ -107,11 +104,14 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 +    return static_cast<unsigned>(self.system_events.Dispatch(op, pc, word, address));
 +}
 +
-+std::optional<KartRuntime::SystemEventHost::Fault> ArmRecomp::TakeSystemFault() {
++bool ArmRecomp::TakeSystemFault(unsigned& kind, unsigned& op, u64& pc, u32& word, u64& address) {
 +    if (impl->ctx.halted != KartRuntime::SystemEventHost::FaultHalt ||
 +        !impl->system_events.Pending() ||
-+        impl->system_events.Pending()->pc != impl->ctx.pc) return std::nullopt;
-+    return impl->system_events.Take();
++        impl->system_events.Pending()->pc != impl->ctx.pc) return false;
++    const auto fault = *impl->system_events.Take();
++    kind = static_cast<unsigned>(fault.kind); op = static_cast<unsigned>(fault.operation);
++    pc = fault.pc; word = fault.word; address = fault.address;
++    return true;
 +}
 +
  HaltReason ArmRecomp::RunThread(Kernel::KThread* thread) {
@@ -136,11 +136,14 @@ diff --git a/src/core/arm/recomp/arm_recomp.cpp b/src/core/arm/recomp/arm_recomp
 diff --git a/src/core/hle/kernel/native_game.cpp b/src/core/hle/kernel/native_game.cpp
 --- a/src/core/hle/kernel/native_game.cpp
 +++ b/src/core/hle/kernel/native_game.cpp
-@@ -84,3 +84,7 @@
+@@ -84,3 +84,10 @@
          cpu->GetContext(ctx);
          std::memcpy(static_cast<void*>(&t.ctx), &ctx, sizeof(ctx));
-+        if (auto fault = cpu->TakeSystemFault()) {
-+            t.system_fault = *fault;
++        unsigned kind{}, op{}; u64 pc{}, address{}; u32 word{};
++        if (cpu->TakeSystemFault(kind, op, pc, word, address)) {
++            t.system_fault = SystemEventHost::Fault{
++                static_cast<SystemEventHost::FaultKind>(kind),
++                static_cast<SystemEventHost::Operation>(op), pc, word, address};
 +            return Executor::FatalGuestException;
 +        }
          if (True(reason & Core::HaltReason::SupervisorCall)) return static_cast<int>(cpu->GetSvcNumber());
