@@ -76,12 +76,27 @@ int main() {
     info = as.Query(0x80'0000'0000);
     assert(info.state == MemState::Inaccessible && info.base_address == 0x80'0000'0000 && info.base_address + info.size == 0);
 
+    // A64 maintenance uses the authoritative map and checks the original
+    // address, permissions and exact aligned line before the host callback.
+    using Cache=SystemEventHost::CacheResult;
+    unsigned cache_calls=0;
+    auto maintain=[&](uint64_t va,uint64_t,uint32_t,uint32_t){
+        ++cache_calls;assert(va==0x8000'0040);return true;
+    };
+    assert(as.MaintainCacheLine(0x8000'0043,0x8000'0040,maintain)==Cache::TranslationFault);
+    assert(as.MaintainCacheLine(UINT64_MAX,UINT64_MAX&~uint64_t{63},maintain)==Cache::TranslationFault);
+    assert(as.MaintainCacheLine(0x8000'0043,0x8000'0000,maintain)==Cache::Rejected);
+    assert(!cache_calls);
+
     // Code: text R-X, data RW (as the loader maps a module).
     assert(as.MapNew(0x8000'0000, 0x10000, MemState::Code, MemPerm::ReadExecute) == 0);
     assert(as.MapNew(0x8001'0000, 0x4000, MemState::CodeData, MemPerm::ReadWrite) == 0);
     info = as.Query(0x8000'8000);
     assert(info.base_address == 0x8000'0000 && info.size == 0x10000 && info.state == MemState::Code && info.permission == MemPerm::ReadExecute);
     assert(as.MapNew(0x8000'f000, 0x2000, MemState::Code, MemPerm::Read) == MemResult::InvalidCurrentMemory); // overlap
+    assert(as.MaintainCacheLine(0x8000'0043,0x8000'0040,maintain)==Cache::Completed);
+    assert(cache_calls==1);
+    assert(as.MaintainCacheLine(0x8000'0043,0x8000'0040,[](auto...){return false;})==Cache::Rejected);
     std::printf("code: mapped, queried, overlap refused\n");
 
     // Heap: grows and shrinks in 2 MiB steps.

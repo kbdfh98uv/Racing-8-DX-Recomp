@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <vector>
+#include "system_event_host.h"
 
 namespace KartRuntime {
 
@@ -393,6 +394,30 @@ public:
         return MemResult::Success;
     }
 
+    // Cortex-A57 EL0 cache operations require a translated, readable line.
+    // Hold the authoritative mapping lock through maintenance: a concurrent
+    // remap/protection change cannot replace the validated VA. The callback
+    // must not re-enter AddressSpace or wait on another guest thread.
+    template<class Maintain>
+    [[nodiscard]] SystemEventHost::CacheResult MaintainCacheLine(uint64_t address,
+                                                                 uint64_t line, Maintain&& maintain) {
+        using R=SystemEventHost::CacheResult;
+        constexpr auto size=SystemEventHost::CacheLine;
+        std::scoped_lock lk{mutex};
+        if(line!=(address&~(size-1)))return R::Rejected;
+        if(address>=SystemEventHost::Limit||line<layout.space_start||
+           size>layout.space_size||line-layout.space_start>layout.space_size-size)
+            return R::TranslationFault;
+        auto it=Find(line);
+        const auto& b=it->second;
+        if(b.state==MemState::Free||b.state==MemState::Inaccessible)return R::TranslationFault;
+        if(b.state==MemState::Io||b.state==MemState::Kernel)return R::Rejected;
+        if(!(b.perm&MemPerm::Read))return R::PermissionFault;
+        const auto offset=line-it->first;
+        if(size>b.size||offset>b.size-size||b.phys>UINT64_MAX-offset)
+            return R::Rejected;
+        return maintain(line,b.phys+offset,b.attr,b.device_count)?R::Completed:R::Rejected;
+    }
     /// The physical offset behind a guest address (nullopt when not mapped).
     std::optional<uint64_t> PhysicalOf(uint64_t addr) {
         std::scoped_lock lk{mutex};

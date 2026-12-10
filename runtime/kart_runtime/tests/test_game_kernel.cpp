@@ -261,7 +261,45 @@ void TestTlsRecyclingAndExhaustionRollback() {
     std::printf("tls & exhaustion: slot recycling, zeroing, unmap on exit, CreateThread/TransferMemory rollback\n");
 }
 
+void TestFatalGuestException() {
+    struct FaultExecutor final : Executor {
+        std::atomic<unsigned> runs{0};
+        int Run(GuestThread& t,int) override {
+            ++runs;
+            t.ctx.pc=0x8000'0040;t.ctx.x[9]=0x9876;
+            t.system_fault=SystemEventHost::Fault{SystemEventHost::FaultKind::UndefinedInstruction,
+                SystemEventHost::Operation::Undefined,t.ctx.pc,0,0};
+            return FatalGuestException;
+        }
+        void Interrupt(int) override {}
+    } exec;
+    Backend backend;
+    PhysicalAllocator phys(0,64<<20);
+    AddressSpace mem(Layout(),backend,phys);
+    NativeKernel handles{{[](uint64_t,void*,size_t){return false;},
+        [](uint64_t,const void*,size_t){return true;},{},{},[]{return uint64_t{0x51};}}};
+    handles.SetPlainHandles();
+    SyncArbiter sync{{[&](uint64_t a){return reinterpret_cast<uint32_t*>(backend.Host(a));},{},{}}};
+    CoreScheduler sched{4,true};
+    GameKernel::Config cfg;cfg.entry=0x8000'0000;cfg.core_mask=15;
+    std::atomic<unsigned> delivered{0},exited{0};
+    cfg.on_exception=[&](const GuestThread& t,const SystemEventHost::Fault& fault){
+        assert(t.ctx.pc==fault.pc&&fault.word==0&&t.ctx.x[9]==0x9876);++delivered;
+    };
+    cfg.on_exit_process=[&]{++exited;};
+    GameKernel kernel(cfg,mem,handles,sync,sched,exec);
+    assert(!kernel.StartMain());
+    for(unsigned i=0;i<2000&&!kernel.Faulted();++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    assert(kernel.Faulted());
+    const auto report=kernel.FirstFatal();
+    assert(report&&report->fault.pc==0x8000'0040&&report->context.x[9]==0x9876);
+    kernel.Shutdown();
+    assert(exec.runs==1&&delivered==1&&exited==1&&kernel.LiveThreads()==0);
+}
+
 int main() {
+    TestFatalGuestException();
     Backend backend;
     PhysicalAllocator phys(0, 64 << 20);
     AddressSpace mem(Layout(), backend, phys);

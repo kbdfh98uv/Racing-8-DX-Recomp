@@ -27,6 +27,7 @@
 #include "core_scheduler.h"
 #include "native_kernel.h"
 #include "sync_arbiter.h"
+#include "system_event_host.h"
 
 namespace KartRuntime {
 
@@ -60,6 +61,9 @@ public:
     uint64_t affinity = 1;
     std::unique_ptr<CoreScheduler::Thread> sched;
     std::atomic<bool> started{false}, ended{false}, terminate{false};
+    // The executor publishes the precise SE1 event before returning
+    // FatalGuestException, on this guest's own executing host thread.
+    std::optional<SystemEventHost::Fault> system_fault;
     void* executor_data = nullptr; ///< the executor's per-thread state
     int wait_depth = 0;            ///< nested host waits (BeginWait / EndWait), on the thread itself only
     int start_core = 0;            ///< the core it starts on (its ideal core, or what SetThreadCoreMask chose before the start)
@@ -71,6 +75,7 @@ public:
     virtual ~Executor() = default;
     /// Runs `t` (holding virtual core `core`) until it makes a system call: returns the call's number, or -1 when it was
     /// interrupted (preemption, termination).
+    static constexpr int FatalGuestException = -2;
     virtual int Run(GuestThread& t, int core) = 0;
     /// Makes the Run on `core` return soon.
     virtual void Interrupt(int core) = 0;
@@ -96,6 +101,10 @@ public:
         std::function<void(GuestThread&, uint32_t reason, uint64_t a, uint64_t b)> on_break;
         std::function<void(const std::string&)> debug_output;
         std::function<void()> on_exit_process;
+        // Retail no-debug policy: an unhandled synchronous guest exception
+        // terminates the process, with an exact fault record. An optional
+        // debugger or userland exception handler is a separate OS contract.
+        std::function<void(const GuestThread&,const SystemEventHost::Fault&)> on_exception;
     };
 
     static constexpr uint32_t CurrentThreadHandle = 0xFFFF8000, CurrentProcessHandle = 0xFFFF8001;
@@ -175,6 +184,15 @@ public:
         return n;
     }
     std::shared_ptr<GuestThread> MainThread() { return main_thread; }
+    struct FatalRecord {
+        uint64_t thread;
+        SystemEventHost::Fault fault;
+        ThreadContext context;
+    };
+    [[nodiscard]] bool Faulted() const noexcept {return fatal_.load(std::memory_order_acquire);}
+    [[nodiscard]] std::optional<FatalRecord> FirstFatal() {
+        std::scoped_lock lk{threads_lock};return first_fatal_;
+    }
 
     // ---- system calls
     /// Answers system call `svc` for `t` (arguments and results in its registers).
@@ -388,6 +406,7 @@ private:
         if (core == -2) core = cfg.main_core;
         if (core < 0 || core > 3 || !((cfg.core_mask >> core) & 1)) return 0xF601; // invalid core id
         if (priority < 0 || priority > 63 || !((cfg.priority_mask >> priority) & 1)) return 0xE001;
+        if(Faulted())return KernelResult::InvalidState;
         const uint64_t tls = AllocateTls();
         if (!tls) return MemResult::OutOfMemory;
         auto t = std::make_shared<GuestThread>(kernel, next_id++);
@@ -409,9 +428,13 @@ private:
             FreeTls(tls);
             return KernelResult::OutOfHandles;
         }
+        bool accepted=false;
         {
             std::scoped_lock lk{threads_lock};
-            threads.push_back(t);
+            if(!Faulted()){threads.push_back(t);accepted=true;}
+        }
+        if(!accepted){
+            kernel.Close(*h);FreeTls(tls);return KernelResult::InvalidState;
         }
         *out = *h;
         return 0;
@@ -420,18 +443,41 @@ private:
     uint32_t StartThread(uint32_t handle) {
         auto t = kernel.GetAs<GuestThread>(handle);
         if (!t) return KernelResult::InvalidHandle;
-        if (t->started.exchange(true)) return KernelResult::InvalidState;
-        t->sched = sched.Create(t->start_core, t->priority);
         std::scoped_lock lk{threads_lock};
+        if(Faulted()||t->terminate||t->started.exchange(true))return KernelResult::InvalidState;
+        t->sched = sched.Create(t->start_core, t->priority);
         host_threads.emplace_back([this, t] { HostMain(t); });
         return 0;
     }
 
+    void DeliverFatal(GuestThread& origin) {
+        std::vector<std::shared_ptr<GuestThread>> victims;
+        const bool precise=origin.system_fault&&origin.system_fault->pc==origin.ctx.pc;
+        {
+            std::scoped_lock lk{threads_lock};
+            if(Faulted())return;
+            if(precise)first_fatal_=FatalRecord{origin.id,*origin.system_fault,origin.ctx};
+            // Publish only after the fault record is complete. A malformed
+            // executor event is still terminal, but not a fabricated fault.
+            fatal_.store(true,std::memory_order_release);
+            victims=threads;
+            for(auto& t:victims)t->terminate=true;
+        }
+        for(auto& t:victims){
+            kernel.Terminate(t->id);
+            sync.Cancel(t->id);
+            if(t.get()!=&origin&&t->sched)exec.Interrupt(t->sched->Core());
+        }
+        if(precise&&cfg.on_exception)cfg.on_exception(origin,*origin.system_fault);
+        if(cfg.on_exit_process)cfg.on_exit_process();
+    }
     void HostMain(std::shared_ptr<GuestThread> t) {
         t_current = t.get();
         sched.Acquire(t->sched.get());
         while (!t->terminate) {
             const int svc = exec.Run(*t, t->sched->Core());
+            if(svc==Executor::FatalGuestException){DeliverFatal(*t);break;}
+            if (t->terminate) break;
             if (svc >= 0) Svc(*t, static_cast<uint32_t>(svc));
             if (t->terminate) break;
             if (sched.PreemptRequested(t->sched.get())) sched.Yield(t->sched.get());
@@ -652,6 +698,8 @@ private:
     std::array<uint64_t, 4> entropy{};
     std::atomic<uint64_t> next_id{0x60};
     std::mutex threads_lock;
+    std::atomic<bool> fatal_{false};
+    std::optional<FatalRecord> first_fatal_;
     std::vector<std::shared_ptr<GuestThread>> threads;
     std::vector<std::thread> host_threads;
     std::shared_ptr<GuestThread> main_thread;
