@@ -32,6 +32,10 @@ python3 recompiler/run_bundle.py --exefs /private/exefs --bundle /private/native
 
 The portable profile is the default cross-hardware starting point. These commands describe the experimental path; the current private retail modules are blocked by coverage/semantics gates. The builder is fail-closed and does not publish a production-compatible manifest. Use only locally compiled trusted bundles.
 
+## Optional NEGLIGENCE profiles
+
+The independent experimental AOT path accepts a private catalog or supplied integration ZIP with `--negligence-catalog` and one `--negligence-profile`. Original inputs remain unchanged. Use the same private catalog when loading and certifying a modified bundle. See [NEGLIGENCE integration and exact verification](../docs/NEGLIGENCE.md). This does not enable the profile in the legacy production launcher.
+
 ## Status and reference
 
 - [Active phase and exit gates](../docs/DEVELOPMENT_ROADMAP.md)

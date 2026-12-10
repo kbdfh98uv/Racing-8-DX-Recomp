@@ -23,7 +23,7 @@ Inherited component reference (contains historical status): [native engine](NATI
 
 ## Performance and acceptance
 
-[Low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md) · [Benchmark baseline](BENCHMARK.md) · [Native optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md) · [Phase 09 detailed evidence](PHASE09_EVIDENCE.md) · [Native performance history](NATIVE_PERF.md) · [Framerate](FRAMERATE.md) · [PGO](PGO.md)
+[Low-end PC benchmark protocol](LOW_END_BENCHMARK_PLAN.md) · [Benchmark baseline](BENCHMARK.md) · [Native optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md) · [NEGLIGENCE integration](NEGLIGENCE.md) · [Phase 09 detailed evidence](PHASE09_EVIDENCE.md) · [Native performance history](NATIVE_PERF.md) · [Framerate](FRAMERATE.md) · [PGO](PGO.md)
 
 [Phase 01](PHASE1_BINARY_VALIDATION.md) · [Phase 02](PHASE2_BINARY_VALIDATION.md) · [Phase 03](PHASE3_RELOCATION_READINESS.md) · [Phase 07](PHASE7_BINARY_VALIDATION.md) · [Pinned loader ABI audit](PINNED_LOADER_ABI_AUDIT.md) · [Strict loader blocker](STRICT_STATIC_LOADER_BLOCKER.md) · [SwitchRECOMP audit](SWITCHRECOMP_SOURCE_AUDIT.md) · [Backend evaluation](RECOMPILER_BACKEND_EVALUATION.md)
 

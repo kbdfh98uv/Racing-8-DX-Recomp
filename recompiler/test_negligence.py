@@ -81,6 +81,17 @@ class NegligenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ImageError,'profile/catalog mismatch'):Bundle(exefs,out,runner,negligence_catalog=catalog)
             self.assertEqual((exefs/'main').read_bytes(),raw);self.assertEqual((exefs/'sdk').read_bytes(),raw)
 
+    def test_ips_reference_reader_rejects_out_of_bounds_and_truncation(self):
+        from verify_negligence import ips_text
+        text=bytes(8)
+        # IPS offsets include the 0x100-byte header; the catalog does not.
+        self.assertEqual(ips_text(text,b'PATCH'+bytes.fromhex('0001040002aabb')+b'EOF'),bytes(4)+b'\xaa\xbb'+bytes(2))
+        self.assertEqual(ips_text(text,b'PATCH'+bytes.fromhex('00010000000003cc')+b'EOF'),b'\xcc'*3+bytes(5))
+        for bad in (b'',b'PATCH',b'PATCH'+bytes.fromhex('0000ff0001aa')+b'EOF',
+                    b'PATCH'+bytes.fromhex('0001070002aabb')+b'EOF',b'PATCHEOFx',
+                    b'PATCH'+bytes.fromhex('00010000000000cc')+b'EOF'):
+            with self.assertRaises(ImageError):ips_text(text,bad)
+
     def test_certifier_binds_variant_to_its_own_audit(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);exefs,catalog,doc,_=self.fixture(root)
