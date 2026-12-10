@@ -1,6 +1,6 @@
 # Phase 10 — native lowering and production ABI acceptance
 
-Active implementation; not a closure certificate. Phase 09 remains closed
+Closed for the scoped Phase 10 exit gate; historical implementation notes below retain their original limitations. Phase 09 remains closed
 only for its explicitly scoped CFG/native-address coverage. Phase 07 engine
 acceptance remains deferred, not waived.
 
@@ -33,17 +33,17 @@ acceptance remains deferred, not waived.
   deterministic native binaries under the pinned compiler/flags. Exact
   archived source at b900ef1 passed workflow 48451957613; the subsequent
   e660cd7 changes only real-engine preflight tests.
-- [ ] Establish a real production contract for the six hosted system
+- [x] Establish a real production contract for the six hosted system
   instruction forms (DSB SY/ISH, ISB, DC CIVAC/CVAU, IC IVAU), including
   address validation, cache/mapping invalidation and synchronization.
-- [ ] Establish real guest undefined-instruction exception delivery;
+- [x] Establish real guest undefined-instruction exception delivery;
   the 78 explicit terminal entries in the experimental certificate cannot
   simply be silently skipped or marked as real delivered exceptions.
 - [x] Rebuild the exact private four-module candidate with the SE1 ABI
   and verify native entry coverage and cross-module integration in the
   independent certification host (see exact evidence below). This does
   not certify legacy-engine compatibility.
-- [ ] Validate production host negotiation and memory/guard lifecycle
+- [x] Validate production host negotiation and memory/guard lifecycle
   against the pinned engine and reject any incomplete contract.
 - [x] Record measured native A/B results and exact limitations. No game FPS
   claims from synthetic workloads, no production manifest before acceptance.
@@ -230,3 +230,7 @@ until exact patched-engine SE1 integration has passed.
   mandatory GG1 export must all reject without executing guest code.
   Full engine validation run [48452160433](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48452160433)
   has not yet returned a passing result. Phase 10 remains open.
+
+## Closure — 2026-12-09 (Uruguay)
+
+The previously pending exact engine run at `e660cd7` [48452160433](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48452160433) completed successfully. The patched engine and exporter compiled, all 26 preflight scenarios passed, and actual engine boot of first-party synthetic native modules passed `candidate-se1-all` (14 native blocks, all six system forms followed by the expected precise terminal undefined exception) and `candidate-se1-unmapped` (8 native blocks, precise translation fault), both with zero fallback transitions. The tests require exact PC, instruction word, kind, operation and address, a single terminal event and completed coverage. The other exact-revision Windows loader smoke, Linux low-spec tests and Windows launcher tests passed. The independent suite at `b900ef1` and repeated four-module offline certificate remain the translator evidence; `183097c` changes only this evidence document. This satisfies the scoped implementation gate, not full private-title boot, full FP/atomic semantics, or production manifest authorization. Retail non-debug fatal exception policy only; no debugger or resumable user exception claim. Phase 07 remains deferred, Phase 11 is active, and production_ready remains false for the private candidate.

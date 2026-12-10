@@ -1,6 +1,6 @@
 # mk8dx-lite — 20-phase development roadmap
 
-Documentation review: 2026-12-09; implementation snapshot `3ab01bf`, active branch `low-spec-optimization`. Historical evidence is pinned to its own source revisions.
+Documentation review: 2026-12-09; implementation snapshot `183097c`, active branch `low-spec-optimization`. Historical evidence is pinned to its own source revisions.
 
 This is the canonical fork-specific plan. The upstream roadmap and older optimization logs are historical/contextual, not substitutes for these gates.
 
@@ -28,8 +28,8 @@ is certified. **Partial** means code exists but the gate remains open.
 | 07 | 1 | Certification | Historical corrupt-module termination regression resolved in synthetic engine CI [47737979395](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47737979395); later engine CI [47824569541](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/47824569541) succeeded at `63f6cf0`. Latest patch stack must rebuild and pass its own gates; Windows engine and private title boot with complete AOT coverage remain open. |
 | 08 | 2 | Closed | NSO/ELF parser, LZ4, symbols, SysV/GNU hash, RELA/REL/RELR and bounded malformed-input tests; private supplied title inventory passed 4/4 modules, 207399 relocations, zero errors or unsupported types. Scope is the supplied module set; any new module or update requires re-inventory. Production cross-module linker semantics remain in 12. |
 | 09 | 2 | Closed | Whole-title CFG/native-address coverage: all four original modules compiled in the explicit experimental hosted model, 4,832,742 native entries, 66,765 unresolved sites checked, strict native-coverage certificate passed. Static uncertainty retained; production semantics remain open. [Evidence](PHASE09_EVIDENCE.md). |
-| 10 | 2 | Partial | **ACTIVE IMPLEMENTATION:** Deterministic native C lowering, entry wrappers, block fusion and ABI bridge; complete required semantics, deterministic builds and strict native production ABI integration. |
-| 11 | 2 | Partial | Scalar integer, NEON, FP and atomic coverage; differential tests including rounding, exceptions, exclusive/atomic memory behavior and title opcode inventory; zero unsupported reachable instructions for supported title modules. |
+| 10 | 2 | Closed | Scoped deterministic native lowering, entry wrappers, ABI6/SE1 integration and four-module native certificate; exact engine acceptance [48452160433](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48452160433). [Evidence](PHASE10_EVIDENCE.md). |
+| 11 | 2 | Partial | **ACTIVE IMPLEMENTATION:** Scalar integer, NEON, FP and atomic coverage; differential tests including rounding, exceptions, exclusive/atomic memory behavior and title opcode inventory; zero unsupported reachable instructions for supported title modules. |
 | 12 | 2 | Partial | Independent bundle builder/runner and coverage reports; replace external paths.exporter only after production manifest, static coverage, runtime and acceptance parity. No silent fallback to Suyu. |
 | 13 | 3 | Partial | Independent scheduler, TLS, heap, events, RomFS and IPC prototypes; finish required services, synchronization, memory/exception semantics, bounded resources and title bring-up. |
 | 14 | 3 | Partial | Independent NVN-to-Vulkan renderer: resources, shaders, synchronization, presentation and image correctness; no reliance on emulator GPU/runtime. Existing legacy renderer patches do not meet this gate. |
@@ -43,17 +43,17 @@ is certified. **Partial** means code exists but the gate remains open.
 ## Block status
 
 - Block 1 (01–07): six scoped implementation milestones closed, one certification open.
-- Block 2 (08–12): two closed, three partial; only phase 10 is active.
+- Block 2 (08–12): three closed, two partial; only phase 11 is active.
 - Block 3 (13–14): two partial.
 - Block 4 (15–17): three partial; preliminary optimizations are not measurements.
 - Block 5 (18–20): three pending.
 
-Totals: 8 closed / 8 partial / 1 certification / 3 pending. 40% of phase
+Totals: 9 closed / 7 partial / 1 certification / 3 pending. 45% of phase
 milestones closed; not a percentage of code, effort or actual game readiness.
 
-## Active implementation phase: 10
+## Active implementation phase: 11
 
-Phase 07 certification remains open (private-title boot and Windows engine), explicitly deferred, not waived. Phases 08 and 09 are closed for the inventoried private module set and scoped CFG/native-address coverage. Phase 10 now owns native lowering and production ABI work (see [phase 10 evidence and open exit gates](PHASE10_EVIDENCE.md)); phases 11–17 retain earlier work but remain frozen until preceding implementation gates close. Phase 18–20 are acceptance phases and remain pending. Follow [CONTRIBUTING.md](../CONTRIBUTING.md).
+Phase 07 certification remains open (private-title boot and Windows engine), explicitly deferred, not waived. Phases 08 and 09 are closed for the inventoried private module set and scoped CFG/native-address coverage. Phase 10 is closed for its scoped native lowering and production SE1 ABI integration ([evidence](PHASE10_EVIDENCE.md)). Phase 11 owns architectural semantic correctness; [exit gates](PHASE11_EVIDENCE.md). Phases 12–17 retain earlier work but remain frozen until preceding implementation gates close. Phase 18–20 are acceptance phases and remain pending. Follow [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ### Phase 09 exit checklist (closed)
 
@@ -63,14 +63,14 @@ Phase 07 certification remains open (private-title boot and Windows engine), exp
 - [x] Account for FDE interval gaps, tail calls, non-returning paths and switch recovery: all FDE slots and catalog sites covered; no direct/fallthrough gaps, conservative entry envelope covers continuations without assuming returns; withdrawn proofs remain withdrawn.
 - [x] Publish reproducible coverage counts, source revision, positive and negative tests and successful independent CI regression. Actual certificate at `3ab01bf`, exact independent unittest step passed; informational A/B pending at recording. Never publish private title bytes, addresses or raw reports.
 
-Known unlowered semantics belong to phases 10/11 but must remain explicitly accounted for. Decoded-slot counts do not prove native execution.
+Known unlowered semantics belong to phase 11 but must remain explicitly accounted for. Decoded-slot counts do not prove native execution.
 
 ### Current evidence and limitations
 
 - Phase 08: four private modules inventoried, 207,399 relocation writes validated; this is not production loader parity.
-- Phase 09: scoped native coverage certified at `3ab01bf`; 4,832,742/4,832,742 actual compiled entries and 66,765/66,765 unresolved indirect sites checked. Static-only audit still exits 1; strict native certificate exits 0 and production_ready remains false. See [detailed evidence](PHASE09_EVIDENCE.md). Phase 10/11 production system/exception semantics remain open.
+- Phase 09: scoped native coverage certified at `3ab01bf`; 4,832,742/4,832,742 actual compiled entries and 66,765/66,765 unresolved indirect sites checked. Static-only audit still exits 1; strict native certificate exits 0 and production_ready remains false. See [detailed evidence](PHASE09_EVIDENCE.md). Phase 10 SE1 contract acceptance is scoped; phase 11 complete architectural semantics remain open.
 - The dossier cross-check and native fast paths are implemented: [recompiler guide](../recompiler/README.md), [optimization evidence](NATIVE_FAST_PATHS_2026_12_09.md). The independent recompiler CI at `4d3fa3f` passed ([run](https://github.com/kbdfh98uv/Racing-8-DX-Recomp/actions/runs/48381068320)); this does not certify subsequent engine changes.
-- Full patched-engine compilation, private-title boot, production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization or the broader hardware scope.
+- Private-title boot, full production ABI parity and real-device performance still require exact-revision acceptance. No new phase is closed by the documentation reorganization or the broader hardware scope.
 
 ## Historical evidence
 

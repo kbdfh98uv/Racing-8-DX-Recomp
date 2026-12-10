@@ -42,3 +42,7 @@ Verified historical runs: [independent HEAD](https://github.com/kbdfh98uv/Racing
 ## Decisions
 
 Preserve all engine/runtime code and historical evidence. Keep patch filenames/order because they are build and stamp inputs. Phase 09 only active implementation; phase 07 certification deferred, phase 18–20 pending. No new FPS claims. Remaining gates: exact-source private CFG audit, dispatch/data classification, Windows equivalence, provenance and real-device acceptance.
+
+## 2026-12-09 — Phase 10 scoped closure
+
+Exact engine run [48452160433](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48452160433) succeeded; 26 preflight cases and both SE1 actual-engine synthetic boot cases passed. The independent private certificate remains offline, not game boot. Phase 11 is the sole active implementation phase. See [phase 10](PHASE10_EVIDENCE.md) and [phase 11](PHASE11_EVIDENCE.md).
