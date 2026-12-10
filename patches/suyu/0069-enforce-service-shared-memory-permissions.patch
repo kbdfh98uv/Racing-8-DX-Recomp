@@ -16,7 +16,10 @@ diff --git a/src/core/hle/kernel/k_shared_memory.h b/src/core/hle/kernel/k_share
 diff --git a/src/core/hle/kernel/native_game.cpp b/src/core/hle/kernel/native_game.cpp
 --- a/src/core/hle/kernel/native_game.cpp
 +++ b/src/core/hle/kernel/native_game.cpp
-@@ -1,6 +1,9 @@
+@@ -413,12 +413,15 @@
+     if (g_state && g_state->kernel) g_state->kernel->Shutdown();
+ }
+ 
  u32 AddSharedMemory(KSharedMemory& memory) {
      auto& system = *g_system;
      const u64 phys = GetInteger(system.DeviceMemory().GetPhysicalAddr(memory.GetPointer()));
@@ -27,3 +30,6 @@ diff --git a/src/core/hle/kernel/native_game.cpp b/src/core/hle/kernel/native_ga
 -        .Add(std::make_shared<GameKernel::SharedMemory>(phys, memory.GetSize(), MemPerm::ReadWrite));
 +        .Add(std::make_shared<GameKernel::SharedMemory>(phys, memory.GetSize(), ceiling));
  }
+ 
+ std::optional<std::pair<u64, u64>> TransferMemory(u32 handle) {
+     if (!g_state) return std::nullopt;
