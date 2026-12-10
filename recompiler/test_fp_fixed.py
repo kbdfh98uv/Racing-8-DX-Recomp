@@ -78,13 +78,14 @@ class NativeFixedPointTests(unittest.TestCase):
                     for raw in cases(iw,fw,fbits):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.x[rd]=prior;c.vreg[rn][:]=(raw|upper,0xaabb);c.n=1;c.c=1;c.fpsr=flags
+                        c.fpcr=(raw&3)<<22
                         value,extra=reference(raw,iw,fw,signed,fbits)
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr),
                                          (0,0x10004+off,prior if rd==31 else value,flags|extra),
                                          (iw,fw,signed,fbits,hex(raw)))
                         self.assertEqual((c.n,c.z,c.c,c.v,tuple(c.vreg[rn])),(1,0,1,0,(raw|upper,0xaabb)))
-                    for mode in (1<<12,1<<22,1<<24,1<<25):
+                    for mode in (1<<12,1<<24,1<<25):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.x[rd]=prior;c.vreg[rn][:]=(1,0xaabb);c.fpsr=flags;c.fpcr=mode
                         lib.recomp_image_run_slice(C.byref(c))

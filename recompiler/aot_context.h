@@ -1153,7 +1153,8 @@ static inline int aot_fp_cvt_sd(GuestContext*c,unsigned rd,unsigned rn,int widen
 /* FRINTN/A/P/M/Z/I/X. Round directly in IEEE representation:
  * preserves signed zero and large integers, never uses host FP state.
  * Only FPCR.RMode is supported here; trap enables, DN, FZ, etc. are
- * deliberately rejected. Subnormal inputs remain outside certified scope.
+ * deliberately rejected. With FZ disabled, subnormals round like any
+ * other nonzero magnitude below one half.
  * FRINTX alone signals IXC; signaling NaNs set IOC and become quiet. */
 static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned width,unsigned mode) {
     const unsigned frac=width==32?23:52,eb=width==32?8:11;
@@ -1162,7 +1163,7 @@ static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned w
     const uint64_t fmask=(UINT64_C(1)<<frac)-1,emask=(UINT64_C(1)<<eb)-1;
     const uint64_t x=c->vreg[rn][0]&mask,mag=x&~sign,m=mag&fmask,ef=mag>>frac;
     const int negative=(x&sign)!=0,exact=mode==6;
-    if((c->fpcr&~(UINT64_C(3)<<22))||(!ef&&m)||mode>6){c->halted=2;return 0;}
+    if((c->fpcr&~(UINT64_C(3)<<22))||mode>6){c->halted=2;return 0;}
     if(ef==emask){
         uint64_t v=x;
         if(m&&!(m&(UINT64_C(1)<<(frac-1)))){v|=UINT64_C(1)<<(frac-1);c->fpsr|=1;}
@@ -1195,12 +1196,14 @@ static inline int aot_fp_round(GuestContext*c,unsigned rd,unsigned rn,unsigned w
  * IOC for a lane takes precedence over IXC for that lane. */
 static inline int aot_fp_to_int_impl(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,
                                      int is_signed,unsigned rounding,unsigned fbits,
-                                     int allow_unscaled_subnormal,uint64_t*out) {
+                                     uint64_t*out) {
     const unsigned frac=fw==32?23:52,ebits=fw==32?8:11;
     const uint64_t fmask=(UINT64_C(1)<<frac)-1,emask=(UINT64_C(1)<<ebits)-1;
     const uint64_t mant=x&fmask,ef=(x>>frac)&emask;
     const int neg=(x>>(fw-1))&1;
-    if(c->fpcr||(!ef&&mant&&!fbits&&!allow_unscaled_subnormal)||rounding>4||fbits>iw){
+    /* FCVT rounding is encoded in the instruction, not FPCR.RMode.
+     * With FZ disabled all subnormals remain below half even after 2^64 scaling. */
+    if((c->fpcr&~(UINT64_C(3)<<22))||rounding>4||fbits>iw){
         c->halted=2;return 0;
     }
     const uint64_t mask=iw==32?UINT32_MAX:UINT64_MAX;
@@ -1239,17 +1242,16 @@ static inline int aot_fp_to_int_impl(GuestContext*c,uint64_t x,unsigned iw,unsig
 }
 static inline int aot_fp_to_int_scaled(GuestContext*c,uint64_t x,unsigned iw,unsigned fw,
                                        int is_signed,unsigned rounding,unsigned fbits,uint64_t*out) {
-    /* Preserve the older scalar unscaled-subnormal restriction. */
-    return aot_fp_to_int_impl(c,x,iw,fw,is_signed,rounding,fbits,0,out);
+    return aot_fp_to_int_impl(c,x,iw,fw,is_signed,rounding,fbits,out);
 }
 static inline int aot_vec_fp_to_int_z(GuestContext*c,unsigned rd,unsigned rn,unsigned width,
                                       unsigned total,int is_signed) {
-    if(c->fpcr){c->halted=2;return 0;}
+    if(c->fpcr&~(UINT64_C(3)<<22)){c->halted=2;return 0;}
     uint64_t result[2]={0,0};
     const unsigned bytes=width/8;
     for(unsigned i=0;i<total/bytes;++i){
         uint64_t v;
-        if(!aot_fp_to_int_impl(c,aot_lane(c->vreg[rn],bytes,i),width,width,is_signed,4,0,1,&v))
+        if(!aot_fp_to_int_impl(c,aot_lane(c->vreg[rn],bytes,i),width,width,is_signed,4,0,&v))
             return 0;
         aot_set_lane(result,bytes,i,v);
     }

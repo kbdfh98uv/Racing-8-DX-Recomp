@@ -181,7 +181,6 @@ class FloatingTests(unittest.TestCase):
                         c.x[0]=0x123456789abcdef0;c.x[31]=0x1111;c.fpsr=0x08000002
                         c.vreg[1][:]=(raw,0xdeadbeef);c.n=1;c.z=0;c.c=1;c.v=1
                         v=struct.unpack('<'+fmt,struct.pack('<'+ufmt,raw))[0]
-                        denorm=(raw>>frac)&((1<<ebits)-1)==0 and raw&((1<<frac)-1)!=0
                         flag=0
                         if math.isnan(v):n=0;flag=1
                         elif math.isinf(v):n=lo if v<0 else hi;flag=1
@@ -189,13 +188,13 @@ class FloatingTests(unittest.TestCase):
                             n=math.trunc(v)
                             if n<lo or n>hi:n=max(lo,min(hi,n));flag=1
                             elif n!=v:flag=16
-                        expected=n&((1<<iw)-1) if rd==0 and not denorm else c.x[0]
+                        expected=n&((1<<iw)-1) if rd==0 else c.x[0]
                         lib.recomp_image_run_slice(C.byref(c))
                         self.assertEqual((c.x[0],c.x[31],tuple(c.vreg[1]),c.fpsr,c.halted,c.pc,c.n,c.z,c.c,c.v),
-                                         (expected,0x1111,(raw,0xdeadbeef),0x08000002|(0 if denorm else flag),
-                                          2 if denorm else 0,0x10000+off+(0 if denorm else 4),1,0,1,1))
+                                         (expected,0x1111,(raw,0xdeadbeef),0x08000002|flag,
+                                          0,0x10000+off+4,1,0,1,1))
                     c=Context();c.pc=0x10000+off;c.pending_svc=2**64-1;c.chain_budget=1
-                    c.fpcr=1<<22;c.x[0]=123;c.fpsr=2
+                    c.fpcr=1<<24;c.x[0]=123;c.fpsr=2
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.x[0],c.fpsr,c.halted,c.pc),(123,2,2,0x10000+off))
 

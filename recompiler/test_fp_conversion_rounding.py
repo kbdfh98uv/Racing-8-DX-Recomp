@@ -37,8 +37,7 @@ class FpConversionRoundingTests(unittest.TestCase):
             lo,hi=(-(1<<(iw-1)),(1<<(iw-1))-1) if signed else (0,(1<<iw)-1)
             mask=(1<<iw)-1
             if e==(1<<eb)-1:return (0 if m else (lo if neg else hi)&mask),1
-            if not e and m:return None
-            mag=Fraction((1<<frac)|m)*Fraction(2)**(e-bias-frac) if e else Fraction(0)
+            mag=Fraction((1<<frac)|m)*Fraction(2)**(e-bias-frac) if e else Fraction(m)*Fraction(2)**(1-bias-frac)
             v=-mag if neg else mag
             floor=v.numerator//v.denominator
             ceil=-((-v.numerator)//v.denominator)
@@ -55,7 +54,7 @@ class FpConversionRoundingTests(unittest.TestCase):
             mask=(1<<fw)-1;sign=1<<(fw-1);inf=((1<<eb)-1)<<frac
             fmt='<f' if fw==32 else '<d'
             raw=lambda v:int.from_bytes(struct.pack(fmt,v),'little')
-            cases={0,sign,1,sign|1,inf,inf|1,inf|(1<<(frac-1)),inf|sign}
+            cases={0,sign,1,2,3,sign|1,sign|2,sign|3,(1<<frac)-1,sign|((1<<frac)-1),inf,inf|1,inf|(1<<(frac-1)),inf|sign}
             for v in (.125,.25,.5,.75,1.5,2.5,3.5,2**31,2**32,2**63,2**64):
                 for n in (-1,0,1):
                     x=(raw(v)+n)&mask;cases.update((x,x|sign))
@@ -75,17 +74,14 @@ class FpConversionRoundingTests(unittest.TestCase):
                         c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                         c.x[rd]=0x123456789abcdef0;c.vreg[1][:]=(raw,0xaabb)
                         c.n=1;c.c=1;c.fpsr=0x08000002
-                        expected=ref(raw,iw,fw,signed,mode)
+                        c.fpcr=(raw&3)<<22
+                        value,flags=ref(raw,iw,fw,signed,mode)
                         lib.recomp_image_run_slice(C.byref(c))
-                        if expected is None:
-                            self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr),(2,0x10000+off,0x123456789abcdef0,0x08000002))
-                        else:
-                            value,flags=expected
-                            self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr),
-                                (0,0x10004+off,0x123456789abcdef0 if rd==31 else value,0x08000002|flags))
+                        self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr,c.fpcr),
+                            (0,0x10004+off,0x123456789abcdef0 if rd==31 else value,0x08000002|flags,(raw&3)<<22))
                         self.assertEqual((c.n,c.z,c.c,c.v,tuple(c.vreg[1])),(1,0,1,0,(raw,0xaabb)))
                     c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
-                    c.fpcr=1<<22;c.x[rd]=123;c.fpsr=2
+                    c.fpcr=1<<24;c.x[rd]=123;c.fpsr=2
                     lib.recomp_image_run_slice(C.byref(c))
                     self.assertEqual((c.halted,c.pc,c.x[rd],c.fpsr),(2,0x10000+off,123,2))
 

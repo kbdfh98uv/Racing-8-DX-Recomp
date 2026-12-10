@@ -14,3 +14,7 @@ Status: active; no closure or production-ready claim.
 ## Initial audit
 
 Phase 10 established native entry coverage and scoped SE1 host acceptance. The current translator still has explicit restricted floating-point modes, experimental LSE contract and host-dependent FMA capability. Review current code rather than historical claims in REFERENCE.md. No JIT, interpreter, unsupported-op success or change to guest simulation timing. Keep raw private title inputs and reports local.
+
+## FP conversion and rounding — first increment
+
+Removed the scalar unscaled-subnormal rejection in FPToFixed and FRINT. All four FPCR.RMode values are accepted for instruction-encoded FCVT rounding; FRINTI/X continue to use the current mode. Both operate on integer bit representations without changing the host FP environment. FZ, DN and exception trap enables still reject explicitly. Expanded exact rational and native generated-code regression cases for FP32/FP64 subnormals, rounding modes, signed/unsigned limits, sticky flags and register preservation; CI acceptance pending. References: Arm A64 FCVTZS, FRINTX and FPCR architectural descriptions. This is not complete FP semantic certification.

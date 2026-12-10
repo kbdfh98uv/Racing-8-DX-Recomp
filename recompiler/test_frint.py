@@ -32,11 +32,10 @@ class FrintTests(unittest.TestCase):
             frac,eb,bias=(23,8,127) if fw==32 else (52,11,1023)
             sign=1<<(fw-1);negative=bool(raw&sign);m=raw&((1<<frac)-1);ef=(raw>>frac)&((1<<eb)-1)
             quiet=1<<(frac-1)
-            if not ef and m:return None
             if ef==(1<<eb)-1:
                 return (raw|quiet if m else raw,1 if m and not m&quiet else 0)
-            if not ef:return raw,0
-            v=Fraction((1<<frac)|m)*Fraction(2)**(ef-bias-frac)
+            if not ef and not m:return raw,0
+            v=Fraction((1<<frac)|m)*Fraction(2)**(ef-bias-frac) if ef else Fraction(m)*Fraction(2)**(1-bias-frac)
             if negative:v=-v
             exact=mode==6
             if mode>=5:mode=(0,2,3,4)[rm]
@@ -52,7 +51,7 @@ class FrintTests(unittest.TestCase):
         for fw in (32,64):
             frac,eb=(23,8) if fw==32 else (52,11)
             sign=1<<(fw-1);inf=((1<<eb)-1)<<frac
-            cases={0,sign,1,sign|1,inf,inf|sign,inf|1,inf|sign|1,inf|(1<<(frac-1))|42}
+            cases={0,sign,1,sign|1,(1<<frac)-1,sign|((1<<frac)-1),inf,inf|sign,inf|1,inf|sign|1,inf|(1<<(frac-1))|42}
             for x in (.125,.25,.5,.75,1.,1.5,2.5,3.5,4.5,2**frac,2**(frac-1)):
                 for delta in (-1,0,1):
                     raw=pack(x,fw)+delta;cases.update((raw,raw|sign))
@@ -73,15 +72,10 @@ class FrintTests(unittest.TestCase):
                             c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
                             c.fpcr=rm<<22;c.fpsr=0x08000002;c.n=1;c.c=1
                             c.vreg[0][:]=(0x1234,0x5678);c.vreg[1][:]=(raw,0xaabb)
-                            before=tuple(c.vreg[rd]);want=ref(raw,fw,mode,rm)
+                            v,flags=ref(raw,fw,mode,rm)
                             lib.recomp_image_run_slice(C.byref(c))
-                            if want is None:
-                                self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
-                                                 (2,0x10000+off,before,0x08000002))
-                            else:
-                                v,flags=want
-                                self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
-                                                 (0,0x10004+off,(v,0),0x08000002|flags))
+                            self.assertEqual((c.halted,c.pc,tuple(c.vreg[rd]),c.fpsr),
+                                             (0,0x10004+off,(v,0),0x08000002|flags))
                             self.assertEqual((c.n,c.z,c.c,c.v,c.fpcr),(1,0,1,0,rm<<22))
                             if rd==0:self.assertEqual(tuple(c.vreg[1]),(raw,0xaabb))
                     c=Context();c.pc=0x10000+off;c.chain_budget=1;c.pending_svc=(1<<64)-1
