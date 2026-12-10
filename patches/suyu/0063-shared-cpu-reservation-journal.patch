@@ -1,0 +1,163 @@
+diff --git a/src/core/arm/standalone_exclusive_monitor.cpp b/src/core/arm/standalone_exclusive_monitor.cpp
+--- a/src/core/arm/standalone_exclusive_monitor.cpp
++++ b/src/core/arm/standalone_exclusive_monitor.cpp
+@@ -14,3 +14,4 @@
+     : exclusive_addresses(core_count_, kInvalidAddress), exclusive_values(core_count_),
+-      exclusive_sizes(core_count_, 0), exclusive_keys(core_count_, 0), memory{memory_} {}
++      exclusive_sizes(core_count_, 0), exclusive_keys(core_count_, 0),
++      exclusive_stamps(core_count_), memory{memory_} {}
+ 
+@@ -20,12 +21,13 @@
+ T StandaloneExclusiveMonitor::ReadAndMark(std::size_t core_index, VAddr addr, Function op) {
+-    static_assert(std::is_trivially_copyable_v<T>);
+-    lock.lock();
+-    exclusive_addresses[core_index] = addr;
+-    const auto key = BackingKey(addr);
+-    exclusive_keys[core_index] = key;
+-    exclusive_sizes[core_index] = key ? sizeof(T) : 0;
+-    const T value = op();
+-    std::memcpy(exclusive_values[core_index].data(), &value, sizeof(T));
+-    lock.unlock();
+-    return value;
++    static_assert(std::is_trivially_copyable_v<T>);
++    auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++    std::scoped_lock guard{lock};
++    exclusive_addresses[core_index] = addr;
++    const auto key = BackingKey(addr);
++    exclusive_keys[core_index] = key;
++    exclusive_sizes[core_index] = key ? sizeof(T) : 0;
++    const T value = op();
++    exclusive_stamps[core_index] = journal.Capture(key);
++    std::memcpy(exclusive_values[core_index].data(), &value, sizeof(T));
++    return value;
+ }
+@@ -51,7 +53,9 @@
+ 
+-bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr,
+-                                               std::size_t size) {
+-    lock.lock();
+-    const auto key = BackingKey(addr);
+-    const bool matches = key && exclusive_keys[core_index] == key &&
++bool StandaloneExclusiveMonitor::CheckAndClear(std::size_t core_index, VAddr addr,
++                                               std::size_t size,
++                                               const KartRuntime::ReservationJournal::Guard& journal) {
++    lock.lock();
++    const auto key = BackingKey(addr);
++    const bool matches = key && exclusive_keys[core_index] == key &&
++                         journal.Matches(exclusive_stamps[core_index], key) &&
+                          exclusive_sizes[core_index] == size &&
+@@ -69,10 +73,5 @@
+ bool StandaloneExclusiveMonitor::StoreOrdinary(VAddr addr, u32 size, u64 value) {
+-    // Same-value writes invalidate too. Serialize this with reservation
+-    // creation and CAS; no value-only approximation.
+-    std::scoped_lock guard{lock};
+-    if (size != 1 && size != 2 && size != 4 && size != 8) return false;
+-    if (std::any_of(exclusive_sizes.begin(), exclusive_sizes.end(),
+-                    [](std::size_t n) { return n != 0; })) {
+-        InvalidateRange(addr, size);
+-    }
++    // Memory's actual write participates in the journal. No second monitor
++    // lock or full reservation scan on this hot ordinary-store path.
++    if (size != 1 && size != 2 && size != 4 && size != 8) return false;
+     switch (size) {
+@@ -89,4 +88,5 @@
+                                                       Function op) {
+-    static_assert(std::is_trivially_copyable_v<T>);
+-    if (!CheckAndClear(core_index, addr, sizeof(T))) {
++    static_assert(std::is_trivially_copyable_v<T>);
++    auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++    if (!CheckAndClear(core_index, addr, sizeof(T), journal)) {
+         return false;
+diff --git a/src/core/arm/standalone_exclusive_monitor.h b/src/core/arm/standalone_exclusive_monitor.h
+--- a/src/core/arm/standalone_exclusive_monitor.h
++++ b/src/core/arm/standalone_exclusive_monitor.h
+@@ -11,3 +11,4 @@
+ #include "common/common_types.h"
+-#include "core/arm/exclusive_monitor.h"
++#include "core/arm/exclusive_monitor.h"
++#include "kart_runtime/reservation_journal.h"
+ 
+@@ -58,3 +59,4 @@
+     /// released.
+-    bool CheckAndClear(std::size_t core_index, VAddr addr, std::size_t size);
++    bool CheckAndClear(std::size_t core_index, VAddr addr, std::size_t size,
++                       const KartRuntime::ReservationJournal::Guard& journal);
+     std::uintptr_t BackingKey(VAddr addr) const;
+@@ -71,3 +73,4 @@
+     std::vector<std::size_t> exclusive_sizes;
+-    std::vector<std::uintptr_t> exclusive_keys;
++    std::vector<std::uintptr_t> exclusive_keys;
++    std::vector<KartRuntime::ReservationJournal::Stamp> exclusive_stamps;
+     Memory::Memory& memory;
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -32,3 +32,4 @@
+ #include "core/hle/kernel/k_process.h"
+-#include "core/memory.h"
++#include "core/memory.h"
++#include "kart_runtime/reservation_journal.h"
+ #include "video_core/gpu.h"
+@@ -371,3 +372,5 @@
+         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+-            std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
++            journal.RecordWrite(ptr, copy_amount);
+         },
+@@ -377,3 +380,5 @@
+             }
+-            std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
++            journal.RecordWrite(ptr, copy_amount);
+         });
+@@ -390,3 +395,5 @@
+         [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+-            std::memset(ptr, 0, copy_amount);
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memset(ptr, 0, copy_amount);
++            journal.RecordWrite(ptr, copy_amount);
+         },
+@@ -394,3 +401,5 @@
+             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
+-            std::memset(ptr, 0, copy_amount);
++            auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++            std::memset(ptr, 0, copy_amount);
++            journal.RecordWrite(ptr, copy_amount);
+         });
+@@ -709,4 +718,8 @@
+         }, [&]() { HandleRasterizerWrite(addr, sizeof(T)); }); ptr) [[likely]] {
+-            std::memcpy(ptr, &data, sizeof(T));
+-            NoteRecompWrite(addr, sizeof(T));
++            {
++                auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++                std::memcpy(ptr, &data, sizeof(T));
++                journal.RecordWrite(ptr, sizeof(T));
++            }
++            NoteRecompWrite(addr, sizeof(T));
+         }
+@@ -724,4 +737,9 @@
+         if (ptr) {
+-            const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
+-            NoteRecompWrite(GetInteger(vaddr), sizeof(T));
++            bool stored;
++            {
++                auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++                stored = Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
++                if (stored) journal.RecordWrite(ptr, sizeof(T));
++            }
++            NoteRecompWrite(GetInteger(vaddr), sizeof(T));
+             return stored;
+@@ -740,4 +758,9 @@
+         if (ptr) {
+-            const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
+-            NoteRecompWrite(GetInteger(vaddr), sizeof(u128));
++            bool stored;
++            {
++                auto journal = KartRuntime::ReservationJournal::Process().Acquire();
++                stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
++                if (stored) journal.RecordWrite(ptr, sizeof(u128));
++            }
++            NoteRecompWrite(GetInteger(vaddr), sizeof(u128));
+             return stored;

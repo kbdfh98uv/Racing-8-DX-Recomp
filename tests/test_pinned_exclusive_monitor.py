@@ -26,6 +26,7 @@ using u128=std::array<u64,2>;
 MEMORY = '''
 #pragma once
 #include "common/common_types.h"
+#include "kart_runtime/reservation_journal.h"
 #include <cassert>
 #include <cstring>
 #include <mutex>
@@ -38,14 +39,16 @@ class Memory {
         T v{}; std::memcpy(&v,bytes.data()+a,sizeof(T)); return v;
     }
     template<class T> bool Compare(VAddr a,T value,T expected) {
+        auto journal=KartRuntime::ReservationJournal::Process().Acquire();
         a%=bytes.size(); std::scoped_lock g(lock); assert(a+sizeof(T)<=bytes.size());
         T v{}; std::memcpy(&v,bytes.data()+a,sizeof(T));
         if(v!=expected)return false;
-        std::memcpy(bytes.data()+a,&value,sizeof(T));return true;
+        std::memcpy(bytes.data()+a,&value,sizeof(T));journal.RecordWrite(bytes.data()+a,sizeof(T));return true;
     }
     template<class T> void Write(VAddr a,T v) {
+        auto journal=KartRuntime::ReservationJournal::Process().Acquire();
         a%=bytes.size();std::scoped_lock g(lock);assert(a+sizeof(T)<=bytes.size());
-        std::memcpy(bytes.data()+a,&v,sizeof(T));
+        std::memcpy(bytes.data()+a,&v,sizeof(T));journal.RecordWrite(bytes.data()+a,sizeof(T));
     }
 public:
     const u8* GetPointer(VAddr a) const{return bytes.data()+a%bytes.size();}
@@ -96,6 +99,19 @@ int main() {
     assert(memory.WriteExclusive64(0,13,9));
     assert(!m.ExclusiveWrite64(0,0,7));
     assert(memory.Read64(0)==13);
+    // External CPU writers, including same-value writes and ABA, participate.
+    m.ExclusiveRead64(0,0);
+    memory.Write64(0,13);
+    assert(!m.ExclusiveWrite64(0,0,7));
+    m.ExclusiveRead64(0,0);
+    memory.Write64(256,21);memory.Write64(256,13);
+    assert(!m.ExclusiveWrite64(0,0,7));
+    m.ExclusiveRead64(0,0);
+    assert(memory.WriteExclusive64(0,13,13));
+    assert(!m.ExclusiveWrite64(0,0,7));
+    m.ExclusiveRead64(0,0);
+    assert(!memory.WriteExclusive64(0,9,99));
+    assert(m.ExclusiveWrite64(0,0,13));
     m.ExclusiveRead64(0,0);
     assert(m.StoreOrdinary(0,8,13));
     assert(!m.ExclusiveWrite64(0,0,7));
@@ -140,6 +156,8 @@ def main():
             path=Path('core/arm')/f
             (root/path).parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(fork/'src'/path,root/path)
+        (root/'kart_runtime').mkdir()
+        shutil.copyfile(fork/'src/kart_runtime/reservation_journal.h',root/'kart_runtime/reservation_journal.h')
         (root/'common').mkdir()
         (root/'common/common_types.h').write_text(TYPES)
         (root/'core/memory.h').write_text(MEMORY)
@@ -148,6 +166,8 @@ def main():
                         '-I',str(root),str(root/'core/arm/standalone_exclusive_monitor.cpp'),
                         str(root/'test.cpp'),'-o',str(root/'test')],check=True)
         subprocess.run([str(root/'test')],check=True,timeout=30)
+        subprocess.run([os.environ.get('CXX','c++'),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-pthread','-I',str(root/'kart_runtime'),str(fork/'src/kart_runtime/tests/test_reservation_journal.cpp'),'-o',str(root/'journal-test')],check=True)
+        subprocess.run([str(root/'journal-test')],check=True,timeout=30)
 
 if __name__=='__main__':
     main()

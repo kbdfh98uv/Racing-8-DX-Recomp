@@ -27,6 +27,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include "reservation_journal.h"
 
 namespace KartRuntime {
 
@@ -276,9 +277,16 @@ private:
 
     // std::atomic_ref (not the GCC __atomic builtins, which MSVC lacks): the words are 4-byte aligned guest memory.
     static uint32_t Load(uint32_t* p) { return std::atomic_ref<uint32_t>(*p).load(std::memory_order_seq_cst); }
-    static void Store(uint32_t* p, uint32_t v) { std::atomic_ref<uint32_t>(*p).store(v, std::memory_order_seq_cst); }
+    static void Store(uint32_t* p, uint32_t v) {
+        auto journal=ReservationJournal::Process().Acquire();
+        std::atomic_ref<uint32_t>(*p).store(v, std::memory_order_seq_cst);
+        journal.RecordWrite(p,sizeof(*p));
+    }
     static bool CompareExchange(uint32_t* p, uint32_t& expected, uint32_t desired) {
-        return std::atomic_ref<uint32_t>(*p).compare_exchange_strong(expected, desired, std::memory_order_seq_cst);
+        auto journal=ReservationJournal::Process().Acquire();
+        const bool stored=std::atomic_ref<uint32_t>(*p).compare_exchange_strong(expected, desired, std::memory_order_seq_cst);
+        if(stored)journal.RecordWrite(p,sizeof(*p));
+        return stored;
     }
 
     static void Insert(Queue& q, Waiter* w) {
