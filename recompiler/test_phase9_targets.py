@@ -94,6 +94,21 @@ class Phase9TargetTests(unittest.TestCase):
             with self.subTest(pos=pos,word=hex(word)):
                 self.assertFalse(discover(make(bad))['recovered_switches'])
 
+    def test_dense_block_marks_preserve_order_and_successors(self):
+        nop,ret=0xd503201f,0xd65f03c0
+        # Fallthrough to an explicit leader, conditional join, and backward
+        # target already assigned when the later region is assembled.
+        words=[nop,0x54000060,nop,0x14000002,nop,0x17fffffc,ret]
+        for full in (False,True):
+            im=fixture(words)
+            expected=discover(im,extra_roots=[8,24],full_text_candidates=full)
+            got=discover(im,extra_roots=[8,24],full_text_candidates=full,
+                         compact_records=True)
+            self.assertEqual(got['blocks'],expected['blocks'])
+            self.assertEqual(got['unresolved'],expected['unresolved'])
+            self.assertEqual([i['pc'] for i in got['instructions']],
+                             [i['pc'] for i in expected['instructions']])
+
     def test_full_text_queue_keeps_order_and_excludes_already_scanned_roots(self):
         ret=0xd65f03c0
         low=struct.pack('<4I',ret,0x14000001,ret,0xffffffff)

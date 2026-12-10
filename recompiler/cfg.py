@@ -647,29 +647,41 @@ def discover(image, max_instructions=DEFAULT_MAX_INSTRUCTIONS, extra_roots=(), *
                        for i in seen.values())
     blocks=[]
     if build_blocks:
-        leaders.update(pc for pc in seen if predecessors.only(pc) is None)
-        # The dense index already bounds the reached, aligned text span.
-        # Mark its slots in one byte each rather than keeping a hash table
-        # entry per reached PC until every block has been assembled.
         dense=isinstance(seen,_DenseInstructions)
-        marks=bytearray(len(seen._rows)) if dense else None
-        base=seen._base if dense else 0
-        assigned=set() if not dense else None
+        if dense:
+            # The dense index already bounds aligned PCs. Use one byte
+            # per slot: 0 unassigned, 1 leader, 2 assigned. Reuse the byte
+            # scan for sorted starts and release the leader hash table
+            # before allocating the emitted blocks.
+            base=seen._base
+            marks=bytearray(len(seen._rows))
+            for pc in leaders:marks[(pc-base)>>2]=1
+            leaders.clear()
+            for pc in seen:
+                if predecessors.only(pc) is None:marks[(pc-base)>>2]=1
+            starts=(base+4*slot for slot, mark in enumerate(marks) if mark==1)
+        else:
+            leaders.update(pc for pc in seen if predecessors.only(pc) is None)
+            starts=sorted(leaders)
+            assigned=set()
         assigned_count=0
-        for start in sorted(leaders):
+        for start in starts:
             pcs=[];pc=start
             while (row:=seen.get(pc)) is not None:
                 pc=row['pc']
-                if marks is not None:
+                if dense:
                     slot=(pc-base)>>2
-                    if marks[slot]:break
-                    marks[slot]=1
+                    if marks[slot]==2:break
+                    marks[slot]=2
                 else:
                     if pc in assigned:break
                     assigned.add(pc)
                 pcs.append(pc)
+                if row['flow']!='next':break
                 nxt=(pc+4)&MASK
-                if row['flow']!='next' or nxt in leaders:break
+                if dense:
+                    if slot+1<len(marks) and marks[slot+1]:break
+                elif nxt in leaders:break
                 pc=nxt
             if not pcs:continue
             assigned_count+=len(pcs)
