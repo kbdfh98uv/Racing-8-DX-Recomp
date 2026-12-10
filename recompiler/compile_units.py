@@ -31,7 +31,7 @@ def split(source, directory, unit_bytes, *, relative_entries=False):
     parts=[];wrappers=0;group=[];group_bytes=0;unit=None;used=0
     with source.open(encoding='utf-8',newline='') as inp, (directory/'state.h').open('w') as header, (directory/'dispatch.c').open('w') as dispatch:
         for line in inp:
-            if BODY.fullmatch(line):break
+            if line.startswith('static void body_') and BODY.fullmatch(line):break
             if line.startswith('static '):
                 require(GLOBAL.fullmatch(line) is not None,'unexpected generated global')
                 decl=line.removeprefix('static ')
@@ -54,14 +54,16 @@ def split(source, directory, unit_bytes, *, relative_entries=False):
         try:
             while True:
                 if line.startswith('typedef struct '):flush();break
-                if BODY.fullmatch(line):flush()
+                if line.startswith('static void body_') and BODY.fullmatch(line):flush()
                 elif line.startswith('static void blk_'):
-                    require(WRAPPER.fullmatch(line) is not None,'invalid generated entry wrapper')
-                    wrappers+=1;require(wrappers<=MAX_ENTRIES,'entry count exhausted')
+                    if WRAPPER.fullmatch(line) is None:require(False,'invalid generated entry wrapper')
+                    wrappers+=1
+                    if wrappers>MAX_ENTRIES:require(False,'entry count exhausted')
                     line=line.removeprefix('static ')
                 group.append(line);group_bytes+=len(line)
-                require(group_bytes<=unit_bytes,'single generated region exceeds compile unit byte bound')
-                line=inp.readline();require(bool(line),'generated dispatch tables missing')
+                if group_bytes>unit_bytes:require(False,'single generated region exceeds compile unit byte bound')
+                line=inp.readline()
+                if not line:require(False,'generated dispatch tables missing')
         finally:
             if unit is not None:unit.close()
         require(wrappers>0 and parts,'empty generated body')
@@ -82,12 +84,14 @@ def split(source, directory, unit_bytes, *, relative_entries=False):
             section='.rodata,"a",@progbits' if relative_entries else '.data.rel.ro.local,"aw",@progbits'
             out.write(f'.section {section}\n.p2align {2 if relative_entries else 3}\n.globl {symbol}\n.hidden {symbol}\n.type {symbol},@object\n{symbol}:\n')
             count=0
+            # R_X86_64_PC32 resolves at static link; overflow must fail.
+            directive=('.long %s - .\n' if relative_entries else '.quad %s\n')
             for line in inp:
                 if line=='};\n':break
-                match=POINTER.fullmatch(line);require(match is not None,'invalid pointer table row')
-                # R_X86_64_PC32 resolves at static link; overflow must fail.
-                out.write(('.long '+match[1]+' - .' if relative_entries else '.quad '+match[1])+'\n');count+=1
-                require(count<=wrappers,'pointer table count mismatch')
+                match=POINTER.fullmatch(line)
+                if match is None:require(False,'invalid pointer table row')
+                out.write(directive % match[1]);count+=1
+                if count>wrappers:require(False,'pointer table count mismatch')
             require(count==wrappers,'pointer table count mismatch')
             out.write(f'.size {symbol},.-{symbol}\n')
             require(inp.readline()=='static const uint32_t entry_words[]={\n','generated word table missing')
@@ -96,9 +100,10 @@ def split(source, directory, unit_bytes, *, relative_entries=False):
             count=0
             for line in inp:
                 if line=='};\n':break
-                match=WORD.fullmatch(line);require(match is not None and int(match[1])<=0xffffffff,'invalid word table row')
+                match=WORD.fullmatch(line)
+                if match is None or int(match[1])>0xffffffff:require(False,'invalid word table row')
                 out.write('.long '+match[1]+'\n');count+=1
-                require(count<=wrappers,'word table count mismatch')
+                if count>wrappers:require(False,'word table count mismatch')
             require(count==wrappers,'word table count mismatch')
             out.write('.size entry_words,.-entry_words\n.section .note.GNU-stack,"",@progbits\n')
         lookup_rewrites=0

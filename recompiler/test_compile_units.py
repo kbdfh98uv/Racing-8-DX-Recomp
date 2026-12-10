@@ -102,4 +102,21 @@ class CompileUnitsTests(unittest.TestCase):
             code=code.replace('    blk_0000000000000000,\n','',1);c.write_text(code)
             with self.assertRaisesRegex(ImageError,'pointer table count mismatch'):split(c,root,MIN_UNIT)
 
+    def test_streaming_table_checks_reject_excess_and_wide_words(self):
+        code,_=generate(image([0xd503201f]*15+[0xd65f03c0]))
+        ptr='    blk_0000000000000000,\n'
+        word='    UINT32_C(3573751839),\n'
+        cases=((ptr, ptr*2, 'pointer table count mismatch'),
+               (word, word*2, 'word table count mismatch'),
+               (word, '    UINT32_C(4294967296),\n', 'invalid word table row'))
+        for old,new,error in cases:
+            for relative in (False,True):
+                with self.subTest(error=error,relative=relative), tempfile.TemporaryDirectory() as td:
+                    root=Path(td)
+                    src=root/'image.c'
+                    self.assertIn(old,code)
+                    src.write_text(code.replace(old,new,1))
+                    with self.assertRaisesRegex(ImageError,error):
+                        split(src,root,MIN_UNIT,relative_entries=relative)
+
 if __name__=='__main__':unittest.main()
