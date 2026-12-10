@@ -263,39 +263,64 @@ void TestTlsRecyclingAndExhaustionRollback() {
 
 void TestFatalGuestException() {
     struct FaultExecutor final : Executor {
-        std::atomic<unsigned> runs{0};
+        static constexpr uint64_t MainEntry() {return 0x8000'0000;}
+        static constexpr uint64_t WorkerEntry() {return 0x8000'1000;}
+        std::atomic<unsigned> main_runs{0}, worker_runs{0};
         int Run(GuestThread& t,int) override {
-            ++runs;
-            t.ctx.pc=0x8000'0040;t.ctx.x[9]=0x9876;
-            t.system_fault=SystemEventHost::Fault{SystemEventHost::FaultKind::UndefinedInstruction,
-                SystemEventHost::Operation::Undefined,t.ctx.pc,0,0};
-            return FatalGuestException;
+            if(t.ctx.pc==WorkerEntry()) {
+                ++worker_runs;
+                t.ctx.x[0]=60'000'000'000ULL;
+                return 0x0B; // SleepThread: process fault must cancel this wait.
+            }
+            switch(++main_runs) {
+            case 1:
+                t.ctx.x[1]=WorkerEntry();t.ctx.x[2]=0;
+                t.ctx.x[3]=0x10'8360'0000+0x200000;
+                t.ctx.x[4]=44;t.ctx.x[5]=1;
+                return 0x08; // CreateThread
+            case 2:
+                assert(t.ctx.x[0]==0);t.ctx.x[0]=t.ctx.x[1];
+                return 0x09; // StartThread
+            case 3:
+                assert(t.ctx.x[0]==0);
+                for(unsigned i=0;i<2000&&!worker_runs;++i)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                assert(worker_runs==1);
+                t.ctx.pc=0x8000'0040;t.ctx.x[9]=0x9876;
+                t.system_fault=SystemEventHost::Fault{SystemEventHost::FaultKind::UndefinedInstruction,
+                    SystemEventHost::Operation::Undefined,t.ctx.pc,0,0};
+                return FatalGuestException;
+            default: std::abort(); // the faulting process must never resume
+            }
         }
         void Interrupt(int) override {}
     } exec;
     Backend backend;
     PhysicalAllocator phys(0,64<<20);
     AddressSpace mem(Layout(),backend,phys);
+    GameKernel* gk=nullptr;
     NativeKernel handles{{[](uint64_t,void*,size_t){return false;},
-        [](uint64_t,const void*,size_t){return true;},{},{},[]{return uint64_t{0x51};}}};
+        [](uint64_t,const void*,size_t){return true;},
+        [&]{gk->BeginWait();},[&]{gk->EndWait();},[]{return uint64_t{0x51};}}};
     handles.SetPlainHandles();
-    SyncArbiter sync{{[&](uint64_t a){return reinterpret_cast<uint32_t*>(backend.Host(a));},{},{}}};
+    SyncArbiter sync{{[&](uint64_t a){return reinterpret_cast<uint32_t*>(backend.Host(a));},
+        [&]{gk->BeginWait();},[&]{gk->EndWait();}}};
     CoreScheduler sched{4,true};
-    GameKernel::Config cfg;cfg.entry=0x8000'0000;cfg.core_mask=15;
+    GameKernel::Config cfg;cfg.entry=FaultExecutor::MainEntry();cfg.core_mask=15;
     std::atomic<unsigned> delivered{0},exited{0};
     cfg.on_exception=[&](const GuestThread& t,const SystemEventHost::Fault& fault){
         assert(t.ctx.pc==fault.pc&&fault.word==0&&t.ctx.x[9]==0x9876);++delivered;
     };
     cfg.on_exit_process=[&]{++exited;};
-    GameKernel kernel(cfg,mem,handles,sync,sched,exec);
+    GameKernel kernel(cfg,mem,handles,sync,sched,exec);gk=&kernel;
     assert(!kernel.StartMain());
-    for(unsigned i=0;i<2000&&!kernel.Faulted();++i)
+    for(unsigned i=0;i<5000&&(!kernel.Faulted()||kernel.LiveThreads());++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    assert(kernel.Faulted());
+    assert(kernel.Faulted()&&kernel.LiveThreads()==0);
     const auto report=kernel.FirstFatal();
     assert(report&&report->fault.pc==0x8000'0040&&report->context.x[9]==0x9876);
+    assert(exec.main_runs==3&&exec.worker_runs==1&&delivered==1&&exited==1);
     kernel.Shutdown();
-    assert(exec.runs==1&&delivered==1&&exited==1&&kernel.LiveThreads()==0);
 }
 
 int main() {

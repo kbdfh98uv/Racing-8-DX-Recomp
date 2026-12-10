@@ -123,6 +123,16 @@ int main() {
     assert(!host.Read(heap + 0x123, got, 3));
     assert(host.Read(stack + 0x123, got, 3) && std::memcmp(got, "abc", 3) == 0);
     assert(as.Query(stack).state == MemState::Stack);
+    const auto stack_physical=as.PhysicalOf(stack+0x100);
+    assert(stack_physical&&stack_physical==as.PhysicalOf(heap+0x100));
+    unsigned alias_calls=0;
+    auto alias_maintenance=[&](uint64_t va,uint64_t pa,uint32_t,uint32_t){
+        ++alias_calls;assert(va==stack+0x100&&pa==*stack_physical);return true;
+    };
+    assert(as.MaintainCacheLine(heap+0x123,heap+0x100,alias_maintenance)==Cache::PermissionFault);
+    assert(as.MaintainCacheLine(stack+0x123,stack+0x100,alias_maintenance)==Cache::Completed);
+    assert(alias_calls==1);
+
     assert(as.MapAlias(stack + 0x10000, heap, 0x4000) == MemResult::InvalidCurrentMemory); // already locked
     assert(as.Unmap(heap, 0x4000, MemState::Normal) == MemResult::InvalidCurrentMemory);     // locked memory stays
     assert(as.UnmapAlias(stack, heap, 0x4000) == 0);

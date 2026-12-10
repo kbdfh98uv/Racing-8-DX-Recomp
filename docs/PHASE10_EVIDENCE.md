@@ -174,3 +174,44 @@ a precise fault mailbox. It is not a device-capable production memory
 backend or a Horizon exception dispatcher. Real production system/cache
 semantics, actual guest exception delivery, pinned engine integration
 and exact-revision CI acceptance remain open. Phase 10 stays active.
+
+## Production SE1 integration (implementation and focused validation)
+
+- `a4e0663`: authoritative native AddressSpace cache-line validation under
+  the mapping lock; translation and read-permission faults; explicit refusal
+  of unsupported memory types. Physical aliases retain their physical identity.
+  GameKernel accepts a precise executor fault at the dispatch boundary,
+  records the first fault and architectural thread context, terminates the
+  retail process, cancels outstanding and future waits, and refuses new threads.
+- `8bbd9b7`: final patch 0058 applies to the pinned fork. The dynamic
+  loader negotiates SE1 only with GG1. ArmRecomp uses the actual native
+  AddressSpace and memory cache maintenance callbacks; DSB publishes CPU
+  writes through the existing GPU coherency backend, and IC IVAU/ISB
+  conservatively invalidate all native guard aliases. A distinct terminal
+  halt preserves the PC and delivers the mailbox to GameKernel without
+  invoking an unsupported-opcode fallback. This implements the retail
+  non-debug fatal exception policy, not userland handler continuation or
+  debugger exception recovery.
+- `701dd78`: actual-engine synthetic boot tests compile first-party SE1
+  candidates and require exact undefined/translation fault diagnostics,
+  six successful system operations before the deliberate undefined fault,
+  and zero fallback transitions. The synthetic fixtures themselves build
+  locally with required feature union 131.
+- Independent translator suite at `f13661c`: workflow
+  [48446939151](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48446939151)
+  succeeded. The independent suite at `a4e0663` also succeeded
+  ([48449840017](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48449840017)).
+  Seven focused candidate/guard/SE1 tests passed locally with the exact
+  archived recompiler source from that latter revision.
+- GCC C++20 -O2 -Wall -Wextra -Werror runtime tests passed locally, including
+  permission-hidden aliases, translated physical lines, exact fatal context
+  preservation, and a second guest thread whose 60-second sleep is canceled
+  when the first thread faults. Neither guest thread resumes after delivery.
+- Exact pinned-patch recovery and Phase 3/4/5/6 focused workflows succeeded
+  at `8bbd9b7`. Linux low-spec and Windows launcher tests succeeded at
+  `701dd78` (runs 48450955004 and 48450954901). Full engine compilation and
+  actual SE1 boot acceptance remain mandatory; these focused tests do not
+  by themselves close that gate.
+
+Do not promote the private candidate manifest or claim Phase 10 closed
+until exact patched-engine SE1 integration has passed.
