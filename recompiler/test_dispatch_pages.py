@@ -40,6 +40,33 @@ class DispatchPageTests(unittest.TestCase):
         self.assertIsNone(page_windows([(i << 32, i * 8, 8) for i in range(32)], 16))
         self.assertIsNone(page_windows([(i << 20, i * 8, 8) for i in range(32)], 16))
 
+    def test_rolling_windows_match_independent_search_above_4gib(self):
+        rng = random.Random(401)
+        base = 0x100000000
+        for aligned in (False, True):
+            starts = [base + 4096*i + (0 if aligned else rng.randrange(0, 4096, 4))
+                      for i in range(0, 1024, 3)]
+            # The last run spans additional pages, with no further starts.
+            runs = [(start, 8*i, 8) for i, start in enumerate(starts)]
+            runs[-1] = (*runs[-1][:2], 3000)
+            first, windows = page_windows(runs, 16)
+            last = (starts[-1] + 4*(runs[-1][2]-1)) >> 12
+            self.assertEqual((first, len(windows)), (base >> 12, last-(base >> 12)+1))
+            expected = [(max(0, bisect.bisect_right(starts, p << 12)-1),
+                         bisect.bisect_left(starts, (p+1) << 12))
+                        for p in range(first, last+1)]
+            self.assertEqual(windows, expected)
+
+    def test_sparse_rejection_reads_only_endpoints(self):
+        class SparseRuns:
+            def __len__(self):
+                return 350000
+
+            def __getitem__(self, i):
+                return {0: (0, 0, 1), -1: (1 << 49, 349999, 1)}[i]
+
+        self.assertIsNone(page_windows(SparseRuns(), 16))
+
     def test_native_chain_skips_inline_words_and_preserves_budget(self):
         # B +16; three unclassified words; ADD X0,X0,#1; RET.
         words = [0x14000004, 0xffffffff, 0xffffffff, 0xffffffff, 0x91000400, 0xd65f03c0]
