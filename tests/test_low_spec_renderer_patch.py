@@ -972,7 +972,14 @@ int main() {
         assert upload.index('return tex; // ok=false with a format: retry next frame') < release
         assert release < upload.index('vk.vkCreateImage(')
         assert 'd.output' not in upload[release + len('std::vector<u8>{}.swap(d.output);'):]
-        assert 'regions.reserve(copies.size());' in upload
+        regions_begin = upload.index('        std::array<VkBufferImageCopy, 16> inline_regions;')
+        regions_end = upload.index('        Barrier(tex.image, all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);', regions_begin)
+        regions_fixture = (ROOT / 'tests/texture_regions_fixture.cpp').read_text()
+        regions_test = root / 'texture_regions_test.cpp'
+        regions_test.write_text(regions_fixture.replace('/* EXACT_REGIONS */', upload[regions_begin:regions_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(regions_test), '-o', str(root / 'texture_regions_test')], check=True)
+        subprocess.run([str(root / 'texture_regions_test')], check=True)
         assert source.count('ProgramKeyInto(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source

@@ -58,16 +58,43 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          const auto ttype = tic.texture_type.Value();
          tex.cube = ttype == Tegra::Texture::TextureType::TextureCubemap ||
                     ttype == Tegra::Texture::TextureType::TextureCubeArray;
-@@ -6092,8 +6099,10 @@
+@@ -6103,9 +6103,11 @@
              EndRendering();
          }
          Barrier(tex.image, all, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 -        std::vector<VkBufferImageCopy> regions;
 -        for (const auto& c : copies) {
-+        // The number of regions is already known; avoid geometric growth.
-+        std::vector<VkBufferImageCopy> regions;
-+        regions.reserve(copies.size());
-+        for (const auto& c : copies) {
-             VkBufferImageCopy r{};
+-            VkBufferImageCopy r{};
++        // Most textures fit in the inline table. Keep the original heap
++        // path for larger layered textures and never drop a copy region.
++        std::array<VkBufferImageCopy, 16> inline_regions;
++        std::vector<VkBufferImageCopy> overflow_regions;
++        const auto pack = [&](const auto& c, VkBufferImageCopy& r) {
              r.bufferOffset = src_offset + c.buffer_offset;
              r.bufferRowLength = c.buffer_row_length;
+             r.bufferImageHeight = c.buffer_image_height;
+@@ -6114,10 +6116,22 @@
+                                   is_3d ? 1u : static_cast<u32>(c.image_subresource.num_layers)};
+             r.imageOffset = {c.image_offset.x, c.image_offset.y, c.image_offset.z};
+             r.imageExtent = {c.image_extent.width, c.image_extent.height, c.image_extent.depth};
+-            regions.push_back(r);
++        };
++        const VkBufferImageCopy* regions = inline_regions.data();
++        if (copies.size() <= inline_regions.size()) {
++            size_t i = 0;
++            for (const auto& c : copies) pack(c, inline_regions[i++]);
++        } else {
++            overflow_regions.reserve(copies.size());
++            for (const auto& c : copies) {
++                VkBufferImageCopy r{};
++                pack(c, r);
++                overflow_regions.push_back(r);
++            }
++            regions = overflow_regions.data();
+         }
+         vk.vkCmdCopyBufferToImage(cmd, src_buffer, tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+-                                  static_cast<u32>(regions.size()), regions.data());
++                                  static_cast<u32>(copies.size()), regions);
+         Barrier(tex.image, all, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+         (void)was_rendering;
+         tex.ok = true;
