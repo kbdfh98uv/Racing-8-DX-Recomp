@@ -250,7 +250,7 @@ int main(){
         for enabled in ('0', '1'):
             subprocess.run([str(root / 'layout_prebuild_test')],
                            env=dict(os.environ, KARTRECOMP_NATIVE_LAYOUT_CACHE=enabled), check=True, timeout=120)
-        start_prefetch = source.index('    void PrefetchTextures(')
+        start_prefetch = source.index('    static u64 EstimatePrefetchBytes(')
         end_prefetch = source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'
         prefetch_test.write_text((ROOT / 'tests/prefetch_batch_fixture.cpp').read_text().replace(
@@ -259,10 +259,15 @@ int main(){
                         '-Wall', '-Wextra', '-Werror', '-I', str(root), str(prefetch_test),
                         '-o', str(root / 'prefetch_batch_test')], check=True)
         for batch in ('1', '4', '16'):
-            env = dict(os.environ, KARTRECOMP_NATIVE_TEX_BATCH=batch,
+            env = dict(os.environ, KARTRECOMP_NATIVE_TEX_BATCH=batch, KARTRECOMP_NATIVE_TEX_BATCH_MIB='0',
                        KARTRECOMP_NATIVE_TEXTURE_WORKERS='2', KARTRECOMP_NATIVE_TEX_BUDGET_MS='0')
             subprocess.run([str(root / 'prefetch_batch_test')], env=env, check=True, timeout=120)
-        print('Prefetch batch metadata and payload-order PASS (1152 mocked cases)')
+        for mem in ('0', '32'):
+            env = dict(os.environ, KARTRECOMP_NATIVE_TEX_BATCH='4',
+                       KARTRECOMP_NATIVE_TEX_BATCH_MIB=mem, KARTRECOMP_TEST_BATCH_RSS='1',
+                       KARTRECOMP_NATIVE_TEXTURE_WORKERS='2', KARTRECOMP_NATIVE_TEX_BUDGET_MS='0')
+            subprocess.run([str(root / 'prefetch_batch_test')], env=env, check=True, timeout=120)
+        print('Prefetch batch metadata, payload order and memory target PASS')
         start = source.index('    static constexpr size_t MaxPipelineCacheBytes')
         end = source.index('    void LoadPipelineCache()', start)
         write_start = source.index('    void WritePipelineCache()')

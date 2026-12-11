@@ -162,3 +162,19 @@ CPU demand, PSS and swap. If you also pass
 that exact counter separately and expects one common GPU device across runs.
 A PSS reduction with a p99 regression is a tradeoff, not a performance win.
 No result from the tool verifies a race, graphical fidelity or M3 by itself.
+
+### Optional texture prefetch memory target
+
+`KARTRECOMP_NATIVE_TEX_BATCH_MIB=32` adds an estimated CPU memory target to
+the existing texture count per prefetch batch. The default is off. This is not
+a process-wide cap: a single oversized texture is decoded on its own, and the
+estimate does not cover replacement packs, retained staging buffers, GPU
+memory or other engine allocations. Compressed ASTC jobs include estimated
+RGBA expansion.
+
+Compare the same engine with the option unset versus set, leaving worker count,
+batch count and texture time budget unchanged. Check peak PSS during course
+entry, the first seconds of frame pacing, and any change in when textures
+appear. The time budget is checked between batches, so smaller batches can
+change which textures are ready in a particular frame. Do not treat a memory
+gain as a win if it causes visible regressions or worse stutter.

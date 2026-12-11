@@ -14,11 +14,31 @@
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"
 using u32=std::uint32_t; using u64=std::uint64_t;
 namespace LowSpec=KartRecomp::LowSpec;
-namespace Tegra::Texture { struct TICEntry { u64 id; }; }
+namespace Tegra::Texture { struct TICEntry { u64 id; int format=1; u64 guest=257; u32 pitch=0,height=16; }; }
+namespace VideoCore::Surface {
+u64 DefaultBlockHeight(int f) { return f==2 ? 6 : 1; }
+u64 DefaultBlockWidth(int f) { return f==2 ? 6 : 1; }
+bool IsPixelFormatASTC(int f) { return f==2; }
+}
+namespace VideoCommon {
+enum class ImageType { Linear, e2D, e1D, Buffer };
+struct ImageInfo {
+    int format;
+    ImageType type;
+    u64 guest;
+    u32 pitch;
+    struct { u32 height; } size;
+    u32 num_samples{1};
+    explicit ImageInfo(const Tegra::Texture::TICEntry& t)
+        : format(t.format), type(t.pitch ? ImageType::Linear : ImageType::e2D),
+          guest(t.guest), pitch(t.pitch), size{t.height} {}
+};
+u64 CalculateGuestSizeInBytes(const ImageInfo& info) { return info.guest; } }
 namespace fmt {template<class... A> void print(A&&...) {}}
 template<class... A> void Log(A&&...) {}
 #define LOG_INFO(category, ...) Log(__VA_ARGS__)
 constexpr int VK_FORMAT_UNDEFINED=0;
+int MapPixelFormat(int f) { return f ? f : VK_FORMAT_UNDEFINED; }
 struct DecodedTexture {
     std::vector<unsigned char> output;
     int status=0;
@@ -32,28 +52,57 @@ struct Backend {
     std::array<std::atomic<unsigned>,256> decoded{};
     unsigned frames=0,textures_deferred_frames=0;
     int scenario=0;
+    bool stress=false;
+    std::atomic<u64> live_bytes{0}, high_water{0};
+    void Count(const DecodedTexture& d) {
+        const u64 live=live_bytes.fetch_add(d.output.size())+d.output.size();
+        u64 peak=high_water.load();
+        while (peak<live && !high_water.compare_exchange_weak(peak,live)) {}
+    }
     static u32 BoundedMemorySetting(const char* value,u32 fallback,u32 limit) {
         if(!value)return fallback;
         auto n=std::strtoul(value,nullptr,10); return n&&n<=limit?static_cast<u32>(n):fallback;
     }
+    size_t PayloadBytes(const Tegra::Texture::TICEntry& t) const { return stress ? t.guest : 257; }
     bool Hit(u64 id) const {return scenario==1 || (scenario==2 && id%3==0);}
     bool TakePredecoded(u64 key,const Tegra::Texture::TICEntry& tic,DecodedTexture& out) {
         assert(key==tic.id && out.output.empty());
         if(!Hit(key))return false;
-        out.output.assign(257,static_cast<unsigned char>(key)); return true;
+        out.output.assign(PayloadBytes(tic),static_cast<unsigned char>(key)); Count(out); return true;
     }
     DecodedTexture DecodeTexture(const Tegra::Texture::TICEntry& tic) {
         assert(!Hit(tic.id)); ++decoded[tic.id];
-        DecodedTexture d; d.output.assign(257,static_cast<unsigned char>(tic.id));return d;
+        DecodedTexture d; d.output.assign(PayloadBytes(tic),static_cast<unsigned char>(tic.id)); Count(d); return d;
     }
     SampledTexture CreateTexture(const Tegra::Texture::TICEntry& tic,DecodedTexture& d) {
-        assert(d.output.size()==257);
+        assert(d.output.size()==PayloadBytes(tic));
         for(auto v:d.output)assert(v==static_cast<unsigned char>(tic.id));
+        live_bytes.fetch_sub(d.output.size());
         order.push_back(tic.id);return {tic.id%5!=0,tic.id%5==0?VK_FORMAT_UNDEFINED:1};
     }
 /* PATCHED_PREFETCH */
 };
 int main(){
+    constexpr u64 mib=1u<<20;
+    assert(Backend::EstimatePrefetchBytes({1,2,1*mib})==12*mib+4096);
+    assert(Backend::EstimatePrefetchBytes({1,1,1*mib})==3*mib+4096);
+    assert(Backend::EstimatePrefetchBytes({1,1,99,4096,256})==3*mib+4096);
+    assert(Backend::EstimatePrefetchBytes({1,1,65*mib})==4096);
+    assert(Backend::EstimatePrefetchBytes({1,0,8*mib})==4096);
+    if (std::getenv("KARTRECOMP_TEST_BATCH_RSS")) {
+        Backend b;b.stress=true;b.scenario=2;
+        std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
+        for (u64 i=1;i<=12;++i) jobs.push_back({i,{i,1,16*mib}});
+        b.PrefetchTextures(jobs);
+        assert(b.order.size()==12&&b.live_bytes==0);
+        for (u64 i=1;i<=12;++i) assert(b.order[i-1]==i);
+        const auto* limit=std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB");
+        const u64 batch=Backend::BoundedMemorySetting(std::getenv("KARTRECOMP_NATIVE_TEX_BATCH"),16,16);
+        const u64 expected=(limit && std::strtoul(limit,nullptr,10)) ? 16*mib : std::min(batch,u64{12})*16*mib;
+        assert(b.high_water==expected);
+        std::printf("Mock decoded payload peak: %llu MiB\n", static_cast<unsigned long long>(b.high_water/mib));
+        return 0;
+    }
     for(int mode=0;mode<3;++mode)for(unsigned n=2;n<=129;++n){
         Backend b;b.scenario=mode;
         std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
