@@ -1,0 +1,49 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -907,20 +907,20 @@
+ struct RetiredTexture {
+     VkImage image = VK_NULL_HANDLE;
+     VkDeviceMemory memory = VK_NULL_HANDLE;
+-    // Render targets support arbitrary subresource views. Keep their
+-    // existing map layout, separate from the bounded sampled views.
+-    using TargetViewMap = std::map<int, VkImageView>;
+-    std::variant<TargetViewMap, SampledViewCache> views;
+-
+-    TargetViewMap& TargetViews() { return std::get<TargetViewMap>(views); }
+-    const TargetViewMap& TargetViews() const { return std::get<TargetViewMap>(views); }
++    // Render targets support arbitrary subresource views. Only their
++    // handles, not their lookup keys, are needed after retirement.
++    using TargetViewList = std::vector<VkImageView>;
++    std::variant<TargetViewList, SampledViewCache> views;
++
++    TargetViewList& TargetViews() { return std::get<TargetViewList>(views); }
++    const TargetViewList& TargetViews() const { return std::get<TargetViewList>(views); }
+
+     template <typename Fn>
+     void ForEachView(Fn&& fn) const {
+         if (const auto* sampled = std::get_if<SampledViewCache>(&views)) {
+             sampled->ForEach(fn);
+         } else {
+-            for (const auto& [type, view] : TargetViews()) fn(view);
++            for (const auto view : TargetViews()) fn(view);
+         }
+     }
+ };
+@@ -3065,10 +3065,11 @@
+         t.image = old.image;
+         t.memory = old.memory;
+         auto& views = t.TargetViews();
+-        int fake = 1000;
+-        if (old.attach_view) views[fake++] = old.attach_view;
+-        if (old.sample_view && old.sample_view != old.attach_view) views[fake++] = old.sample_view;
+-        for (const auto& [k, v] : old.views) views[fake++] = v;
+-        for (const auto& [k, v] : old.sample_views) views[fake++] = v;
++        const bool separate_sample = old.sample_view && old.sample_view != old.attach_view;
++        views.reserve(old.views.size() + old.sample_views.size() + (old.attach_view ? 1 : 0) + (separate_sample ? 1 : 0));
++        if (old.attach_view) views.push_back(old.attach_view);
++        if (separate_sample) views.push_back(old.sample_view);
++        for (const auto& [key, view] : old.views) views.push_back(view);
++        for (const auto& [key, view] : old.sample_views) views.push_back(view);
+         retired.push_back(std::move(t));
+     }

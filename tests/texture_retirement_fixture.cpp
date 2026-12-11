@@ -145,8 +145,8 @@ int main() {
             auto& target = b.retired.back();
             target.image = 102;
             target.memory = 202;
-            target.TargetViews().emplace(1001, 3001);
-            target.TargetViews().emplace(1000, 3000);
+            target.TargetViews().push_back(3000);
+            target.TargetViews().push_back(3001);
             expected.push_back(3000);
             expected.push_back(3001);
             b.DestroyRetired();

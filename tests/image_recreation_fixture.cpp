@@ -89,7 +89,7 @@ int main() {
                     Backend b;
                     b.fail = fail;
                     b.rendering = op == 2;
-                    b.retired.emplace_back(55, 56, std::map<int, VkImageView>{});
+                    b.retired.emplace_back(55, 56, RetiredTexture::TargetViewList{});
                     Image i;
                     i.image = 10;
                     i.memory = 20;
@@ -130,7 +130,7 @@ int main() {
                         const auto& r = b.retired.back();
                         assert(r.image == 10 && r.memory == 20);
                         assert(r.TargetViews().size() == 2 * views + (alias ? 1u : 2u));
-                        int slot = 1000;
+                        size_t slot = 0;
                         assert(r.TargetViews().at(slot++) == 30);
                         if (!alias) assert(r.TargetViews().at(slot++) == 31);
                         for (u32 n = 0; n < views; ++n) assert(r.TargetViews().at(slot++) == 1000 + n);
