@@ -135,36 +135,42 @@ def gpu_sample(root, proc=Path('/proc'), *, pids=None):
             'unidentifiable': unidentifiable, 'system_pressure': pressure}
 
 
-def process_start(pid, proc):
-    """Return Linux process identity for this PID, excluding zombies."""
+def process_stat(pid, proc):
+    """Return (starttime, CPU ticks) for a live Linux process, excluding child CPU."""
     try:
         # Field 22 (starttime) is at offset 19 after the command field.
         tail = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
-        return None if tail[0] in ('Z', 'X') else int(tail[19])
+        if tail[0] in ('Z', 'X'):
+            return None
+        return int(tail[19]), int(tail[11]) + int(tail[12])  # utime + stime
     except (OSError, ValueError, IndexError):
         return None
 
 
 def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
     """Collect aligned process-tree PSS, DRM counters and host pressure."""
-    identity = process_start(pid, proc)
-    if identity is None:
+    initial = process_stat(pid, proc)
+    if initial is None:
         raise ValueError('engine PID is not readable or no longer running')
+    identity = initial[0]
+    ticks_per_second = os.sysconf('SC_CLK_TCK')
     started = time.monotonic()
     count = 0
     with output.open('x') as stream:
-        while process_start(pid, proc) == identity:
+        while (stat := process_stat(pid, proc)) is not None and stat[0] == identity:
             begin = time.monotonic()
             if begin - started >= seconds:
                 break
             pids = descendants(pid, proc)
             memory = sample(pid, proc, pids=pids)
             gpu = gpu_sample(pid, proc, pids=pids)
-            if process_start(pid, proc) != identity:
+            if (after := process_stat(pid, proc)) is None or after[0] != identity:
                 break  # Never keep a row that spans exit or PID reuse.
             end = time.monotonic()
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
-                       memory=memory, gpu=gpu)
+                       memory=memory, gpu=gpu,
+                       engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1],
+                                       ticks_per_second=ticks_per_second))
             stream.write(json.dumps(row) + '\n')
             stream.flush()
             count += 1
@@ -284,12 +290,14 @@ def compare_runs(baseline, candidate):
             'm3_certified': False, 'note': 'Queue pacing only; verify matched conditions, clock and fidelity separately.'}
 
 
-def resource_stats(path, start, end, max_gap):
-    """Summarize complete RAM samples within a matched capture window."""
+def resource_stats(path, start, end, max_gap, *, cpu=False):
+    """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
     pss, swap, available = [], [], []
     previous, covered_until = -1, start
+    cpu_identity = None
+    first_cpu = last_cpu = None
     with path.open() as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -311,35 +319,60 @@ def resource_stats(path, start, end, max_gap):
                 pss.append(memory['pss_kib'])
                 swap.append(memory['swap_pss_kib'])
                 available.append(memory['mem_available_kib'])
+                if cpu:
+                    if 'engine_cpu' not in row:
+                        raise ValueError('no engine CPU samples; recapture with the current sampler')
+                    stat = row['engine_cpu']
+                    process = (stat['pid'], stat['start_ticks'], stat['ticks_per_second'])
+                    ticks = stat['ticks']
+                    if any(type(value) is not int or value < 0 for value in (*process, ticks)) \
+                            or not process[0] or not process[2]:
+                        raise ValueError('invalid engine CPU counters')
+                    if cpu_identity is None:
+                        cpu_identity, first_cpu = process, (t, ticks)
+                    elif cpu_identity != process or ticks < last_cpu[1]:
+                        raise ValueError('engine CPU counters reset or process changed')
+                    last_cpu = (t, ticks)
                 covered_until = t
             except (TypeError, ValueError, KeyError) as exc:
                 raise ValueError(f'{path}:{line_number}: {exc}') from exc
     if len(pss) < 3 or end - covered_until > max_gap:
         raise ValueError(f'{path}: insufficient samples or incomplete capture window')
-    return dict(samples=len(pss), median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
-                peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    result = dict(samples=len(pss), median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
+                  peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    if cpu:
+        span = last_cpu[0] - first_cpu[0]
+        result['engine_cpu_avg_cores'] = (last_cpu[1] - first_cpu[1]) / cpu_identity[2] / span
+        result['engine_cpu_sampled_s'] = span
+    return result
 
 
-def compare_resources(baseline, candidate, start, end, max_gap):
+def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     if min(len(baseline), len(candidate)) < 3:
         raise ValueError('at least three independent repetitions per configuration required')
     paths = baseline + candidate
     if len({(stat.st_dev, stat.st_ino) for stat in (p.stat() for p in paths)}) != len(paths):
         raise ValueError('duplicate capture files are not independent repetitions')
-    a = [resource_stats(path, start, end, max_gap) for path in baseline]
-    b = [resource_stats(path, start, end, max_gap) for path in candidate]
+    a = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in baseline]
+    b = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in candidate]
     metrics = {}
-    for key in ('median_pss_kib', 'peak_pss_kib', 'peak_swap_pss_kib', 'min_host_available_kib'):
+    keys = ('median_pss_kib', 'peak_pss_kib', 'peak_swap_pss_kib', 'min_host_available_kib')
+    for key in keys + (('engine_cpu_avg_cores',) if cpu else ()):
         left, right = [run[key] for run in a], [run[key] for run in b]
         headroom = key == 'min_host_available_kib'
         better = min(right) > max(left) if headroom else max(right) < min(left)
         worse = max(right) < min(left) if headroom else min(right) > max(left)
+        delta = 'delta_cores' if key == 'engine_cpu_avg_cores' else 'delta_kib'
         metrics[key] = dict(baseline=left, candidate=right,
-                            delta_kib=statistics.median(right) - statistics.median(left),
                             screen='improved' if better else 'regressed' if worse else 'overlap')
-    return dict(window_s=[start, end], max_gap_s=max_gap, baseline_samples=[r['samples'] for r in a],
-                candidate_samples=[r['samples'] for r in b], metrics=metrics,
-                note='Sampled RAM and host headroom only. Match capture start, interval, game phase and host load.')
+        metrics[key][delta] = statistics.median(right) - statistics.median(left)
+    result = dict(window_s=[start, end], max_gap_s=max_gap, baseline_samples=[r['samples'] for r in a],
+                  candidate_samples=[r['samples'] for r in b], metrics=metrics,
+                  note='Match capture start, interval, game phase and host load; CPU excludes child processes.')
+    if cpu:
+        result['baseline_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in a]
+        result['candidate_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in b]
+    return result
 
 
 def main():
@@ -370,6 +403,7 @@ def main():
     resources_cmp.add_argument('--start', type=float, required=True)
     resources_cmp.add_argument('--end', type=float, required=True)
     resources_cmp.add_argument('--max-gap', type=float, required=True)
+    resources_cmp.add_argument('--cpu', action='store_true', help='also compare the engine CPU time')
     pf = sub.add_parser('preflight', help='read-only RAM and disk snapshot before setup')
     pf.add_argument('--profile', type=Path, default=Path.home() / 'racing8-low-spec')
     args = parser.parse_args()
@@ -392,7 +426,8 @@ def main():
         return
     if args.mode == 'compare-resources':
         try:
-            result = compare_resources(args.baseline, args.candidate, args.start, args.end, args.max_gap)
+            result = compare_resources(args.baseline, args.candidate, args.start, args.end,
+                                       args.max_gap, cpu=args.cpu)
             print(json.dumps(result, indent=2))
         except (OSError, ValueError) as exc:
             parser.exit(1, f'{exc}\n')

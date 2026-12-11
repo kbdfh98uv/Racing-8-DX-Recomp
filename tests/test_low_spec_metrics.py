@@ -90,7 +90,7 @@ class MetricsTests(unittest.TestCase):
             for pid, parent in ((10, 0), (11, 10), (12, 0)):
                 root = proc / str(pid)
                 (root / 'fdinfo').mkdir(parents=True)
-                tail = ' '.join(['S', str(parent)] + ['0'] * 17 + ['123'])
+                tail = ' '.join(['S', str(parent)] + ['0'] * 9 + ['16', '7'] + ['0'] * 6 + ['123'])
                 (root / 'stat').write_text(f'{pid} (name with (parentheses)) {tail}')
                 (root / 'smaps_rollup').write_text('Pss: 100 kB\nSwapPss: 20 kB\n')
                 (root / 'fdinfo' / '5').write_text(
@@ -105,6 +105,8 @@ class MetricsTests(unittest.TestCase):
             row = json.loads(output.read_text())
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
             self.assertEqual(row['memory']['pss_kib'], 200)
+            self.assertEqual(row['engine_cpu'], dict(pid=10, start_ticks=123, ticks=23,
+                                                    ticks_per_second=os.sysconf('SC_CLK_TCK')))
             clients = row['gpu']['clients']
             self.assertEqual(len(clients), 1)
             self.assertEqual([owner['pid'] for owner in clients[0]['owners']], [10, 11])
@@ -114,7 +116,7 @@ class MetricsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proc = Path(tmp)
             output = proc / 'capture.jsonl'
-            with patch.object(metrics, 'process_start', side_effect=[23, 23, 24]), \
+            with patch.object(metrics, 'process_stat', side_effect=[(23, 0), (23, 0), (24, 0)]), \
                  patch.object(metrics, 'descendants', return_value={10}), \
                  patch.object(metrics, 'sample', return_value={}), \
                  patch.object(metrics, 'gpu_sample', return_value={}):
@@ -160,6 +162,34 @@ class MetricsTests(unittest.TestCase):
             for times, missing, error in cases:
                 with self.subTest(times=times, missing=missing), self.assertRaisesRegex(ValueError, error):
                     metrics.resource_stats(self.resource_file(p, 1000, times, missing), 1, 5, 1.5)
+
+    def test_engine_cpu_rate_is_tick_delta_over_measured_span(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def cpu_run(name, cores):
+                p = self.resource_file(root / name, 1000)
+                rows = [json.loads(line) for line in p.read_text().splitlines()]
+                for row in rows:
+                    row['engine_cpu'] = dict(pid=20, start_ticks=100, ticks_per_second=100,
+                                             ticks=1000 + cores * 100 * row['elapsed_s'])
+                p.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                return p
+            a = [cpu_run(f'a{i}', 2) for i in range(3)]
+            b = [cpu_run(f'b{i}', 1) for i in range(3)]
+            report = metrics.compare_resources(a, b, 1, 5, 1.5, cpu=True)
+            self.assertEqual(report['metrics']['engine_cpu_avg_cores']['delta_cores'], -1)
+            self.assertEqual(report['baseline_cpu_sampled_s'], [3, 3, 3])
+            p = cpu_run('bad', 1)
+            rows = [json.loads(line) for line in p.read_text().splitlines()]
+            for change in ({'start_ticks': 999}, {'ticks': 0}, {'pid': 21}):
+                changed = rows[3] | {'engine_cpu': rows[3]['engine_cpu'] | change}
+                bad = rows[:3] + [changed] + rows[4:]
+                p.write_text(''.join(json.dumps(row) + '\n' for row in bad))
+                with self.assertRaisesRegex(ValueError, 'counters reset or process changed'):
+                    metrics.resource_stats(p, 1, 5, 1.5, cpu=True)
+            p = self.resource_file(root / 'old', 1000)
+            with self.assertRaisesRegex(ValueError, 'no engine CPU samples'):
+                metrics.resource_stats(p, 1, 5, 1.5, cpu=True)
 
     def test_resource_comparison_rejects_nonindependent_captures(self):
         with tempfile.TemporaryDirectory() as tmp:
