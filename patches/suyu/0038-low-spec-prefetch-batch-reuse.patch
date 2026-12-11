@@ -1,7 +1,13 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -3840,3 +3840,25 @@
+@@ -3840,3 +3840,31 @@
++    static u32 TextureBatchMiB() {
++        static const u32 mib = BoundedMemorySetting(
++            std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB"), 0, 512);
++        return mib;
++    }
++
 +    // Budget CPU payloads and decode scratch, not GPU staging or replacement
 +    // textures. The estimate deliberately includes guest block padding.
 +    static u64 EstimatePrefetchBytes(const Tegra::Texture::TICEntry& tic) {
@@ -27,12 +33,11 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      void PrefetchTextures(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs) {
          deferred_keys.clear();
          if (jobs.size() < 2) {
-@@ -3860,16 +3880,34 @@
+@@ -3860,16 +3886,33 @@
          size_t taken = 0;
          double decode_ms = 0, create_ms = 0;
          u64 decoded_bytes = 0;
-+        static const u64 batch_bytes = static_cast<u64>(BoundedMemorySetting(
-+            std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB"), 0, 512)) << 20;
++        const u64 batch_bytes = static_cast<u64>(TextureBatchMiB()) << 20;
 +        // Reuse bounded batch metadata across chunks; decoded payloads are still
 +        // released immediately after each CreateTexture below.
 +        std::vector<DecodedTexture> decoded;

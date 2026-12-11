@@ -250,7 +250,10 @@ int main(){
         for enabled in ('0', '1'):
             subprocess.run([str(root / 'layout_prebuild_test')],
                            env=dict(os.environ, KARTRECOMP_NATIVE_LAYOUT_CACHE=enabled), check=True, timeout=120)
-        start_prefetch = source.index('    static u64 EstimatePrefetchBytes(')
+        assert source.count('std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB")') == 1
+        assert 'monotonic_ns,pid,texture_batch_mib' in source
+        assert 'monotonic_ns, pid, TextureBatchMiB())' in source
+        start_prefetch = source.index('    static u32 TextureBatchMiB(')
         end_prefetch = source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'
         prefetch_test.write_text((ROOT / 'tests/prefetch_batch_fixture.cpp').read_text().replace(

@@ -173,7 +173,12 @@ memory or other engine allocations. Compressed ASTC jobs include estimated
 RGBA expansion.
 
 Compare the same engine with the option unset versus set, leaving worker count,
-batch count and texture time budget unchanged. Check peak PSS during course
+batch count and texture time budget unchanged. The present CSV records the
+effective target as `texture_batch_mib` (0 means off). Pass
+`--expect-texture-batch-mib 32` to reject missing, inconsistent or mislabeled
+captures. This checks configuration, not how often the budget split a batch.
+Older CSVs remain usable for general comparisons without this flag.
+Check peak PSS during course
 entry, the first seconds of frame pacing, and any change in when textures
 appear. The time budget is checked between batches, so smaller batches can
 change which textures are ready in a particular frame. Do not treat a memory
@@ -191,7 +196,7 @@ observed ones for the same gameplay start and end markers. Run a separate
 comparison for later steady racing; do not average it into course entry.
 
 ```sh
-python3 tools/low-spec-metrics.py compare-timeline --max-gap 0.45 \
+python3 tools/low-spec-metrics.py compare-timeline --max-gap 0.45 --expect-texture-batch-mib 32 \
   --baseline-window base-1.csv base-1.jsonl 125 340 \
   --baseline-window base-2.csv base-2.jsonl 130 345 \
   --baseline-window base-3.csv base-3.jsonl 128 341 \

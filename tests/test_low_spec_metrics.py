@@ -274,6 +274,60 @@ class MetricsTests(unittest.TestCase):
             self.assertNotEqual(mixed.returncode, 0)
             self.assertIn('without a shared range', mixed.stderr)
 
+    @staticmethod
+    def record_texture_batch(path, mib):
+        rows = path.read_text().splitlines()
+        path.write_text(rows[0] + ',texture_batch_mib\n'
+                        + ''.join(f'{row},{mib}\n' for row in rows[1:]))
+
+    def test_compare_timeline_checks_effective_texture_batch_in_all_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [self.matched_capture(root, i, fast=False) for i in range(3)]
+            b = [self.matched_capture(root, i, fast=True) for i in range(3, 6)]
+            for present, _ in a:
+                self.record_texture_batch(present, 0)
+            for present, _ in b[:2]:
+                self.record_texture_batch(present, 32)
+            with self.assertRaisesRegex(ValueError, 'candidate capture has no texture_batch_mib'):
+                metrics.compare_timeline(a, b, 10, 210, .75, texture_batch_mib=32)
+            # Old logs still work in ordinary comparisons.
+            self.assertIsNone(metrics.compare_timeline(a, b, 10, 210, .75)['runs']['candidate'][2]['texture_batch_mib'])
+            self.record_texture_batch(b[2][0], 16)
+            with self.assertRaisesRegex(ValueError, 'candidate expected texture_batch_mib=32, got 16'):
+                metrics.compare_timeline(a, b, 10, 210, .75, texture_batch_mib=32)
+            b[2][0].write_text(b[2][0].read_text().replace(',16\n', ',32\n'))
+            with self.assertRaisesRegex(ValueError, 'expected candidate texture batch target'):
+                metrics.compare_timeline(a, b, 10, 210, .75, texture_batch_mib=0)
+            a[2][0].write_text(a[2][0].read_text().replace(',0\n', ',1\n'))
+            with self.assertRaisesRegex(ValueError, 'baseline expected texture_batch_mib=0, got 1'):
+                metrics.compare_timeline(a, b, 10, 210, .75, texture_batch_mib=32)
+            a[2][0].write_text(a[2][0].read_text().replace(',1\n', ',0\n'))
+            for shared in (True, False):
+                cmd = [sys.executable, str(script), 'compare-timeline', '--max-gap', '.75',
+                       '--expect-texture-batch-mib', '32']
+                if shared:
+                    cmd += ['--first', '10', '--last', '210']
+                for label, group in (('baseline', a), ('candidate', b)):
+                    for present, resources in group:
+                        cmd += [f'--{label}' if shared else f'--{label}-window', str(present), str(resources)]
+                        if not shared:
+                            cmd += ['20', '160']
+                report = json.loads(subprocess.check_output(cmd, text=True))
+                self.assertEqual([r['texture_batch_mib'] for r in report['runs']['baseline']], [0]*3)
+                self.assertEqual([r['texture_batch_mib'] for r in report['runs']['candidate']], [32]*3)
+
+    def test_present_texture_batch_refuses_invalid_or_changing_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'present.csv'
+            header = 'frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,texture_batch_mib\n'
+            for raw, message in (('', 'missing or invalid'), ('NaN', 'missing or invalid'),
+                                 ('513', 'outside'), ('64', 'changed')):
+                path.write_text(header + '10,16,2,64,0,32\n' + f'11,16,2,64,0,{raw}\n')
+                with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, message):
+                    metrics.present_stats(path, 10, 11)
+                self.assertEqual(metrics.present_stats(path, 10, 10)['texture_batch_mib'], 32)
+
     def test_compare_timeline_windows_refuses_one_session_copied_with_new_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

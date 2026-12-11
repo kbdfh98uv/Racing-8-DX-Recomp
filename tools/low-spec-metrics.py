@@ -212,8 +212,11 @@ def present_stats(path, first, last, *, clock=False):
     overflow_start = overflow_end = None
     monotonic_first = monotonic_last = pid = None
     expected = first
+    texture_batch_mib = None
     with path.open(newline='') as f:
-        for row in csv.DictReader(f):
+        reader = csv.DictReader(f)
+        tracks_texture_batch = 'texture_batch_mib' in (reader.fieldnames or ())
+        for row in reader:
             frame = int(row['frame'])
             if frame < first:
                 continue
@@ -223,6 +226,17 @@ def present_stats(path, first, last, *, clock=False):
                 raise ValueError(f'non-contiguous native frame range: expected {expected}, got {frame}')
             expected += 1
             values.append(float(row['interval_ms']))
+            if tracks_texture_batch:
+                raw_batch = row.get('texture_batch_mib')
+                if not raw_batch or not raw_batch.isascii() or not raw_batch.isdecimal():
+                    raise ValueError(f'{path}: missing or invalid texture_batch_mib')
+                batch = int(raw_batch)
+                if not 0 <= batch <= 512:
+                    raise ValueError(f'{path}: texture_batch_mib is outside 0–512')
+                if texture_batch_mib is None:
+                    texture_batch_mib = batch
+                elif batch != texture_batch_mib:
+                    raise ValueError(f'{path}: texture_batch_mib changed during the selected range')
             if clock:
                 stamp = int(row.get('monotonic_ns') or '0')
                 frame_pid = int(row.get('pid') or '0')
@@ -251,6 +265,8 @@ def present_stats(path, first, last, *, clock=False):
                   peak_ring_used_bytes=peak_used, ring_capacity_bytes=capacity,
                   ring_overflows_at_first_frame=overflow_start,
                   additional_ring_overflows=overflow_end - overflow_start)
+    if tracks_texture_batch:
+        result['texture_batch_mib'] = texture_batch_mib
     if clock:
         result.update(first_monotonic_ns=monotonic_first, last_monotonic_ns=monotonic_last, pid=pid)
     return result
@@ -469,14 +485,14 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     return result
 
 
-def compare_timeline(baseline, candidate, first, last, max_gap, *, drm=None):
+def compare_timeline(baseline, candidate, first, last, max_gap, *, drm=None, texture_batch_mib=None):
     """Compare captures that share one native present range."""
     a = [(*pair, first, last) for pair in baseline]
     b = [(*pair, first, last) for pair in candidate]
-    return dict(frame_range=[first, last], **compare_timeline_windows(a, b, max_gap, drm=drm))
+    return dict(frame_range=[first, last], **compare_timeline_windows(a, b, max_gap, drm=drm, texture_batch_mib=texture_batch_mib))
 
 
-def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None):
+def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_batch_mib=None):
     """Compare equivalent gameplay windows after the caller aligns replay markers."""
     if min(len(baseline), len(candidate)) < 3:
         raise ValueError('at least three independent repetitions per configuration required')
@@ -484,6 +500,17 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None):
     a = [timeline(*row, max_gap, drm=drm) for row in baseline]
     b = [timeline(*row, max_gap, drm=drm) for row in candidate]
     frames = [run['present'] for run in a + b]
+    if texture_batch_mib is not None:
+        if not 1 <= texture_batch_mib <= 512:
+            raise ValueError('expected candidate texture batch target must be 1–512 MiB')
+        for label, rows, runs, expected_batch in (('baseline', baseline, a, 0),
+                                                  ('candidate', candidate, b, texture_batch_mib)):
+            for row, run in zip(rows, runs):
+                actual = run['present'].get('texture_batch_mib')
+                if actual is None:
+                    raise ValueError(f'{row[0]}: {label} capture has no texture_batch_mib; recapture with instrumented engine')
+                if actual != expected_batch:
+                    raise ValueError(f'{row[0]}: {label} expected texture_batch_mib={expected_batch}, got {actual}')
     identities = {(run['pid'], run['first_monotonic_ns'], run['last_monotonic_ns']) for run in frames}
     # A copied capture is not independent even when its selected frame windows
     # differ. All runs are expected to use the same host and boot.
@@ -499,6 +526,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None):
     for label, runs in (('baseline', a), ('candidate', b)):
         metadata[label] = [dict(frame_range=[run['present']['first_frame'], run['present']['last_frame']],
                                 frame_count=run['present']['frames'],
+                                texture_batch_mib=run['present'].get('texture_batch_mib'),
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
@@ -549,6 +577,8 @@ def main():
         timeline_cmp.add_argument(f'--{flag}-window', action='append', nargs=4,
                                   metavar=('PRESENT_CSV', 'RESOURCES_JSONL', 'FIRST', 'LAST'))
     timeline_args(timeline_cmp, common_range_required=False)
+    timeline_cmp.add_argument('--expect-texture-batch-mib', type=int, metavar='MIB',
+                              help='require a recorded target of 0 in baseline and MIB (1–512) in candidate')
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
@@ -603,11 +633,13 @@ def main():
                     return [(Path(present), Path(resources), int(first), int(last))
                             for present, resources, first, last in rows]
                 data = compare_timeline_windows(windows(args.baseline_window), windows(args.candidate_window),
-                                                args.max_gap, drm=drm)
+                                                args.max_gap, drm=drm,
+                                                texture_batch_mib=args.expect_texture_batch_mib)
             else:
                 if not args.baseline or not args.candidate or args.first is None or args.last is None:
                     timeline_cmp.error('the shared range requires --baseline, --candidate, --first and --last')
-                data = compare_timeline(args.baseline, args.candidate, args.first, args.last, args.max_gap, drm=drm)
+                data = compare_timeline(args.baseline, args.candidate, args.first, args.last, args.max_gap, drm=drm,
+                                        texture_batch_mib=args.expect_texture_batch_mib)
             print(json.dumps(data, indent=2))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.exit(1, f'{exc}\n')

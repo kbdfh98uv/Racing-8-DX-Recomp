@@ -84,6 +84,9 @@ struct Backend {
 };
 int main(){
     constexpr u64 mib=1u<<20;
+    const auto expected_mib = Backend::BoundedMemorySetting(
+        std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB"), 0, 512);
+    assert(Backend::TextureBatchMiB() == expected_mib);
     assert(Backend::EstimatePrefetchBytes({1,2,1*mib})==12*mib+4096);
     assert(Backend::EstimatePrefetchBytes({1,1,1*mib})==3*mib+4096);
     assert(Backend::EstimatePrefetchBytes({1,1,99,4096,256})==3*mib+4096);

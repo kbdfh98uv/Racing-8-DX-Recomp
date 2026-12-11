@@ -36,7 +36,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            low_spec_present_opened = true;
 +            low_spec_present_log.open(path, std::ios::out | std::ios::trunc);
 +            if (low_spec_present_log)
-+                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid\n";
++                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid,texture_batch_mib\n";
 +        }
 +        if (!low_spec_present_log) return;
 +        // Do not count interpolated frames or bridge across failed presents / FG periods.
@@ -57,8 +57,8 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                pid = static_cast<u64>(getpid());
 +            }
 +#endif
-+            low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{}\n",
-+                                                frames, ms, used, capacity, ring_overflows, monotonic_ns, pid);
++            low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{},{}\n",
++                                                frames, ms, used, capacity, ring_overflows, monotonic_ns, pid, TextureBatchMiB());
 +            if (++low_spec_present_rows % 120 == 0) low_spec_present_log.flush();
 +        }
 +        low_spec_last_present = now;
