@@ -176,8 +176,15 @@ Compare the same engine with the option unset versus set, leaving worker count,
 batch count and texture time budget unchanged. The present CSV records the
 effective target as `texture_batch_mib` (0 means off). Pass
 `--expect-texture-batch-mib 32` to reject missing, inconsistent or mislabeled
-captures. This checks configuration, not how often the budget split a batch.
-Older CSVs remain usable for general comparisons without this flag.
+captures. This checks configuration. New captures also report
+`texture_batch_activity` per run: `splits` counts times the memory target
+shortened a batch, and `oversized` counts individual textures processed despite
+an estimate above the target. Read the count at the first selected frame
+separately from the increase across the selected window: earlier activity can
+come from menus or a previous race. If both counters stay at zero, the setting
+didn't alter batching in that window. These are counts of decisions, not bytes,
+visible texture readiness or performance measurements. Older CSVs remain usable
+and report unknown activity rather than zero.
 Check peak PSS during course
 entry, the first seconds of frame pacing, and any change in when textures
 appear. The time budget is checked between batches, so smaller batches can

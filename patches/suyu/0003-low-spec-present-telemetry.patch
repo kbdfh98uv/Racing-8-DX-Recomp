@@ -18,7 +18,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        }
 +        RecordLowSpecPresent(pres);
          if (fg_generated && fg_real) {
-@@ -10141,3 +10146,45 @@
+@@ -10141,3 +10146,48 @@
      u64 ring_size = 512ull << 20;
 -
 +
@@ -28,6 +28,8 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +    bool low_spec_present_opened = false;
 +    std::chrono::steady_clock::time_point low_spec_last_present{};
 +    u64 low_spec_present_rows = 0;
++    u64 low_spec_texture_batch_splits = 0;
++    u64 low_spec_texture_batch_oversized = 0;
 +    void RecordLowSpecPresent(VkResult result) {
 +        static const char* const path = std::getenv("KARTRECOMP_LOW_SPEC_PRESENT_CSV");
 +        if (!path || !*path) return;
@@ -36,7 +38,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            low_spec_present_opened = true;
 +            low_spec_present_log.open(path, std::ios::out | std::ios::trunc);
 +            if (low_spec_present_log)
-+                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid,texture_batch_mib\n";
++                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid,texture_batch_mib,texture_batch_splits,texture_batch_oversized\n";
 +        }
 +        if (!low_spec_present_log) return;
 +        // Do not count interpolated frames or bridge across failed presents / FG periods.
@@ -57,8 +59,9 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                pid = static_cast<u64>(getpid());
 +            }
 +#endif
-+            low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{},{}\n",
-+                                                frames, ms, used, capacity, ring_overflows, monotonic_ns, pid, TextureBatchMiB());
++            low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{},{},{},{}\n",
++                                                frames, ms, used, capacity, ring_overflows, monotonic_ns, pid, TextureBatchMiB(),
++                                                low_spec_texture_batch_splits, low_spec_texture_batch_oversized);
 +            if (++low_spec_present_rows % 120 == 0) low_spec_present_log.flush();
 +        }
 +        low_spec_last_present = now;

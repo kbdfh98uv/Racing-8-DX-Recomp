@@ -53,6 +53,7 @@ struct Backend {
     unsigned frames=0,textures_deferred_frames=0;
     int scenario=0;
     bool stress=false;
+    u64 low_spec_texture_batch_splits=0, low_spec_texture_batch_oversized=0;
     std::atomic<u64> live_bytes{0}, high_water{0};
     void Count(const DecodedTexture& d) {
         const u64 live=live_bytes.fetch_add(d.output.size())+d.output.size();
@@ -103,6 +104,16 @@ int main(){
         const u64 batch=Backend::BoundedMemorySetting(std::getenv("KARTRECOMP_NATIVE_TEX_BATCH"),16,16);
         const u64 expected=(limit && std::strtoul(limit,nullptr,10)) ? 16*mib : std::min(batch,u64{12})*16*mib;
         assert(b.high_water==expected);
+        assert(b.low_spec_texture_batch_splits==(expected_mib?11u:0u));
+        assert(b.low_spec_texture_batch_oversized==(expected_mib?12u:0u));
+        // Two calls accumulate the counters. 3 MiB guest payloads estimate just over
+        // 9 MiB per texture: a 32 MiB cap allows three instead of four.
+        Backend bounded;
+        for (auto& job : jobs) job.second.guest=3*mib;
+        bounded.PrefetchTextures(jobs);
+        bounded.PrefetchTextures(jobs);
+        assert(bounded.low_spec_texture_batch_splits==(expected_mib?6u:0u));
+        assert(bounded.low_spec_texture_batch_oversized==0);
         std::printf("Mock decoded payload peak: %llu MiB\n", static_cast<unsigned long long>(b.high_water/mib));
         return 0;
     }

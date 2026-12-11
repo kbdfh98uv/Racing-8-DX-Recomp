@@ -198,6 +198,13 @@ def frame_stats(values):
                 worst_ms=ordered[-1], over_200ms=sum(x > 200 for x in values))
 
 
+def present_counter(row, key, path):
+    raw = row.get(key)
+    if not raw or not raw.isascii() or not raw.isdecimal():
+        raise ValueError(f'{path}: missing or invalid {key}')
+    return int(raw)
+
+
 def present_stats(path, first, last, *, clock=False):
     """Analyse an explicitly selected contiguous renderer frame range.
 
@@ -215,7 +222,11 @@ def present_stats(path, first, last, *, clock=False):
     texture_batch_mib = None
     with path.open(newline='') as f:
         reader = csv.DictReader(f)
-        tracks_texture_batch = 'texture_batch_mib' in (reader.fieldnames or ())
+        columns = reader.fieldnames or ()
+        tracks_texture_batch = 'texture_batch_mib' in columns
+        counters = {key: None for key in ('texture_batch_splits', 'texture_batch_oversized') if key in columns}
+        if counters and not tracks_texture_batch:
+            raise ValueError(f'{path}: texture batch counters require texture_batch_mib')
         for row in reader:
             frame = int(row['frame'])
             if frame < first:
@@ -227,16 +238,24 @@ def present_stats(path, first, last, *, clock=False):
             expected += 1
             values.append(float(row['interval_ms']))
             if tracks_texture_batch:
-                raw_batch = row.get('texture_batch_mib')
-                if not raw_batch or not raw_batch.isascii() or not raw_batch.isdecimal():
-                    raise ValueError(f'{path}: missing or invalid texture_batch_mib')
-                batch = int(raw_batch)
+                batch = present_counter(row, 'texture_batch_mib', path)
                 if not 0 <= batch <= 512:
                     raise ValueError(f'{path}: texture_batch_mib is outside 0–512')
                 if texture_batch_mib is None:
                     texture_batch_mib = batch
                 elif batch != texture_batch_mib:
                     raise ValueError(f'{path}: texture_batch_mib changed during the selected range')
+                for key, span in counters.items():
+                    value = present_counter(row, key, path)
+                    if not batch and value:
+                        raise ValueError(f'{path}: {key} must be zero with the texture target off')
+                    if span is None:
+                        counters[key] = (value, value)
+                    else:
+                        start, previous = span
+                        if value < previous:
+                            raise ValueError(f'{path}: {key} reset during the selected range')
+                        counters[key] = (start, value)
             if clock:
                 stamp = int(row.get('monotonic_ns') or '0')
                 frame_pid = int(row.get('pid') or '0')
@@ -267,6 +286,9 @@ def present_stats(path, first, last, *, clock=False):
                   additional_ring_overflows=overflow_end - overflow_start)
     if tracks_texture_batch:
         result['texture_batch_mib'] = texture_batch_mib
+    if counters:
+        result['texture_batch_activity'] = {key.removeprefix('texture_batch_'):
+            dict(at_first_frame=start, additional=end-start) for key, (start, end) in counters.items()}
     if clock:
         result.update(first_monotonic_ns=monotonic_first, last_monotonic_ns=monotonic_last, pid=pid)
     return result
@@ -527,6 +549,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
         metadata[label] = [dict(frame_range=[run['present']['first_frame'], run['present']['last_frame']],
                                 frame_count=run['present']['frames'],
                                 texture_batch_mib=run['present'].get('texture_batch_mib'),
+                                texture_batch_activity=run['present'].get('texture_batch_activity'),
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])

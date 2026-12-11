@@ -251,8 +251,8 @@ int main(){
             subprocess.run([str(root / 'layout_prebuild_test')],
                            env=dict(os.environ, KARTRECOMP_NATIVE_LAYOUT_CACHE=enabled), check=True, timeout=120)
         assert source.count('std::getenv("KARTRECOMP_NATIVE_TEX_BATCH_MIB")') == 1
-        assert 'monotonic_ns,pid,texture_batch_mib' in source
-        assert 'monotonic_ns, pid, TextureBatchMiB())' in source
+        assert 'monotonic_ns,pid,texture_batch_mib,texture_batch_splits,texture_batch_oversized' in source
+        assert 'monotonic_ns, pid, TextureBatchMiB(),' in source
         start_prefetch = source.index('    static u32 TextureBatchMiB(')
         end_prefetch = source.index('    /// Recorder:', start_prefetch)
         prefetch_test = root / 'prefetch_batch.cpp'

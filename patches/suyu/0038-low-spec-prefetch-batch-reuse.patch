@@ -33,7 +33,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      void PrefetchTextures(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs) {
          deferred_keys.clear();
          if (jobs.size() < 2) {
-@@ -3860,16 +3886,33 @@
+@@ -3860,16 +3886,37 @@
          size_t taken = 0;
          double decode_ms = 0, create_ms = 0;
          u64 decoded_bytes = 0;
@@ -56,6 +56,10 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                    used += cost;
 +                    ++end; // even a texture larger than the target must progress
 +                }
++                // Counts only decisions made by the memory target, not the
++                // worker/count limits or the separate wall-clock budget.
++                low_spec_texture_batch_splits += end < max_end;
++                low_spec_texture_batch_oversized += used > batch_bytes;
 +            }
              const auto t0 = std::chrono::steady_clock::now();
 -            std::vector<DecodedTexture> decoded(end - done);

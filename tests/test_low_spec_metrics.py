@@ -328,6 +328,31 @@ class MetricsTests(unittest.TestCase):
                     metrics.present_stats(path, 10, 11)
                 self.assertEqual(metrics.present_stats(path, 10, 10)['texture_batch_mib'], 32)
 
+    def test_present_batch_activity_reports_counts_before_marker_separately(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'present.csv'
+            header = ('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,'
+                      'texture_batch_mib,texture_batch_splits,texture_batch_oversized\n')
+            rows = ['9,16,2,64,0,32,1,0', '10,16,2,64,0,32,3,2',
+                    '11,16,2,64,0,32,3,3', '12,16,2,64,0,32,7,3']
+            path.write_text(header + '\n'.join(rows) + '\n')
+            self.assertEqual(metrics.present_stats(path, 10, 12)['texture_batch_activity'], {
+                'splits': {'at_first_frame': 3, 'additional': 4},
+                'oversized': {'at_first_frame': 2, 'additional': 1},
+            })
+            for last, message in (('12,16,2,64,0,32,2,3', 'splits reset'),
+                                  ('12,16,2,64,0,32,4,1', 'oversized reset'),
+                                  ('12,16,2,64,0,32,4,', 'invalid texture_batch_oversized')):
+                path.write_text(header + '\n'.join(rows[:-1] + [last]) + '\n')
+                with self.assertRaisesRegex(ValueError, message):
+                    metrics.present_stats(path, 10, 12)
+            path.write_text(header + '10,16,2,64,0,0,1,0\n')
+            with self.assertRaisesRegex(ValueError, 'must be zero'):
+                metrics.present_stats(path, 10, 10)
+            path.write_text(header.replace('texture_batch_mib,', '') + '10,16,2,64,0,1,0\n')
+            with self.assertRaisesRegex(ValueError, 'counters require texture_batch_mib'):
+                metrics.present_stats(path, 10, 10)
+
     def test_compare_timeline_windows_refuses_one_session_copied_with_new_bounds(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
