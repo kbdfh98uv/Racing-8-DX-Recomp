@@ -20,7 +20,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      };
      std::vector<Stage> stages;
      std::vector<DescriptorRef> descriptors;
-+    size_t descriptor_elements = 0; ///< conservative image-info reserve bound, immutable after BuildProgram
++    size_t draw_image_elements = 0; ///< exact combined-image-sampler element count
      VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
      VkPipelineLayout layout = VK_NULL_HANDLE;
      bool push = false; ///< kart-recomp: set_layout is a push-descriptor layout (descriptors written into the command buffer per draw)
@@ -97,15 +97,16 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
              entry.stages.back().far_plane = t.far_plane;
              if (t.far_plane && KartRe::Enabled()) KartRe::Log("far-plane vertex shader {:x}", t.data);
              if (record) {
-@@ -3862,6 +3877,7 @@
+@@ -3862,6 +3877,8 @@
                      bindings.push_back({binding, type, list[i].count, stage_flag, nullptr});
                      entry.descriptors.push_back(
                          {type, binding, list[i].count, static_cast<int>(si), i});
-+                    entry.descriptor_elements += list[i].count;
++                    if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
++                        entry.draw_image_elements += list[i].count;
                      ++binding;
                  }
              };
-@@ -4769,16 +4785,13 @@
+@@ -4769,16 +4786,13 @@
          u32 texture_bit = 0;
          // Reserved up front and never regrown below: the write records point into these, and a texture array's image infos
          // must be contiguous (pImageInfo[k]). These run once per draw, so they keep their capacity between draws.
@@ -120,7 +121,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        writes.reserve(prog->descriptors.size());
          buffer_infos.reserve(prog->descriptors.size());
 -        image_infos.reserve(image_total);
-+        image_infos.reserve(prog->descriptor_elements);
++        image_infos.reserve(prog->draw_image_elements);
          // Uniform data per (stage, hardware cbuf), kept to resolve storage buffers. The last entry for a pair is the current one.
          auto& cbuf_ring = draw_cbuf_ring;
          cbuf_ring.clear();

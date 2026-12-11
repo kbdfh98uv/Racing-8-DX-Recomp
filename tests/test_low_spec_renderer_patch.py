@@ -870,8 +870,19 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(scratch_test), '-o', str(root / 'scratch_test')], check=True)
         subprocess.run([str(root / 'scratch_test')], check=True)
-        assert source.count('entry.descriptor_elements += list[i].count;') == 1
-        assert 'image_infos.reserve(prog->descriptor_elements);' in source
+        member = next(line.strip() for line in source.splitlines() if 'size_t draw_image_elements = 0;' in line)
+        count_end = source.index('entry.draw_image_elements += list[i].count;') + len('entry.draw_image_elements += list[i].count;')
+        count_begin = source.rindex('if (type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)', 0, count_end)
+        reserve = next(line.strip() for line in source.splitlines() if 'image_infos.reserve(prog->draw_image_elements)' in line)
+        assert source.count('image_infos.push_back(ResolveTexture(st, nvn_stage, td, e));') == 1
+        reserve_fixture = (ROOT / 'tests/draw_image_reserve_fixture.cpp').read_text()
+        reserve_test = root / 'draw_image_reserve_test.cpp'
+        reserve_test.write_text(reserve_fixture.replace('/* EXACT_DRAW_IMAGE_COUNT */', member)
+                                .replace('/* EXACT_COUNT_ACCUMULATION */', source[count_begin:count_end])
+                                .replace('/* EXACT_DRAW_IMAGE_RESERVE */', reserve))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(reserve_test), '-o', str(root / 'draw_image_reserve_test')], check=True)
+        subprocess.run([str(root / 'draw_image_reserve_test')], check=True)
         assert 'image_total += d.count;' not in source
         assert 'keep_frame_spirv ? t.spirv : std::vector<u32>{}' in source
         # Exercise the actual dump-retention predicate in a fresh process for
