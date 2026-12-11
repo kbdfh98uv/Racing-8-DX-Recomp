@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from threading import Event, Lock
 import unittest
+from unittest.mock import patch
 from compile_units import _compile_pending,compile_split,split,MIN_UNIT
 from emit_c import generate
 from inspect_image import ImageError
@@ -94,6 +95,32 @@ class CompileUnitsTests(unittest.TestCase):
                         import hashlib
                         results.append((count,hashlib.sha256(output.read_bytes()).hexdigest()))
                     self.assertEqual(results[0],results[1])
+
+    @unittest.skipUnless(shutil.which('gcc'),'requires GCC')
+    def test_link_retains_objects_but_not_consumed_temporary_sources(self):
+        words=[0x91000421,0x14000001]*160;words[-1]=0xd65f03c0
+        code,_=generate(image(words),full_text_candidates=True)
+        real_run=subprocess.run
+        checked=[]
+        def observe(args, *, cwd, **kwargs):
+            if '@objects.rsp' in args:
+                names=(cwd/'objects.rsp').read_text().splitlines()
+                self.assertGreater(len(names),3)
+                self.assertTrue(all((cwd/f).is_file() for f in names))
+                self.assertFalse(list(cwd.glob('*.c')))
+                self.assertFalse(list(cwd.glob('*.S')))
+                checked.append(True)
+            return real_run(args,cwd=cwd,**kwargs)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/'image.c';source.write_text(code)
+            shutil.copyfile(Path(__file__).with_name('aot_context.h'),root/'aot_context.h')
+            native=root/'image.so'
+            with patch('compile_units.subprocess.run',side_effect=observe):
+                compile_split(source,native,'gcc',FLAGS,MIN_UNIT,2,relative_entries=True)
+            self.assertEqual(checked,[True])
+            validate_layout(C.CDLL(str(native)))
+            self.assertEqual(source.read_text(),code)
 
     def test_scheduler_is_bounded_and_does_not_wait_for_slow_first_unit(self):
         started_third=Event()

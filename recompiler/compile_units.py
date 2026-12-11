@@ -157,6 +157,9 @@ def compile_split(source, output, compiler, flags, unit_bytes, jobs=1, *, relati
             p,obj=pair
             args=compile_flags if p.suffix=='.c' else ['-fPIC']
             subprocess.run([compiler,*args,'-I'+str(source.parent),'-c',p.name,'-o',obj.name],cwd=directory,check=True,timeout=600)
+            # The private split source is no longer needed once its object
+            # exists. Don't retain a second copy of image.c through linking.
+            p.unlink()
         _compile_pending(compile_one,zip(parts,objects),min(jobs,len(parts)))
         # A response file avoids platform argv limits on thousands of units.
         (directory/'objects.rsp').write_text('\n'.join(p.name for p in objects)+'\n')
