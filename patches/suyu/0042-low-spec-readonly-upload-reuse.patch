@@ -2,7 +2,7 @@ diff --git a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h b/src/suyu_cmd/n
 new file mode 100644
 --- /dev/null
 +++ b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,160 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <algorithm>
@@ -41,6 +41,11 @@ new file mode 100644
 +    void Clear() { for(auto& e:entries)e.valid=false; }
 +};
 +
++inline bool UniformUpdateCoversSeed(std::uint64_t offset, std::size_t count,
++                                    std::size_t seed_size) {
++    return offset == 0 && count >= seed_size;
++}
++
 +// The source and optional seed belong to the frame, not to shadow.
 +// An initial full update supersedes the submit snapshot. Copy the new bytes
 +// directly instead of copying (or zero-filling) an image just to overwrite it.
@@ -49,7 +54,7 @@ new file mode 100644
 +                                std::size_t offset, const std::uint8_t* bytes,
 +                                std::size_t count) {
 +    if (shadow.empty()) {
-+        if (offset == 0 && count >= seed_size) {
++        if (UniformUpdateCoversSeed(offset, count, seed_size)) {
 +            if (count) shadow.assign(bytes, bytes + count);
 +            return;
 +        }
@@ -169,7 +174,17 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
  #include "suyu_cmd/native_gpu/overlay_menu.h"
  #include "suyu_cmd/native_gpu/overlay_font.h"
  #include "suyu_cmd/native_gpu/fg_spv.h"
-@@ -3171,6 +3172,29 @@
+@@ -1671,6 +1672,9 @@
+             if (c->op == Op::UpdateUniformBuffer && c->address) {
+                 // Seed for the in-stream update shadow: the buffer as of submit time.
+                 const u64 bytes = std::min<u64>(c->size ? c->size : 0x10000, 0x10000);
++                // The command already owns every byte the renderer would seed.
++                if (LowSpec::UniformUpdateCoversSeed(c->raw, c->Ex().bytes.size(), bytes))
++                    continue;
+                 const size_t at = building.snapshot.grow((bytes + 15) & ~u64{15});
+                 snap_jobs.push_back({c->address, at, bytes});
+                 snap_bytes += bytes;
+@@ -3171,6 +3175,29 @@
          if (scratch.size() < count) scratch.resize(count);
      }
  
@@ -199,7 +214,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      /// defer: the copy is queued and done, spread over the upload threads, before the commands are handed to the GPU (FlushUploads).
      /// Only for data the render thread never reads back itself (vertex buffers; constants are read by FindCamera and others).
      std::optional<u64> UploadGpu(u64 gpu, u64 size, u64 align, bool defer = false) {
-@@ -4945,29 +4969,34 @@
+@@ -4945,29 +4972,34 @@
              // Read and scan in ordinary memory: the upload ring is host-coherent
              // (write-combined) and reading it back is very slow.
              const u64 bytes = static_cast<u64>(count) * isize;
@@ -244,7 +259,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  index_offset = *wide;
              } else {
                  const auto raw = Allocate(std::max<u64>(bytes, 4), 4);
-@@ -4975,17 +5004,15 @@
+@@ -4975,17 +5007,15 @@
                      return false;
                  }
                  if (isize == 2) {
@@ -266,7 +281,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
              max_vertex = static_cast<u32>(std::max<s64>(0, static_cast<s64>(highest) + base_vertex)) + 1;
          }
  
-@@ -5036,15 +5063,20 @@
+@@ -5036,15 +5066,20 @@
                              LOG_INFO(Frontend, "vb late check: {} of {} vertex buffer uses changed after submit", late_vb_changed, late_vb_checked);
                      }
                  }
@@ -296,7 +311,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  }
              } else {
                  off = vb.address ? UploadGpu(vb.address, bytes, 16, true) : Allocate(bytes, 16);
-@@ -5099,13 +5131,19 @@
+@@ -5099,13 +5134,19 @@
                      const auto& u = st.uniforms[nvn_stage][cb.index - 3];
                      if (const auto sh = ubo_shadow.find(u.address); sh != ubo_shadow.end()) {
                          // Updated in-stream earlier this frame: the shadow is current.
@@ -322,7 +337,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                          // KARTRECOMP_UBO_LATE_CHECK=1 (diagnostic): does the game change a uniform buffer between its submit (when
                          // the snapshot was taken) and now? The console's GPU reads such memory when it executes, which is later.
                          static const bool late_check = [] { const char* v = std::getenv("KARTRECOMP_UBO_LATE_CHECK"); return v && *v == '1'; }();
-@@ -5127,19 +5165,25 @@
+@@ -5127,19 +5168,25 @@
                              }
                              if (late_checked % 200000 == 0) LOG_INFO(Frontend, "ubo late check: {} of {} uniform binds changed after submit", late_changed, late_checked);
                          }
@@ -360,7 +375,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                              }
                          }
                      } else {
-@@ -9714,6 +9758,11 @@
+@@ -9714,6 +9761,11 @@
          hook_color = hook_depth = nullptr;
          hook_done = false;
          upload_cache.clear();
@@ -372,7 +387,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          g_desc_generation.fetch_add(1, std::memory_order_relaxed); // descriptors are read again this frame
          descriptor_cache.clear(); // the pool is reset with the frame
          cmd = flights[flight].cmds[0];
-@@ -9958,16 +10007,14 @@
+@@ -9958,16 +10010,14 @@
                  break;
              case Op::UpdateUniformBuffer: {
 -                // Shadow copy of the buffer, seeded from its submit-time contents.
@@ -397,7 +412,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  ++ubo_updates;
                  break;
              }
-@@ -10675,7 +10725,6 @@
+@@ -10675,7 +10728,6 @@
      u64 upload_bytes = 0;
      u32 slow_logs = 0;
      std::vector<u8> index_scratch;
@@ -405,7 +420,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      std::condition_variable idle_cv;
      std::thread thread;
      // Render thread
-@@ -11106,6 +11155,8 @@
+@@ -11106,6 +11158,8 @@
      struct UploadEntry {
          u64 gpu, size, offset;
      };

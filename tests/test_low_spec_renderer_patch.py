@@ -1051,6 +1051,15 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(command_test), '-o', str(root / 'frame_command_reserve_test')], check=True)
         subprocess.run([str(root / 'frame_command_reserve_test')], check=True)
+        begin = source.index('if (c->op == Op::UpdateUniformBuffer && c->address) {')
+        end = source.index('} else if (c->op == Op::CopyBufferToTexture', begin)
+        uniform_fixture = (ROOT / 'tests/uniform_submit_fixture.cpp').read_text()
+        uniform_test = root / 'uniform_submit_test.cpp'
+        uniform_test.write_text(uniform_fixture.replace('/* EXACT_UNIFORM_SUBMIT */',
+                                                        source[begin:end] + '}'))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(uniform_test), '-o', str(root / 'uniform_submit_test')], check=True)
+        subprocess.run([str(root / 'uniform_submit_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
