@@ -1118,6 +1118,19 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(retire_test), '-o', str(root / 'texture_retirement_test')], check=True)
         subprocess.run([str(root / 'texture_retirement_test')], check=True)
+        def exact_block(start, end):
+            lo = source.index(start)
+            return source[lo:source.index(end, lo) + len(end)]
+
+        recreation_fixture = (ROOT / 'tests/image_recreation_fixture.cpp').read_text()
+        recreation_test = root / 'image_recreation_test.cpp'
+        recreation_test.write_text(recreation_fixture.replace('/* EXACT_RECREATION_TYPES */', '\n'.join(
+            exact_block('struct ' + name + ' {', '\n};') for name in ('FormatInfo', 'Image', 'RetiredTexture')))
+            .replace('/* EXACT_RECREATION_FUNCTIONS */', '\n'.join(exact_block('    void ' + name + '(', '\n    }')
+                for name in ('ResizeImageScale', 'GrowImageLevels', 'GrowImageLayers', 'TextureCopyRetire'))))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(recreation_test), '-o', str(root / 'image_recreation_test')], check=True)
+        subprocess.run([str(root / 'image_recreation_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
