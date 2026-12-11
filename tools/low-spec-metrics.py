@@ -161,6 +161,7 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
             begin = time.monotonic()
             if begin - started >= seconds:
                 break
+            monotonic_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
             pids = descendants(pid, proc)
             memory = sample(pid, proc, pids=pids)
             gpu = gpu_sample(pid, proc, pids=pids)
@@ -168,7 +169,7 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
                 break  # Never keep a row that spans exit or PID reuse.
             end = time.monotonic()
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
-                       memory=memory, gpu=gpu,
+                       monotonic_ns=monotonic_ns, memory=memory, gpu=gpu,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1],
                                        ticks_per_second=ticks_per_second))
             stream.write(json.dumps(row) + '\n')
@@ -197,7 +198,7 @@ def frame_stats(values):
                 worst_ms=ordered[-1], over_200ms=sum(x > 200 for x in values))
 
 
-def present_stats(path, first, last):
+def present_stats(path, first, last, *, clock=False):
     """Analyse an explicitly selected contiguous renderer frame range.
 
     These are native queue-present return intervals, not scanout timestamps.
@@ -209,6 +210,7 @@ def present_stats(path, first, last):
     peak_used = 0
     capacity = None
     overflow_start = overflow_end = None
+    monotonic_first = monotonic_last = pid = None
     expected = first
     with path.open(newline='') as f:
         for row in csv.DictReader(f):
@@ -221,6 +223,16 @@ def present_stats(path, first, last):
                 raise ValueError(f'non-contiguous native frame range: expected {expected}, got {frame}')
             expected += 1
             values.append(float(row['interval_ms']))
+            if clock:
+                stamp = int(row.get('monotonic_ns') or '0')
+                frame_pid = int(row.get('pid') or '0')
+                if stamp <= 0 or frame_pid <= 0:
+                    raise ValueError('present log has no Linux monotonic timestamp or PID')
+                if monotonic_first is None:
+                    monotonic_first, pid = stamp, frame_pid
+                elif stamp <= monotonic_last or pid != frame_pid:
+                    raise ValueError('present timestamp reset or process changed')
+                monotonic_last = stamp
             used = int(row['ring_used_bytes'])
             cap = int(row['ring_capacity_bytes'])
             overflow = int(row['ring_overflows'])
@@ -235,10 +247,13 @@ def present_stats(path, first, last):
             overflow_end = overflow
     if expected != last + 1:
         raise ValueError(f'incomplete native frame range: ended before {last}')
-    return dict(**frame_stats(values), first_frame=first, last_frame=last,
-                peak_ring_used_bytes=peak_used, ring_capacity_bytes=capacity,
-                ring_overflows_at_first_frame=overflow_start,
-                additional_ring_overflows=overflow_end - overflow_start)
+    result = dict(**frame_stats(values), first_frame=first, last_frame=last,
+                  peak_ring_used_bytes=peak_used, ring_capacity_bytes=capacity,
+                  ring_overflows_at_first_frame=overflow_start,
+                  additional_ring_overflows=overflow_end - overflow_start)
+    if clock:
+        result.update(first_monotonic_ns=monotonic_first, last_monotonic_ns=monotonic_last, pid=pid)
+    return result
 
 
 def compare_runs(baseline, candidate):
@@ -290,21 +305,32 @@ def compare_runs(baseline, candidate):
             'm3_certified': False, 'note': 'Queue pacing only; verify matched conditions, clock and fidelity separately.'}
 
 
-def resource_stats(path, start, end, max_gap, *, cpu=False):
+def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None):
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
     pss, swap, available = [], [], []
-    previous, covered_until = -1, start
+    previous, covered_until = None, start
     cpu_identity = None
     first_cpu = last_cpu = None
     with path.open() as stream:
         for line_number, line in enumerate(stream, 1):
             try:
                 row = json.loads(line)
-                t = row['elapsed_s']
-                if type(t) not in (int, float) or not math.isfinite(t) or t < 0 or t <= previous:
-                    raise ValueError('elapsed_s must be nonnegative and strictly increasing')
+                if frame_clock is None:
+                    t = row['elapsed_s']
+                    if type(t) not in (int, float) or not math.isfinite(t) or t < 0:
+                        raise ValueError('invalid elapsed_s')
+                else:
+                    pid, origin = frame_clock
+                    stamp = row.get('monotonic_ns')
+                    if type(stamp) is not int or stamp <= 0:
+                        raise ValueError('resource log has no Linux monotonic timestamp')
+                    if row['engine_cpu']['pid'] != pid:
+                        raise ValueError('present log and resource capture have different engine PIDs')
+                    t = (stamp - origin) / 1_000_000_000
+                if previous is not None and t <= previous:
+                    raise ValueError('timestamps must be strictly increasing')
                 previous = t
                 if not start <= t < end:
                     continue
@@ -345,6 +371,20 @@ def resource_stats(path, start, end, max_gap, *, cpu=False):
         result['engine_cpu_avg_cores'] = (last_cpu[1] - first_cpu[1]) / cpu_identity[2] / span
         result['engine_cpu_sampled_s'] = span
     return result
+
+
+def timeline(present, resources, first, last, max_gap):
+    """Pair queue pacing and resources from one Linux process and capture."""
+    frames = present_stats(present, first, last, clock=True)
+    begin, end = frames['first_monotonic_ns'], frames['last_monotonic_ns']
+    span = (end - begin) / 1_000_000_000
+    if span <= 0:
+        raise ValueError('need more than one frame and at least three resource samples in the selected window')
+    # Sample intervals are much slower than individual presents. Do not label
+    # samples as per-frame or infer values between observations.
+    usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin))
+    return dict(present=frames, resources=usage, resource_window_s=span,
+                note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames.')
 
 
 def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
@@ -394,6 +434,12 @@ def main():
     present.add_argument('input', type=Path)
     present.add_argument('--first', type=int, required=True)
     present.add_argument('--last', type=int, required=True)
+    paired = sub.add_parser('timeline', help='align Linux resource samples with a native present range')
+    paired.add_argument('present_csv', type=Path)
+    paired.add_argument('resources_jsonl', type=Path)
+    paired.add_argument('--first', type=int, required=True)
+    paired.add_argument('--last', type=int, required=True)
+    paired.add_argument('--max-gap', type=float, required=True)
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
@@ -430,6 +476,13 @@ def main():
                                        args.max_gap, cpu=args.cpu)
             print(json.dumps(result, indent=2))
         except (OSError, ValueError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
+    if args.mode == 'timeline':
+        try:
+            data = timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap)
+            print(json.dumps(data, indent=2))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.exit(1, f'{exc}\n')
         return
     if args.mode == 'present':

@@ -202,6 +202,43 @@ class MetricsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'three independent'):
                 metrics.compare_resources(runs[:2], runs[2:], 1, 5, 1.5)
 
+    def test_timeline_uses_same_process_monotonic_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            present = root / 'present.csv'
+            start = 2_000_000_000
+            frames = [(20+i, 20, 4, 1024, 0, start+i*20_000_000, 76) for i in range(151)]
+            header = 'frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid\n'
+            def write_present(rows):
+                present.write_text(header + ''.join(','.join(map(str, row)) + '\n' for row in rows))
+            write_present(frames)
+            resources = self.resource_file(root / 'resources.jsonl', 3000)
+            samples = [json.loads(line) for line in resources.read_text().splitlines()]
+            for i, row in enumerate(samples):
+                row['monotonic_ns'] = 1_500_000_000 + i * 1_000_000_000
+                row['engine_cpu'] = dict(pid=76, start_ticks=100, ticks=100*i, ticks_per_second=100)
+                row['elapsed_s'] += 90  # not the frame timebase
+            def write_resources(rows):
+                resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            write_resources(samples)
+            report = metrics.timeline(present, resources, 20, 170, 1.2)
+            self.assertEqual(report['resource_window_s'], 3)
+            self.assertEqual(report['resources']['samples'], 3)
+            self.assertEqual(report['resources']['peak_pss_kib'], 3003)
+            self.assertEqual(report['resources']['engine_cpu_avg_cores'], 1)
+            self.assertEqual(report['present']['p99_ms'], 20)
+            wrong = samples[1] | {'engine_cpu': samples[1]['engine_cpu'] | {'pid': 77}}
+            write_resources(samples[:1] + [wrong] + samples[2:])
+            with self.assertRaisesRegex(ValueError, 'different engine PIDs'):
+                metrics.timeline(present, resources, 20, 170, 1.2)
+            write_resources(samples[:2])
+            with self.assertRaisesRegex(ValueError, 'incomplete capture window'):
+                metrics.timeline(present, resources, 20, 170, 1.2)
+            write_resources(samples)
+            write_present(frames[:1] + [frames[1][:5] + (start, 76)] + frames[2:])
+            with self.assertRaisesRegex(ValueError, 'present timestamp reset'):
+                metrics.timeline(present, resources, 20, 170, 1.2)
+
     def present_file(self, root, rows):
         file = root / 'present.csv'
         file.write_text('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows\n'

@@ -112,7 +112,15 @@ For Linux race captures, start one resource sampler at the same point in every r
 python3 tools/low-spec-metrics.py resources ENGINE_PID run-resources.jsonl --seconds 180 --interval 1
 ```
 
-Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check sampling cost. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Record the same native present-frame range separately for frame pacing; resource rows are not individual frame measurements.
+Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check sampling cost. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Resource rows are not individual frame measurements.
+
+On Linux, collect both logs with the same engine process on the same host and boot. With current builds, pair the selected frame range with the resource samples on the shared monotonic clock:
+
+```sh
+python3 tools/low-spec-metrics.py timeline run-present.csv run-resources.jsonl --first 1000 --last 4000 --max-gap 1.5
+```
+
+The command checks process IDs and selects samples whose timestamps fall between the first and last recorded presents (end exclusive). Frame intervals still describe present returns, not display scanout; the first interval may start just before the resource window. The resource report shows the observed samples, not interpolated per-frame values. Old logs remain readable by the separate commands but cannot be paired.
 
 Compare the same capture-relative gameplay window across at least three independent runs per variant. For 1 s sampling, allow up to 1.5 s between samples (including the boundaries of the window):
 

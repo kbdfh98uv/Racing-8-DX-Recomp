@@ -1,13 +1,24 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -9811,3 +9811,4 @@
+@@ -52,6 +52,10 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
++#if defined(__linux__)
++#include <time.h>
++#include <unistd.h>
++#endif
+
+ #include <fmt/format.h>
+ #include "common/kart_re_log.h"
+@@ -9811,3 +9815,4 @@
              pres = vk.vkQueuePresentKHR(queue_handle, &pi);
 -        }
 +        }
 +        RecordLowSpecPresent(pres);
          if (fg_generated && fg_real) {
-@@ -10141,3 +10142,35 @@
+@@ -10141,3 +10146,45 @@
      u64 ring_size = 512ull << 20;
 -
 +
@@ -25,7 +36,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            low_spec_present_opened = true;
 +            low_spec_present_log.open(path, std::ios::out | std::ios::trunc);
 +            if (low_spec_present_log)
-+                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows\n";
++                low_spec_present_log << "frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid\n";
 +        }
 +        if (!low_spec_present_log) return;
 +        // Do not count interpolated frames or bridge across failed presents / FG periods.
@@ -37,7 +48,17 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            const double ms = std::chrono::duration<double, std::milli>(now - low_spec_last_present).count();
 +            const u64 capacity = ring_size / kFlights;
 +            const u64 used = ring_head - flight * capacity;
-+            low_spec_present_log << fmt::format("{},{:.6f},{},{},{}\n", frames, ms, used, capacity, ring_overflows);
++            u64 monotonic_ns = 0, pid = 0;
++#if defined(__linux__)
++            // A shared timebase with the Linux resource sampler, not scanout.
++            timespec stamp{};
++            if (clock_gettime(CLOCK_MONOTONIC, &stamp) == 0) {
++                monotonic_ns = static_cast<u64>(stamp.tv_sec) * 1'000'000'000 + stamp.tv_nsec;
++                pid = static_cast<u64>(getpid());
++            }
++#endif
++            low_spec_present_log << fmt::format("{},{:.6f},{},{},{},{},{}\n",
++                                                frames, ms, used, capacity, ring_overflows, monotonic_ns, pid);
 +            if (++low_spec_present_rows % 120 == 0) low_spec_present_log.flush();
 +        }
 +        low_spec_last_present = now;
