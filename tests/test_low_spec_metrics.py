@@ -2,6 +2,8 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -201,6 +203,71 @@ class MetricsTests(unittest.TestCase):
                 metrics.compare_resources(runs[:3], runs[3:] + [alias], 1, 5, 1.5)
             with self.assertRaisesRegex(ValueError, 'three independent'):
                 metrics.compare_resources(runs[:2], runs[2:], 1, 5, 1.5)
+
+    def matched_capture(self, root, i, *, fast, device='0000:00:02.0', overflows=0):
+        present = root / f'run-{i}.csv'
+        resources = root / f'run-{i}.jsonl'
+        pid = 80+i
+        start = 20_000_000_000+i*10_000_000_000
+        frame_ms = 16 if fast else 20
+        present.write_text('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows,monotonic_ns,pid\n'
+                           + ''.join(f'{10+j},{frame_ms},64,1024,{overflows},{start+j*frame_ms*1000000},{pid}\n'
+                                     for j in range(201)))
+        pss = 2000 if fast else 3000
+        rows = [dict(elapsed_s=j/2, monotonic_ns=start-200_000_000+j*500_000_000,
+                     memory=dict(processes=1, missing=0, pss_kib=pss, swap_pss_kib=0,
+                                 mem_available_kib=8000-pss),
+                     engine_cpu=dict(pid=pid, start_ticks=100, ticks=j*(50 if fast else 100),
+                                     ticks_per_second=100),
+                     gpu=dict(clients=[dict(driver='i915', device=device, client_id=str(i),
+                                            owners=[dict(pid=pid)],
+                                            counters={'drm-resident-memory': ('64 MiB' if fast else '96 MiB')})]))
+                for j in range(11)]
+        resources.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+        return present, resources
+
+    def test_compare_timeline_cli_keeps_frame_and_resource_deltas_separate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [self.matched_capture(root, i, fast=i >= 3) for i in range(6)]
+            cmd = [sys.executable, str(script), 'compare-timeline', '--first', '10', '--last', '210',
+                   '--max-gap', '.75', '--drm-driver', 'i915', '--drm-counter', 'drm-resident-memory']
+            for i, (present, resources) in enumerate(paths):
+                cmd += ['--candidate' if i >= 3 else '--baseline', str(present), str(resources)]
+            report = json.loads(subprocess.check_output(cmd, text=True))
+            self.assertEqual(report['frame_range'], [10, 210])
+            self.assertEqual(report['pacing']['metrics']['p99_ms']['candidate_median'], 16)
+            self.assertEqual(report['pacing']['metrics']['mean_fps']['delta_percent'], 25)
+            self.assertFalse(report['pacing']['m3_certified'])
+            self.assertEqual(report['resources']['peak_pss_kib']['delta_kib'], -1000)
+            self.assertEqual(report['resources']['peak_swap_pss_kib']['screen'], 'overlap')
+            self.assertEqual(report['resources']['engine_cpu_avg_cores']['delta_cores'], -1)
+            self.assertEqual(report['resources']['drm_peak_bytes']['delta_bytes'], -(32 << 20))
+            self.assertEqual(report['runs']['baseline'][0]['resource_samples'], 8)
+            self.assertEqual(report['runs']['candidate'][0]['resource_samples'], 6)
+
+    def test_compare_timeline_refuses_reused_runs_wrong_pid_overflow_and_changed_gpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [self.matched_capture(root, i, fast=False) for i in range(3)]
+            b = [self.matched_capture(root, i, fast=True) for i in range(3, 6)]
+            with self.assertRaisesRegex(ValueError, 'three independent'):
+                metrics.compare_timeline(a[:2], b, 10, 210, .75)
+            with self.assertRaisesRegex(ValueError, 'duplicate capture'):
+                metrics.compare_timeline(a, b[:2] + [a[0]], 10, 210, .75)
+            clone = (root/'copy.csv', root/'copy.jsonl')
+            for dest, source in zip(clone, a[0]):
+                dest.write_bytes(source.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'duplicate present windows'):
+                metrics.compare_timeline(a, b[:2] + [clone], 10, 210, .75)
+            with self.assertRaisesRegex(ValueError, 'PID'):
+                metrics.compare_timeline(a, b[:2] + [(b[2][0], clone[1])], 10, 210, .75)
+            with self.assertRaisesRegex(ValueError, 'ring overflow'):
+                metrics.compare_timeline(a, b[:2] + [self.matched_capture(root, 6, fast=True, overflows=1)],
+                                         10, 210, .75)
+            with self.assertRaisesRegex(ValueError, 'DRM device differs'):
+                metrics.compare_timeline(a, b[:2] + [self.matched_capture(root, 7, fast=True, device='0000:01:00.0')],
+                                         10, 210, .75, drm=('i915', None, 'drm-resident-memory'))
 
     def test_timeline_uses_same_process_monotonic_window(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -424,25 +424,41 @@ def timeline(present, resources, first, last, max_gap, *, drm=None):
                 note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames.')
 
 
+def require_independent_files(paths):
+    if len({(stat.st_dev, stat.st_ino) for stat in (p.stat() for p in paths)}) != len(paths):
+        raise ValueError('duplicate capture files are not independent repetitions')
+
+
+def resource_deltas(a, b, *, cpu, drm=False):
+    metrics = {}
+    keys = ('median_pss_kib', 'peak_pss_kib', 'peak_swap_pss_kib', 'min_host_available_kib')
+    if cpu:
+        keys += ('engine_cpu_avg_cores',)
+    if drm:
+        keys += ('drm_median_bytes', 'drm_peak_bytes')
+    for key in keys:
+        def value(run):
+            return run['drm_memory'][key[4:]] if key.startswith('drm_') else run[key]
+        left, right = [value(run) for run in a], [value(run) for run in b]
+        headroom = key == 'min_host_available_kib'
+        better = min(right) > max(left) if headroom else max(right) < min(left)
+        worse = max(right) < min(left) if headroom else min(right) > max(left)
+        delta = ('delta_cores' if key == 'engine_cpu_avg_cores' else
+                 'delta_bytes' if key.startswith('drm_') else 'delta_kib')
+        metrics[key] = dict(baseline=left, candidate=right,
+                            screen='improved' if better else 'regressed' if worse else 'overlap')
+        metrics[key][delta] = statistics.median(right) - statistics.median(left)
+    return metrics
+
+
 def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     if min(len(baseline), len(candidate)) < 3:
         raise ValueError('at least three independent repetitions per configuration required')
     paths = baseline + candidate
-    if len({(stat.st_dev, stat.st_ino) for stat in (p.stat() for p in paths)}) != len(paths):
-        raise ValueError('duplicate capture files are not independent repetitions')
+    require_independent_files(paths)
     a = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in baseline]
     b = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in candidate]
-    metrics = {}
-    keys = ('median_pss_kib', 'peak_pss_kib', 'peak_swap_pss_kib', 'min_host_available_kib')
-    for key in keys + (('engine_cpu_avg_cores',) if cpu else ()):
-        left, right = [run[key] for run in a], [run[key] for run in b]
-        headroom = key == 'min_host_available_kib'
-        better = min(right) > max(left) if headroom else max(right) < min(left)
-        worse = max(right) < min(left) if headroom else min(right) > max(left)
-        delta = 'delta_cores' if key == 'engine_cpu_avg_cores' else 'delta_kib'
-        metrics[key] = dict(baseline=left, candidate=right,
-                            screen='improved' if better else 'regressed' if worse else 'overlap')
-        metrics[key][delta] = statistics.median(right) - statistics.median(left)
+    metrics = resource_deltas(a, b, cpu=cpu)
     result = dict(window_s=[start, end], max_gap_s=max_gap, baseline_samples=[r['samples'] for r in a],
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
                   note='Match capture start, interval, game phase and host load; CPU excludes child processes.')
@@ -450,6 +466,44 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
         result['baseline_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in a]
         result['candidate_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in b]
     return result
+
+
+def compare_timeline(baseline, candidate, first, last, max_gap, *, drm=None):
+    """Compare pacing and resource samples over the same logged frame range."""
+    if min(len(baseline), len(candidate)) < 3:
+        raise ValueError('at least three independent repetitions per configuration required')
+    require_independent_files([path for pair in baseline + candidate for path in pair])
+    a = [timeline(*pair, first, last, max_gap, drm=drm) for pair in baseline]
+    b = [timeline(*pair, first, last, max_gap, drm=drm) for pair in candidate]
+    frames = [run['present'] for run in a + b]
+    identities = {(run['pid'], run['first_monotonic_ns'], run['last_monotonic_ns']) for run in frames}
+    if len(identities) != len(frames):
+        raise ValueError('duplicate present windows are not independent repetitions')
+    pacing = compare_runs(frames[:len(a)], frames[len(a):])
+    left = [run['resources'] for run in a]
+    right = [run['resources'] for run in b]
+    if drm and len({run['drm_memory']['device'] for run in left + right}) != 1:
+        raise ValueError('DRM device differs between runs; compare the same hardware')
+    metadata = {}
+    for label, runs in (('baseline', a), ('candidate', b)):
+        metadata[label] = [dict(resource_window_s=run['resource_window_s'],
+                                resource_samples=run['resources']['samples'],
+                                engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
+                           for run in runs]
+    return dict(frame_range=[first, last], max_gap_s=max_gap, pacing=pacing,
+                resources=resource_deltas(left, right, cpu=True, drm=drm is not None), runs=metadata,
+                drm_memory_counter=drm[2] if drm else None,
+                note='Verify matching race markers, settings and fidelity. CPU excludes children. '
+                     'Resource peaks are sampled; do not add DRM memory to PSS.')
+
+
+def timeline_args(command):
+    command.add_argument('--first', type=int, required=True)
+    command.add_argument('--last', type=int, required=True)
+    command.add_argument('--max-gap', type=float, required=True)
+    command.add_argument('--drm-driver', help='select GPU memory for one DRM client (e.g. i915)')
+    command.add_argument('--drm-counter', help='exact reported memory field (e.g. drm-resident-memory)')
+    command.add_argument('--drm-device', help='optional DRM PCI device address from the resource log')
 
 
 def main():
@@ -474,12 +528,13 @@ def main():
     paired = sub.add_parser('timeline', help='align Linux resource samples with a native present range')
     paired.add_argument('present_csv', type=Path)
     paired.add_argument('resources_jsonl', type=Path)
-    paired.add_argument('--first', type=int, required=True)
-    paired.add_argument('--last', type=int, required=True)
-    paired.add_argument('--max-gap', type=float, required=True)
-    paired.add_argument('--drm-driver', help='select GPU memory for one DRM client (e.g. i915)')
-    paired.add_argument('--drm-counter', help='exact reported memory field (e.g. drm-resident-memory)')
-    paired.add_argument('--drm-device', help='optional DRM PCI device address from the resource log')
+    timeline_args(paired)
+    timeline_cmp = sub.add_parser('compare-timeline', help='compare pacing and resources from repeated Linux captures')
+    timeline_cmp.add_argument('--baseline', action='append', nargs=2, type=Path, required=True,
+                              metavar=('PRESENT_CSV', 'RESOURCES_JSONL'))
+    timeline_cmp.add_argument('--candidate', action='append', nargs=2, type=Path, required=True,
+                              metavar=('PRESENT_CSV', 'RESOURCES_JSONL'))
+    timeline_args(timeline_cmp)
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
@@ -518,12 +573,15 @@ def main():
         except (OSError, ValueError) as exc:
             parser.exit(1, f'{exc}\n')
         return
-    if args.mode == 'timeline':
+    if args.mode in ('timeline', 'compare-timeline'):
         if bool(args.drm_driver) != bool(args.drm_counter) or (args.drm_device and not args.drm_driver):
-            paired.error('specify --drm-driver and --drm-counter together')
+            (paired if args.mode == 'timeline' else timeline_cmp).error(
+                'specify --drm-driver and --drm-counter together')
         drm = (args.drm_driver, args.drm_device, args.drm_counter) if args.drm_driver else None
         try:
-            data = timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap, drm=drm)
+            data = (timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap, drm=drm)
+                    if args.mode == 'timeline' else
+                    compare_timeline(args.baseline, args.candidate, args.first, args.last, args.max_gap, drm=drm))
             print(json.dumps(data, indent=2))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.exit(1, f'{exc}\n')

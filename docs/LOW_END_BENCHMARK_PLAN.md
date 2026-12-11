@@ -139,3 +139,26 @@ Add `--cpu` to compare average CPU demand for the engine process, excluding chil
 
 
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.
+
+### Joint Linux A/B: native pacing and resource pressure
+
+To compare both at once, pass the present CSV and resource JSONL from the
+**same engine session** per repetition. This command uses the same inclusive
+native present range in all runs. Use it only when your replay markers confirm
+that range covers the same gameplay in each run; a matching frame number alone
+does not identify the same point in a race.
+
+```sh
+python3 tools/low-spec-metrics.py compare-timeline --first 1000 --last 4000 --max-gap 1.5 \
+  --baseline base-1.csv base-1.jsonl --baseline base-2.csv base-2.jsonl --baseline base-3.csv base-3.jsonl \
+  --candidate opt-1.csv opt-1.jsonl --candidate opt-2.csv opt-2.jsonl --candidate opt-3.csv opt-3.jsonl
+```
+
+Three runs per group are the minimum; use five alternating runs for an audit.
+Use the same hardware, game settings, content and cache state. The output lists
+per-run sampling coverage and independent comparisons for frame timing, engine
+CPU demand, PSS and swap. If you also pass
+`--drm-driver i915 --drm-counter drm-resident-memory`, the report compares
+that exact counter separately and expects one common GPU device across runs.
+A PSS reduction with a p99 regression is a tradeoff, not a performance win.
+No result from the tool verifies a race, graphical fidelity or M3 by itself.
