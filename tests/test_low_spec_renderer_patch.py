@@ -536,14 +536,19 @@ int main() {
                 for (u32 y=0; y<rows; ++y)
                     for (u32 x=0; x<width; ++x)
                         expected[static_cast<size_t>(y)*width+x] = input[static_cast<size_t>(y)*pitch+x];
-                auto* original = input.data();
-                const auto capacity = input.capacity();
-                std::vector<u8> output(17, 0xAA);
-                PackLinearRows(output, input, pitch, width, rows);
-                assert(output == expected);
-                if (!expected.empty()) {
-                    const bool reuse = !padding || capacity - expected.size() <= expected.size()/8;
-                    assert((output.data() == original) == reuse);
+                // Empty output is the decode path; nonempty output checks
+                // the helper still overwrites a reused destination correctly.
+                for (bool prefilled : {false, true}) {
+                    auto work = input;
+                    const auto* original = work.data();
+                    const auto capacity = work.capacity();
+                    std::vector<u8> output(prefilled ? 17u : 0u, 0xAA);
+                    PackLinearRows(output, work, pitch, width, rows);
+                    assert(output == expected);
+                    if (!expected.empty()) {
+                        const bool reuse = !padding || capacity - expected.size() <= expected.size()/8;
+                        assert((output.data() == original) == reuse);
+                    }
                 }
             }
         }

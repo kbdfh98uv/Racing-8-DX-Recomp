@@ -1,7 +1,7 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -845,8 +845,20 @@
+@@ -845,8 +845,31 @@
          output = std::move(input);
          return;
      }
@@ -18,6 +18,17 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        }
 +        input.resize(packed);
 +        output = std::move(input);
++        return;
++    }
++    // Large, widely padded rows need a separate compact buffer. Append the
++    // bytes directly rather than zero-initializing the entire allocation
++    // first. Keep the cheaper per-row loop for small/narrow copies.
++    if (output.empty() && row_bytes >= 256 && packed >= (16u << 10)) {
++        output.reserve(packed);
++        for (u32 y = 0; y < rows; ++y) {
++            const auto* row = input.data() + static_cast<size_t>(y) * pitch;
++            output.insert(output.end(), row, row + row_bytes);
++        }
 +        return;
 +    }
 +    output.resize(packed);
