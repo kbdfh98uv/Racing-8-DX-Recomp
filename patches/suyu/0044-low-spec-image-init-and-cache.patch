@@ -1,10 +1,36 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -3140,17 +3140,65 @@
+@@ -810,6 +810,7 @@
+     u32 layers = 1; ///< array layers (layered targets, cube faces)
+     bool cube = false;
+     u32 depth = 1; ///< 3D images: slices (rendered one per attachment view)
++    size_t pending_init_slot = 0; ///< one-based index until the first layout transition
+     /// Attachment views by (format, mip level, layer); sampling views (all levels,
+     /// all layers) by format and view type.
+     std::map<std::tuple<VkFormat, u32, u32>, VkImageView> views;
+@@ -2823,7 +2824,7 @@
+                            t.format, t.levels, render_target ? 1 : 0, t.pool, t.offset, u64{0});
+         }
+         auto [it, _] = images.emplace(key, img);
+-        pending_init.push_back(&it->second);
++        QueueImageInit(it->second);
+         if (t.width <= 4 && t.height <= 4) {
+             KartRe::Log("tiny render target created: {}x{} fmt {} pool={:#x} off={:#x} (frame {})",
+                         t.width, t.height, t.format, t.pool, t.offset, frames);
+@@ -2910,7 +2911,7 @@
+             return;
+         }
+         TextureCopyRetire(old);
+-        pending_init.erase(std::remove(pending_init.begin(), pending_init.end(), &img), pending_init.end());
++        ForgetImageInit(&img);
+         Barrier(img.image, Range(img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+         ++scale_resizes;
+     }
+@@ -3176,17 +3177,88 @@
                                  nullptr);
      }
- 
+
 +    static bool BatchImageInitEnabled() {
 +        static const bool enabled = [] {
 +            const char* v = std::getenv("KARTRECOMP_NATIVE_BATCH_IMAGE_INIT");
@@ -14,14 +40,37 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        return enabled;
 +    }
 +
++    void QueueImageInit(Image& img) {
++        pending_init.push_back(&img);
++        img.pending_init_slot = pending_init.size();
++    }
++
++    bool NeedsImageInit(const Image* img) const {
++        if (!img || !img->pending_init_slot) return false;
++        const size_t i = img->pending_init_slot - 1;
++        return i < pending_init.size() && pending_init[i] == img;
++    }
++
++    void ForgetImageInit(Image* img) {
++        if (!NeedsImageInit(img)) return;
++        pending_init[img->pending_init_slot - 1] = nullptr;
++        img->pending_init_slot = 0;
++        // Tombstones preserve transition order. Trim the tail so an empty
++        // queue never closes an active pass just because it contains holes.
++        while (!pending_init.empty() && !pending_init.back()) pending_init.pop_back();
++    }
++
 +    // These are independent newly allocated images, not transitions of live
 +    // attachments. Preserve every original range and dependency mask.
 +    void FlushPendingImages() {
 +        if (pending_init.empty()) return;
 +        if (rendering) EndRendering();
 +        if (!BatchImageInitEnabled()) {
-+            for (Image* img : pending_init)
++            for (Image* img : pending_init) {
++                if (!img) continue;
 +                Barrier(img->image, Range(*img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
++                img->pending_init_slot = 0;
++            }
 +        } else {
 +            std::array<VkImageMemoryBarrier, 16> batch{};
 +            u32 count = 0;
@@ -33,6 +82,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                count = 0;
 +            };
 +            for (Image* img : pending_init) {
++                if (!img) continue;
 +                // Do not combine even unexpected duplicate handles in one call.
 +                for (u32 i = 0; i < count; ++i) {
 +                    if (batch[i].image == img->image) { flush(); break; }
@@ -46,6 +96,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 +                b.image = img->image;
 +                b.subresourceRange = Range(*img);
++                img->pending_init_slot = 0;
 +                batch[count++] = b;
 +                if (count == batch.size()) flush();
 +            }
@@ -65,27 +116,24 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 -                return;
 -            }
 -        }
-+        auto it = std::find(pending_init.begin(), pending_init.end(), img);
-+        if (it == pending_init.end()) return;
++        if (!NeedsImageInit(img)) return;
 +        if (rendering) {
-+            EndRendering(); // may itself prepare images and invalidate iterators
-+            it = std::find(pending_init.begin(), pending_init.end(), img);
-+            if (it == pending_init.end()) return;
++            EndRendering(); // may itself prepare the image
++            if (!NeedsImageInit(img)) return;
 +        }
 +        Barrier(img->image, Range(*img), VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
-+        pending_init.erase(it);
++        ForgetImageInit(img);
      }
- 
+
      /// Bump allocation in this frame's upload ring; nullopt when full.
-@@ -4590,14 +4637,18 @@
-     bool BeginRendering(DrawState& st) {
+@@ -4493,14 +4565,18 @@
          if (rendering) {
              return true;
          }
+-        std::array<VkRenderingAttachmentInfo, 8> color_infos{};
 +        // Initialize already queued images outside the new rendering instance.
 +        // A subsequent sample of one of them need not suspend this pass.
 +        if (BatchImageInitEnabled()) FlushPendingImages();
--        std::array<VkRenderingAttachmentInfo, 8> color_infos{};
 +        // Vulkan reads only the prefix named by colorAttachmentCount.
 +        std::array<VkRenderingAttachmentInfo, 8> color_infos;
          u32 width = UINT32_MAX, height = UINT32_MAX;
@@ -98,7 +146,9 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +            a = VkRenderingAttachmentInfo{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
              Image* img = st.colors[i];
              if (img) {
-@@ -10820,9 +10871,6 @@
+                 Prepare(img);
+@@ -10418,10 +10494,7 @@
+             ReadbackImage(&wrap, fmt::format("shot_{:06}_ov", frames), 960, 540);
          }
          Barrier(target, color_range, target_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 -        for (Image* img : pending_init) {

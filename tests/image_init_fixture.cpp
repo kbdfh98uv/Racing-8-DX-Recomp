@@ -18,7 +18,7 @@ struct VkImageMemoryBarrier {
  VkImageLayout oldLayout=0,newLayout=0;u32 srcQueueFamilyIndex=0,dstQueueFamilyIndex=0;
  VkImage image=0;VkImageSubresourceRange subresourceRange{};
 };
-struct Image {VkImage image;VkImageSubresourceRange range;};
+struct Image {VkImage image;VkImageSubresourceRange range;size_t pending_init_slot=0;};
 struct Harness {
  bool rendering=false;
  int closes=0;
@@ -52,18 +52,38 @@ int main(){
  for(u32 n=0;n<=257;++n)for(bool active:{false,true}){
   std::vector<Image> images(n);
   Harness h;h.rendering=active;
-  for(u32 i=0;i<n;++i){images[i]={i+1,{1+i%2,0,1+i%8,0,1+i%6}};h.pending_init.push_back(&images[i]);}
+  for(u32 i=0;i<n;++i){images[i]={i+1,{1+i%2,0,1+i%8,0,1+i%6}};h.QueueImageInit(images[i]);}
   h.FlushPendingImages();assert(h.pending_init.empty()&&h.closes==int(active&&n));
   assert(h.vk.barriers.size()==n&&h.vk.calls==(enabled?(n+15)/16:n));
   for(u32 i=0;i<n;++i){const auto& b=h.vk.barriers[i];assert(b.image==images[i].image&&b.subresourceRange==images[i].range&&b.oldLayout==0&&b.newLayout==1&&b.srcAccessMask==2&&b.dstAccessMask==6&&b.srcQueueFamilyIndex==~0u&&b.dstQueueFamilyIndex==~0u);}
   h.FlushPendingImages();assert(h.vk.barriers.size()==n);
  }
  for(bool same:{false,true}){
-  Image a{1,{1,0,1,0,1}},b{2,{1,0,1,0,1}};Harness h;h.pending_init={&a,&b};h.rendering=true;h.end_prepare=same?&a:&b;h.Prepare(&a);h.FlushPendingImages();
+  Image a{1,{1,0,1,0,1}},b{2,{1,0,1,0,1}};Harness h;h.QueueImageInit(a);h.QueueImageInit(b);h.rendering=true;h.end_prepare=same?&a:&b;h.Prepare(&a);h.FlushPendingImages();
   assert(h.vk.barriers.size()==2&&h.closes==1&&h.pending_init.empty());
   assert(h.vk.barriers[0].image==(same?1u:2u)&&h.vk.barriers[1].image==(same?2u:1u));
  }
- Image a{1,{1,0,1,0,1}},b{2,{1,0,1,0,1}};Harness h;h.pending_init={&a,&b,&a};h.FlushPendingImages();
+ Image a{1,{1,0,1,0,1}},b{2,{1,0,1,0,1}},alias{1,{1,0,1,0,1}};Harness h;
+ h.QueueImageInit(a);h.QueueImageInit(b);h.QueueImageInit(alias);h.FlushPendingImages();
  assert(h.vk.barriers.size()==3&&h.vk.calls==(enabled?2u:3u));
- std::cout<<"516 batch configurations, reentrant preparation and duplicate fallback PASS\n";
+ for (u32 n=1;n<=256;++n) {
+  std::vector<Image> images(n);
+  Harness h;
+  for(u32 i=0;i<n;++i){images[i]={i+1,{1,0,1,0,1}};h.QueueImageInit(images[i]);}
+  // A copied slot does not give a temporary ownership of a pending record.
+  auto not_queued=images[0];h.Prepare(&not_queued);h.Prepare(nullptr);
+  assert(h.vk.barriers.empty());
+  for(u32 i=1;i<n;i+=2){h.Prepare(&images[i]);h.Prepare(&images[i]);}
+  h.FlushPendingImages();
+  assert(h.pending_init.empty()&&h.vk.barriers.size()==n);
+  size_t pos=0;
+  for(u32 i=1;i<n;i+=2)assert(h.vk.barriers[pos++].image==i+1);
+  for(u32 i=0;i<n;i+=2)assert(h.vk.barriers[pos++].image==i+1);
+  for(const auto& i:images)assert(i.pending_init_slot==0);
+  for(auto& i:images)h.QueueImageInit(i);
+  for(auto& i:images)h.ForgetImageInit(&i);
+  assert(h.pending_init.empty());
+  h.rendering=true;h.FlushPendingImages();assert(h.rendering&&h.closes==0);
+ }
+ std::cout<<"772 batch/slot configurations, reentrant preparation and duplicate fallback PASS\n";
 }

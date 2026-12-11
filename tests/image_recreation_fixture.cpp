@@ -71,6 +71,7 @@ struct Backend {
         ++transitions;
     }
     void MemoryBarrier() { ++barriers; }
+    /* EXACT_PENDING_INIT */
     /* EXACT_RECREATION_FUNCTIONS */
 };
 
@@ -101,7 +102,7 @@ int main() {
                     }
                     const auto* attach_node = views ? &*i.views.begin() : nullptr;
                     const auto* sample_node = views ? &*i.sample_views.begin() : nullptr;
-                    b.pending_init.push_back(&i);
+                    b.QueueImageInit(i);
                     if (op == 0) b.ResizeImageScale(i);
                     if (op == 1) b.GrowImageLevels(&i, levels + 1);
                     if (op == 2) b.GrowImageLayers(&i, 6, 8);
@@ -115,7 +116,7 @@ int main() {
                         assert(i.layers == 2 && i.levels == levels && !i.cube && i.width == 64 && !i.scaled);
                         assert(i.views.size() == views && i.sample_views.size() == views);
                         if (views) assert(&*i.views.begin() == attach_node && &*i.sample_views.begin() == sample_node);
-                        assert(b.retired.size() == 1 && !b.transitions && !b.barriers && b.pending_init.size() == 1);
+                        assert(b.retired.size() == 1 && !b.transitions && !b.barriers && b.pending_init.size() == 1 && i.pending_init_slot == 1);
                         assert(b.vk.copies.empty());
                     } else {
                         assert(i.image == 100 && i.memory == 200 && i.attach_view == 300 && i.sample_view == 301);
@@ -130,7 +131,7 @@ int main() {
                         if (!alias) assert(r.views.at(slot++) == 31);
                         for (u32 n = 0; n < views; ++n) assert(r.views.at(slot++) == 1000 + n);
                         for (u32 n = 0; n < views; ++n) assert(r.views.at(slot++) == 2000 + n);
-                        assert(b.pending_init.size() == (op == 0 ? 0u : 1u));
+                        assert(b.pending_init.size() == (op == 0 ? 0u : 1u) && i.pending_init_slot == b.pending_init.size());
                         assert(b.barriers == (op == 0 ? 0u : 2u) && b.vk.copies.size() == (op == 0 ? 0u : op == 1 ? 1u : levels));
                         if (op != 0) assert(b.vk.source == 10 && b.vk.destination == 100);
                         for (u32 n = 0; n < b.vk.copies.size(); ++n) {

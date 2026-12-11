@@ -1144,6 +1144,8 @@ int main() {
         recreation_test = root / 'image_recreation_test.cpp'
         recreation_test.write_text(recreation_fixture.replace('/* EXACT_RECREATION_TYPES */', '\n'.join(
             exact_block('struct ' + name + ' {', '\n};') for name in ('FormatInfo', 'Image', 'RetiredTexture')))
+            .replace('/* EXACT_PENDING_INIT */', '\n'.join(exact_block('    ' + sig + '(', '\n    }')
+                for sig in ('void QueueImageInit', 'bool NeedsImageInit', 'void ForgetImageInit')))
             .replace('/* EXACT_RECREATION_FUNCTIONS */', '\n'.join(exact_block('    void ' + name + '(', '\n    }')
                 for name in ('ResizeImageScale', 'GrowImageLevels', 'GrowImageLayers', 'TextureCopyRetire'))))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
