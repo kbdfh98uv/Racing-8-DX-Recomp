@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -78,7 +79,8 @@ int main() {
     for (u32 op = 0; op < 3; ++op)
         for (bool fail : {false, true})
             for (bool alias : {false, true})
-                for (u32 views : {0u, 1u, 4u, 16u}) {
+                for (const auto& [levels, views] : {std::pair{1u, 0u}, {3u, 1u}, {3u, 4u}, {3u, 16u},
+                                                  {16u, 4u}, {17u, 4u}, {32u, 4u}}) {
                     Backend b;
                     b.fail = fail;
                     b.rendering = op == 2;
@@ -90,7 +92,7 @@ int main() {
                     i.sample_view = alias ? 30 : 31;
                     i.width = i.height = i.guest_width = i.guest_height = 64;
                     i.layers = 2;
-                    i.levels = 3;
+                    i.levels = levels;
                     i.scalable = true;
                     i.info = {9, alias};
                     for (u32 n = 0; n < views; ++n) {
@@ -101,7 +103,7 @@ int main() {
                     const auto* sample_node = views ? &*i.sample_views.begin() : nullptr;
                     b.pending_init.push_back(&i);
                     if (op == 0) b.ResizeImageScale(i);
-                    if (op == 1) b.GrowImageLevels(&i, 4);
+                    if (op == 1) b.GrowImageLevels(&i, levels + 1);
                     if (op == 2) b.GrowImageLayers(&i, 6, 8);
                     assert(i.info.format == 9 && i.info.depth == alias && i.scalable);
                     assert(i.guest_width == 64 && i.guest_height == 64 && i.depth == 1);
@@ -110,14 +112,14 @@ int main() {
                     if (fail) {
                         assert(i.image == 10 && i.memory == 20 && i.attach_view == 30);
                         assert(i.sample_view == (alias ? 30u : 31u));
-                        assert(i.layers == 2 && i.levels == 3 && !i.cube && i.width == 64 && !i.scaled);
+                        assert(i.layers == 2 && i.levels == levels && !i.cube && i.width == 64 && !i.scaled);
                         assert(i.views.size() == views && i.sample_views.size() == views);
                         if (views) assert(&*i.views.begin() == attach_node && &*i.sample_views.begin() == sample_node);
                         assert(b.retired.size() == 1 && !b.transitions && !b.barriers && b.pending_init.size() == 1);
                         assert(b.vk.copies.empty());
                     } else {
                         assert(i.image == 100 && i.memory == 200 && i.attach_view == 300 && i.sample_view == 301);
-                        assert(i.layers == (op == 2 ? 6u : 2u) && i.levels == (op == 1 ? 4u : 3u));
+                        assert(i.layers == (op == 2 ? 6u : 2u) && i.levels == (op == 1 ? levels + 1 : levels));
                         assert(i.cube == (op == 2) && i.width == (op == 0 ? 32u : 64u) && i.scaled == (op == 0));
                         assert(i.views.empty() && i.sample_views.empty() && b.retired.size() == 2 && b.transitions == 1);
                         const auto& r = b.retired.back();
@@ -129,14 +131,14 @@ int main() {
                         for (u32 n = 0; n < views; ++n) assert(r.views.at(slot++) == 1000 + n);
                         for (u32 n = 0; n < views; ++n) assert(r.views.at(slot++) == 2000 + n);
                         assert(b.pending_init.size() == (op == 0 ? 0u : 1u));
-                        assert(b.barriers == (op == 0 ? 0u : 2u) && b.vk.copies.size() == (op == 0 ? 0u : op == 1 ? 1u : 3u));
+                        assert(b.barriers == (op == 0 ? 0u : 2u) && b.vk.copies.size() == (op == 0 ? 0u : op == 1 ? 1u : levels));
                         if (op != 0) assert(b.vk.source == 10 && b.vk.destination == 100);
                         for (u32 n = 0; n < b.vk.copies.size(); ++n) {
                             const auto& c = b.vk.copies[n];
                             assert(c.srcSubresource.mip == n && c.dstSubresource.mip == n);
                             assert(c.srcSubresource.layers == 2 && c.dstSubresource.layers == 2);
                             assert(c.srcSubresource.aspect == (alias ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT));
-                            assert(c.extent.w == 64u >> n && c.extent.h == 64u >> n && c.extent.d == 1);
+                            assert(c.extent.w == std::max(1u, 64u >> n) && c.extent.h == std::max(1u, 64u >> n) && c.extent.d == 1);
                         }
                     }
                     ++cases;
