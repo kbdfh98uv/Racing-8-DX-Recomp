@@ -1039,6 +1039,18 @@ int main() {
         for normalize in ('0', '1'):
             pipeline_env = dict(os.environ, KARTRECOMP_NATIVE_DEPTH_KEY=normalize)
             subprocess.run([str(root / 'pipeline_key_test')], env=pipeline_env, check=True)
+        begin = source.index('struct FrameCommand {')
+        end = source.index('\n};', begin) + len('\n};')
+        reserve_begin = source.index('static void ReserveFrameCommands(')
+        reserve_end = source.index('\n}', reserve_begin) + len('\n}')
+        assert 'ReserveFrameCommands(building.commands, commands.size());' in source
+        command_fixture = (ROOT / 'tests/frame_command_reserve_fixture.cpp').read_text()
+        command_test = root / 'frame_command_reserve_test.cpp'
+        command_test.write_text(command_fixture.replace('/* EXACT_FRAME_COMMAND */', source[begin:end])
+                                .replace('/* EXACT_RESERVE */', source[reserve_begin:reserve_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(command_test), '-o', str(root / 'frame_command_reserve_test')], check=True)
+        subprocess.run([str(root / 'frame_command_reserve_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source

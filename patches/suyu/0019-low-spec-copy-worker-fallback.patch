@@ -1,6 +1,14 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -36,6 +36,7 @@
+ #include <filesystem>
+ #include <fstream>
+ #include <sstream>
++#include <stdexcept>
+ #include <string_view>
+ #include <deque>
+ #ifdef _MSC_VER
 @@ -505,7 +505,15 @@
      StreamCopyPool() {
          const char* v = std::getenv("KARTRECOMP_UPLOAD_THREADS");
@@ -33,3 +41,33 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      }
      ~SnapshotCopyPool() {
          {
+@@ -738,6 +739,20 @@
+     u64 snap = 0;      ///< offset + 1 into Frame::snapshot, or 0
+     u64 snap_size = 0; ///< bytes captured
+ };
++
++// A sequence of small guest submits should not copy the whole frame every
++// time. Leave no more than 512 unused records after a growth, and do not
++// overallocate the first batch or an unusually large submit.
++static void ReserveFrameCommands(std::vector<FrameCommand>& records, size_t incoming) {
++    if (incoming > records.max_size() - records.size()) {
++        throw std::length_error("frame command count");
++    }
++    const size_t required = records.size() + incoming;
++    const size_t capacity = records.capacity();
++    if (required <= capacity) return;
++    const size_t step = capacity ? std::clamp(capacity / 4, size_t{64}, size_t{512}) : 0;
++    records.reserve(std::max(required, capacity + std::min(step, records.max_size() - capacity)));
++}
+
+ struct Frame {
+     std::vector<FrameCommand> commands;
+@@ -1460,7 +1475,7 @@
+         ++submit_count;
+         const auto t_submit = std::chrono::steady_clock::now();
+         u64 snap_bytes = 0, snap_ns = 0;
+-        building.commands.reserve(building.commands.size() + commands.size());
++        ReserveFrameCommands(building.commands, commands.size());
+         ++building.submits;
+         // The same buffer bound by many draws is read once per submit: guest memory cannot change while this call runs,
+         // so every bind of that range shares one copy (and, downstream, one upload and one descriptor set).
