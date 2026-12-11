@@ -884,7 +884,25 @@ int main() {
                         '-Werror', str(reserve_test), '-o', str(root / 'draw_image_reserve_test')], check=True)
         subprocess.run([str(root / 'draw_image_reserve_test')], check=True)
         assert 'image_total += d.count;' not in source
-        assert 'keep_frame_spirv ? t.spirv : std::vector<u32>{}' in source
+        finish_call = 'FinishStageBytecode(entry.stages.back().spirv, t.spirv, t.spirv_xfb, keep_frame_spirv);'
+        assert source.count(finish_call) == 1
+        finish_at = source.index(finish_call)
+        stage_begin = source.index('auto& t = translated[si];')
+        for previous_consumer in ('smci.pCode = t.spirv.data();', 'shader_module_reuse.Acquire(t.spirv,',
+                                  'KARTRECOMP_OBJMV_DUMP', 'KARTRECOMP_SPV_DUMP',
+                                  'xci.pCode = t.spirv_xfb.data();',
+                                  'vk.vkCreateShaderModule(device, &xci'):
+            assert previous_consumer in source[stage_begin:finish_at]
+        stage_end = source.index('VkDescriptorSetLayoutCreateInfo dslci', finish_at)
+        assert 't.spirv' not in source[finish_at + len(finish_call):stage_end]
+        begin = source.index('void FinishStageBytecode(')
+        end = source.index('\n}', begin) + len('\n}')
+        lifetime_fixture = (ROOT / 'tests/shader_bytecode_lifetime_fixture.cpp').read_text()
+        lifetime_test = root / 'shader_bytecode_lifetime_fixture.cpp'
+        lifetime_test.write_text(lifetime_fixture.replace('/* EXACT_FINISH_STAGE */', source[begin:end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(lifetime_test), '-o', str(root / 'shader_bytecode_lifetime_test')], check=True)
+        subprocess.run([str(root / 'shader_bytecode_lifetime_test')], check=True)
         # Exercise the actual dump-retention predicate in a fresh process for
         # each combination, including empty/zero values (conservative retention).
         begin = source.index('bool KeepFrameDumpSpirv() {')
