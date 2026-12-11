@@ -118,6 +118,15 @@ int main() {
             }
         }
     }
+    // Different events in both vectors must return the first offset.
+    // Only the string operation stops at an equal NUL in the prefix.
+    a.fill(0x81); b=a;
+    a[27]=b[27]=0;
+    b[60]=1;
+    assert(FirstEvent<true>(a.data(),b.data(),a.size())==27);
+    assert(FirstEvent<false>(a.data(),b.data(),a.size())==60);
+    b[35]=2;
+    assert(FirstEvent<false>(a.data(),b.data(),a.size())==35);
     for (unsigned k=0; k<10000; ++k) {
         for (auto& x:a) x=static_cast<uint8_t>(rng());
         b=a;

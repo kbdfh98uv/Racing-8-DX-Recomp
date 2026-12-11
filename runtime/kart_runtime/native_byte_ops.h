@@ -24,6 +24,31 @@ template <bool stop_at_zero>
                                             std::size_t n) noexcept {
     std::size_t i = 0;
 #if !defined(KART_NATIVE_BYTES_SCALAR) && (defined(__SSE2__) || defined(_M_X64))
+    if constexpr (!stop_at_zero) {
+        if (n >= 64) {
+            // Many comparisons differ in the first few bytes. Keep two short
+            // early-exit probes before pairing vectors in the long-prefix path.
+            for (; i < 32; i += 16) {
+                const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
+                const auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
+                const auto mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(x, y)));
+                if (mask != 0xffffu) return i + std::countr_one(mask);
+            }
+            for (; n - i >= 32; i += 32) {
+                const auto ax = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
+                const auto bx = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
+                const auto ay = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i + 16));
+                const auto by = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i + 16));
+                const auto lo = _mm_cmpeq_epi8(ax, bx);
+                const auto hi = _mm_cmpeq_epi8(ay, by);
+                if (_mm_movemask_epi8(_mm_and_si128(lo, hi)) != 0xffff) {
+                    const auto mask = static_cast<unsigned>(_mm_movemask_epi8(lo));
+                    if (mask != 0xffffu) return i + std::countr_one(mask);
+                    return i + 16 + std::countr_one(static_cast<unsigned>(_mm_movemask_epi8(hi)));
+                }
+            }
+        }
+    }
     for (; n - i >= 16; i += 16) {
         const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
         const auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
