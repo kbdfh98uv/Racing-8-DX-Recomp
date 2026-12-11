@@ -106,4 +106,12 @@ Record results by exact hardware configuration only after the build passes the a
 
 Per-second replay FPS samples must never be called a native frame 1% low. The replay tool retains all samples, rather than choosing an FPS-dependent warm-up cutoff. For a measured race, select matched contiguous native frame ranges and use the `frames` or `present` command in `tools/low-spec-metrics.py`; it reports mean FPS, mean of the slowest 1% converted to FPS, nearest-rank p95/p99 frame duration and worst frame. Use five alternating matched runs per variant for the audit. Native present-return timing is not a display scanout measurement.
 
+For Linux race captures, start one resource sampler at the same point in every run, using the **engine** PID:
+
+```sh
+python3 tools/low-spec-metrics.py resources ENGINE_PID run-resources.jsonl --seconds 180 --interval 1
+```
+
+Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check sampling cost. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Record the same native present-frame range separately for frame pacing; resource rows are not individual frame measurements.
+
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.

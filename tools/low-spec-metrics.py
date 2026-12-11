@@ -68,11 +68,11 @@ def descendants(root, proc):
     return seen
 
 
-def sample(root, proc=Path('/proc')):
+def sample(root, proc=Path('/proc'), *, pids=None):
     memory = fields(proc / 'meminfo')
     vm = dict(line.split() for line in (proc / 'vmstat').read_text().splitlines())
     pss = swap_pss = count = missing = 0
-    for pid in descendants(root, proc):
+    for pid in descendants(root, proc) if pids is None else pids:
         try:
             m = fields(proc / str(pid) / 'smaps_rollup')
             if 'Pss' not in m or 'SwapPss' not in m:
@@ -89,12 +89,12 @@ def sample(root, proc=Path('/proc')):
                 pswpin_pages=int(vm['pswpin']), pswpout_pages=int(vm['pswpout']))
 
 
-def gpu_sample(root, proc=Path('/proc')):
+def gpu_sample(root, proc=Path('/proc'), *, pids=None):
     """Keep per-DRM-client counters; do not sum memory across shared clients or with PSS."""
     clients = {}
     unreadable = 0
     unidentifiable = 0
-    for pid in sorted(descendants(root, proc)):
+    for pid in sorted(descendants(root, proc) if pids is None else pids):
         try:
             entries = list((proc / str(pid) / 'fdinfo').iterdir())
         except OSError:
@@ -133,6 +133,48 @@ def gpu_sample(root, proc=Path('/proc')):
             pressure[resource] = None
     return {'clients': list(clients.values()), 'unreadable': unreadable,
             'unidentifiable': unidentifiable, 'system_pressure': pressure}
+
+
+def process_start(pid, proc):
+    """Return Linux process identity for this PID, excluding zombies."""
+    try:
+        # Field 22 (starttime) is at offset 19 after the command field.
+        tail = (proc / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        return None if tail[0] in ('Z', 'X') else int(tail[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
+    """Collect aligned process-tree PSS, DRM counters and host pressure."""
+    identity = process_start(pid, proc)
+    if identity is None:
+        raise ValueError('engine PID is not readable or no longer running')
+    started = time.monotonic()
+    count = 0
+    with output.open('x') as stream:
+        while process_start(pid, proc) == identity:
+            begin = time.monotonic()
+            if begin - started >= seconds:
+                break
+            pids = descendants(pid, proc)
+            memory = sample(pid, proc, pids=pids)
+            gpu = gpu_sample(pid, proc, pids=pids)
+            if process_start(pid, proc) != identity:
+                break  # Never keep a row that spans exit or PID reuse.
+            end = time.monotonic()
+            row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
+                       memory=memory, gpu=gpu)
+            stream.write(json.dumps(row) + '\n')
+            stream.flush()
+            count += 1
+            left = started + seconds - time.monotonic()
+            if left <= 0:
+                break
+            time.sleep(min(interval, left))
+    if not count:
+        raise ValueError('no resource samples collected')
+    return count
 
 
 def frame_stats(values):
@@ -245,22 +287,22 @@ def compare_runs(baseline, candidate):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
-    mem = sub.add_parser('memory', help='sample an existing Linux engine PID and its descendants')
-    mem.add_argument('pid', type=int)
-    mem.add_argument('output', type=Path)
-    mem.add_argument('--seconds', type=float, default=180)
-    mem.add_argument('--interval', type=float, default=1)
+    for name, help_text in (
+        ('memory', 'sample an existing Linux engine PID and its descendants'),
+        ('gpu', 'sample per-client Linux DRM fdinfo and system PSI as JSONL'),
+        ('resources', 'sample RAM, DRM and host pressure together as JSONL'),
+    ):
+        sampler = sub.add_parser(name, help=help_text)
+        sampler.add_argument('pid', type=int)
+        sampler.add_argument('output', type=Path)
+        sampler.add_argument('--seconds', type=float, default=180)
+        sampler.add_argument('--interval', type=float, default=1)
     frames = sub.add_parser('frames', help='one measured native frame duration in ms per line')
     frames.add_argument('input', type=Path)
     present = sub.add_parser('present', help='analyse contiguous native present CSV frame range')
     present.add_argument('input', type=Path)
     present.add_argument('--first', type=int, required=True)
     present.add_argument('--last', type=int, required=True)
-    gpu = sub.add_parser('gpu', help='sample per-client Linux DRM fdinfo and system PSI as JSONL')
-    gpu.add_argument('pid', type=int)
-    gpu.add_argument('output', type=Path)
-    gpu.add_argument('--seconds', type=float, default=180)
-    gpu.add_argument('--interval', type=float, default=1)
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
@@ -295,6 +337,12 @@ def main():
         return
     if args.pid <= 0 or not all(math.isfinite(x) and x > 0 for x in (args.seconds, args.interval)):
         parser.error('positive PID, interval and duration required')
+    if args.mode == 'resources':
+        try:
+            capture_resources(args.pid, args.output, args.seconds, args.interval)
+        except (OSError, ValueError, KeyError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
     if args.mode == 'gpu':
         start = time.monotonic()
         samples = 0

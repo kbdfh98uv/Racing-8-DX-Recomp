@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -82,6 +83,48 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(result['swap_pss_kib'], 40)
             self.assertEqual(result['swap_used_kib'], 300)
             self.assertEqual(result['pswpout_pages'], 9)
+
+    def test_resource_capture_uses_one_tree_per_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            for pid, parent in ((10, 0), (11, 10), (12, 0)):
+                root = proc / str(pid)
+                (root / 'fdinfo').mkdir(parents=True)
+                tail = ' '.join(['S', str(parent)] + ['0'] * 17 + ['123'])
+                (root / 'stat').write_text(f'{pid} (name with (parentheses)) {tail}')
+                (root / 'smaps_rollup').write_text('Pss: 100 kB\nSwapPss: 20 kB\n')
+                (root / 'fdinfo' / '5').write_text(
+                    'drm-driver: i915\ndrm-client-id: 2\ndrm-memory-system: 512 KiB\n')
+            (proc / 'meminfo').write_text('MemAvailable: 4096 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n')
+            (proc / 'vmstat').write_text('pswpin 0\npswpout 0\n')
+            output = proc / 'capture.jsonl'
+            with patch.object(metrics, 'descendants', wraps=metrics.descendants) as scan, \
+                 patch.object(metrics.time, 'monotonic', side_effect=[0, .1, .105, 1.1]):
+                self.assertEqual(metrics.capture_resources(10, output, 1, 1, proc), 1)
+            scan.assert_called_once_with(10, proc)
+            row = json.loads(output.read_text())
+            self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
+            self.assertEqual(row['memory']['pss_kib'], 200)
+            clients = row['gpu']['clients']
+            self.assertEqual(len(clients), 1)
+            self.assertEqual([owner['pid'] for owner in clients[0]['owners']], [10, 11])
+            self.assertEqual(clients[0]['counters']['drm-memory-system'], '512 KiB')
+
+    def test_resource_capture_discards_row_on_pid_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            output = proc / 'capture.jsonl'
+            with patch.object(metrics, 'process_start', side_effect=[23, 23, 24]), \
+                 patch.object(metrics, 'descendants', return_value={10}), \
+                 patch.object(metrics, 'sample', return_value={}), \
+                 patch.object(metrics, 'gpu_sample', return_value={}):
+                with self.assertRaisesRegex(ValueError, 'no resource samples'):
+                    metrics.capture_resources(10, output, 1, 1, proc)
+            self.assertEqual(output.read_text(), '')
+            missing = proc / 'missing.jsonl'
+            with self.assertRaisesRegex(ValueError, 'PID is not readable'):
+                metrics.capture_resources(10, missing, 1, 1, proc)
+            self.assertFalse(missing.exists())
 
     def present_file(self, root, rows):
         file = root / 'present.csv'
