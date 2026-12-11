@@ -62,5 +62,24 @@ int main(){
  uint16_t last;
  std::memcpy(&last,out.data()+out.size()-sizeof(last),sizeof(last));
  assert(last==255);
+ // Check exact uploaded data, unaligned endpoints and unsigned bounds.
+ // All-restart lists must return zero while still copying every restart word.
+ for (unsigned n=0;n<=512;++n) {
+  for (unsigned offset : {0u, 1u, 4u, 15u}) {
+   std::vector<uint8_t> src(std::max(4*n+offset,1u),0xA5), dst(src.size(),0x5A);
+   auto* in=src.data()+offset; auto* output=dst.data()+offset;
+   uint32_t expected=0;
+   for (unsigned i=0;i<n;++i) {
+    const uint32_t word=(i%5==0 || n%5==0) ? UINT32_MAX :
+                        (n%2 ? static_cast<uint32_t>(rng()) | 0x80000000u : rng() & 0xFFFF);
+    std::memcpy(in+4*i,&word,sizeof(word));
+    if(word!=UINT32_MAX)expected=std::max(expected,word);
+   }
+   assert(CopyIndices32(in,output,n)==expected);
+   assert(std::memcmp(in,output,4*n)==0);
+   for (unsigned i=0;i<offset;++i) assert(dst[i]==0x5A);
+   ++tested;
+  }
+ }
  std::cout<<tested<<" equivalence/invalidation cases PASS\n";
 }

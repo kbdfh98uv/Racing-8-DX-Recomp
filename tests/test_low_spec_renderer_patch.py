@@ -787,6 +787,7 @@ int main() {
         assert source.count('ZeroVertexOffset()') == 2
         assert 'GrowIndexScratch(index_scratch, bytes);' in source
         assert 'WidenIndices8(index_data, ring_ptr + *wide, count)' in source
+        assert 'CopyIndices32(index_data, ring_ptr + *raw, count)' in source
         assert 'index_wide' not in source
         # Test the exact helpers with an in-memory bump allocator. No GPU is
         # involved; this checks the reuse, reset, failure and active prefix.
