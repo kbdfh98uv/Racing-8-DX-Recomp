@@ -122,6 +122,9 @@ python3 tools/low-spec-metrics.py timeline run-present.csv run-resources.jsonl -
 
 The command checks process IDs and selects samples whose timestamps fall between the first and last recorded presents (end exclusive). Frame intervals still describe present returns, not display scanout; the first interval may start just before the resource window. The resource report shows the observed samples, not interpolated per-frame values. Old logs remain readable by the separate commands but cannot be paired.
 
+For GPU memory alongside those frame, CPU and RAM measurements, add `--drm-driver i915 --drm-counter drm-resident-memory` if that exact counter appears in your resource log. If there are multiple GPUs, add `--drm-device` with the PCI address shown for the intended client. The report gives sampled median and peak bytes for one stable engine-owned client and rejects missing or ambiguous readings rather than assuming zero. `drm-total-*` counts requested buffers and is not the same as `drm-resident-*`. On integrated graphics do not add either to PSS. [Linux DRM memory counter definitions](https://docs.kernel.org/gpu/drm-usage-stats.html#memory).
+
+
 Compare the same capture-relative gameplay window across at least three independent runs per variant. For 1 s sampling, allow up to 1.5 s between samples (including the boundaries of the window):
 
 ```sh

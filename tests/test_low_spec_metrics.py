@@ -218,6 +218,9 @@ class MetricsTests(unittest.TestCase):
                 row['monotonic_ns'] = 1_500_000_000 + i * 1_000_000_000
                 row['engine_cpu'] = dict(pid=76, start_ticks=100, ticks=100*i, ticks_per_second=100)
                 row['elapsed_s'] += 90  # not the frame timebase
+                row['gpu'] = {'clients': [dict(driver='i915', device='0000:00:02.0', client_id='2',
+                                               owners=[{'pid': 76}],
+                                               counters={'drm-resident-memory': f'{i} MiB'})]}
             def write_resources(rows):
                 resources.write_text(''.join(json.dumps(row) + '\n' for row in rows))
             write_resources(samples)
@@ -227,6 +230,15 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['resources']['peak_pss_kib'], 3003)
             self.assertEqual(report['resources']['engine_cpu_avg_cores'], 1)
             self.assertEqual(report['present']['p99_ms'], 20)
+            drm = ('i915', None, 'drm-resident-memory')
+            report = metrics.timeline(present, resources, 20, 170, 1.2, drm=drm)
+            self.assertEqual(report['resources']['drm_memory']['median_bytes'], 2*1024**2)
+            self.assertEqual(report['resources']['drm_memory']['peak_bytes'], 3*1024**2)
+            changed_client = samples[2]['gpu']['clients'][0] | {'client_id': '4'}
+            different = samples[2] | {'gpu': {'clients': [changed_client]}}
+            write_resources(samples[:2] + [different] + samples[3:])
+            with self.assertRaisesRegex(ValueError, 'DRM client changed'):
+                metrics.timeline(present, resources, 20, 170, 1.2, drm=drm)
             wrong = samples[1] | {'engine_cpu': samples[1]['engine_cpu'] | {'pid': 77}}
             write_resources(samples[:1] + [wrong] + samples[2:])
             with self.assertRaisesRegex(ValueError, 'different engine PIDs'):
@@ -238,6 +250,25 @@ class MetricsTests(unittest.TestCase):
             write_present(frames[:1] + [frames[1][:5] + (start, 76)] + frames[2:])
             with self.assertRaisesRegex(ValueError, 'present timestamp reset'):
                 metrics.timeline(present, resources, 20, 170, 1.2)
+
+    def test_gpu_memory_uses_one_engine_client_and_normalizes_units(self):
+        engine = dict(driver='i915', device='0000:00:02.0', client_id='7',
+                      owners=[{'pid': 76, 'fd': '3'}, {'pid': 76, 'fd': '5'}],
+                      counters={'drm-resident-memory': '1024 KiB', 'drm-total-memory': '2 MiB'})
+        other = engine | {'device': '0000:00:03.0', 'client_id': '8'}
+        row = {'engine_cpu': {'pid': 76}, 'gpu': {'clients': [engine, other]}}
+        with self.assertRaisesRegex(ValueError, 'found 2'):
+            metrics.drm_memory_sample(row, 'i915', None, 'drm-resident-memory')
+        key, size = metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-resident-memory')
+        self.assertEqual((key, size), ((engine['device'], '7'), 1024**2))
+        self.assertEqual(metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-total-memory')[1], 2*1024**2)
+        engine['counters']['drm-resident-memory'] = '0'
+        self.assertEqual(metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-resident-memory')[1], 0)
+        engine['counters']['drm-resident-memory'] = '10 ms'
+        with self.assertRaisesRegex(ValueError, 'invalid units'):
+            metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-resident-memory')
+        with self.assertRaisesRegex(ValueError, 'did not report'):
+            metrics.drm_memory_sample(row, 'i915', engine['device'], 'drm-shared-memory')
 
     def present_file(self, root, rows):
         file = root / 'present.csv'

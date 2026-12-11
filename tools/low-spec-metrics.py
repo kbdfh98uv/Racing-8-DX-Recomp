@@ -305,7 +305,31 @@ def compare_runs(baseline, candidate):
             'm3_certified': False, 'note': 'Queue pacing only; verify matched conditions, clock and fidelity separately.'}
 
 
-def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None):
+def drm_memory_sample(row, driver, device, counter):
+    """Read one engine-owned DRM client without adding any shared buffers twice."""
+    if not counter.startswith(('drm-total-', 'drm-resident-', 'drm-active-',
+                               'drm-shared-', 'drm-purgeable-', 'drm-memory-')):
+        raise ValueError('select a DRM memory counter, such as drm-resident-memory')
+    pid = row['engine_cpu']['pid']
+    clients = [client for client in row['gpu']['clients']
+               if client['driver'] == driver and (device is None or client['device'] == device)
+               and any(owner['pid'] == pid for owner in client['owners'])]
+    if len(clients) != 1:
+        raise ValueError(f'expected one engine-owned {driver} DRM client; found {len(clients)}')
+    client = clients[0]
+    raw = client['counters'].get(counter)
+    if not isinstance(raw, str):
+        raise ValueError(f'DRM client did not report {counter}')
+    parts = raw.split()
+    units = {'KiB': 1024, 'MiB': 1024**2}
+    if len(parts) not in (1, 2) or not parts[0].isascii() or not parts[0].isdigit() \
+            or (len(parts) == 2 and parts[1] not in units):
+        raise ValueError(f'invalid units or value for {counter}')
+    size = int(parts[0]) * (units[parts[1]] if len(parts) == 2 else 1)
+    return (client['device'], client['client_id']), size
+
+
+def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, drm=None):
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
@@ -313,6 +337,8 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None):
     previous, covered_until = None, start
     cpu_identity = None
     first_cpu = last_cpu = None
+    drm_identity = None
+    drm_bytes = []
     with path.open() as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -359,6 +385,13 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None):
                     elif cpu_identity != process or ticks < last_cpu[1]:
                         raise ValueError('engine CPU counters reset or process changed')
                     last_cpu = (t, ticks)
+                if drm is not None:
+                    identity, size = drm_memory_sample(row, *drm)
+                    if drm_identity is None:
+                        drm_identity = identity
+                    elif drm_identity != identity:
+                        raise ValueError('DRM client changed inside the frame window')
+                    drm_bytes.append(size)
                 covered_until = t
             except (TypeError, ValueError, KeyError) as exc:
                 raise ValueError(f'{path}:{line_number}: {exc}') from exc
@@ -370,10 +403,14 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None):
         span = last_cpu[0] - first_cpu[0]
         result['engine_cpu_avg_cores'] = (last_cpu[1] - first_cpu[1]) / cpu_identity[2] / span
         result['engine_cpu_sampled_s'] = span
+    if drm is not None:
+        result['drm_memory'] = dict(driver=drm[0], device=drm_identity[0], client_id=drm_identity[1],
+                                    counter=drm[2], median_bytes=statistics.median(drm_bytes),
+                                    peak_bytes=max(drm_bytes))
     return result
 
 
-def timeline(present, resources, first, last, max_gap):
+def timeline(present, resources, first, last, max_gap, *, drm=None):
     """Pair queue pacing and resources from one Linux process and capture."""
     frames = present_stats(present, first, last, clock=True)
     begin, end = frames['first_monotonic_ns'], frames['last_monotonic_ns']
@@ -382,7 +419,7 @@ def timeline(present, resources, first, last, max_gap):
         raise ValueError('need more than one frame and at least three resource samples in the selected window')
     # Sample intervals are much slower than individual presents. Do not label
     # samples as per-frame or infer values between observations.
-    usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin))
+    usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin), drm=drm)
     return dict(present=frames, resources=usage, resource_window_s=span,
                 note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames.')
 
@@ -440,6 +477,9 @@ def main():
     paired.add_argument('--first', type=int, required=True)
     paired.add_argument('--last', type=int, required=True)
     paired.add_argument('--max-gap', type=float, required=True)
+    paired.add_argument('--drm-driver', help='select GPU memory for one DRM client (e.g. i915)')
+    paired.add_argument('--drm-counter', help='exact reported memory field (e.g. drm-resident-memory)')
+    paired.add_argument('--drm-device', help='optional DRM PCI device address from the resource log')
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
@@ -479,8 +519,11 @@ def main():
             parser.exit(1, f'{exc}\n')
         return
     if args.mode == 'timeline':
+        if bool(args.drm_driver) != bool(args.drm_counter) or (args.drm_device and not args.drm_driver):
+            paired.error('specify --drm-driver and --drm-counter together')
+        drm = (args.drm_driver, args.drm_device, args.drm_counter) if args.drm_driver else None
         try:
-            data = timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap)
+            data = timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap, drm=drm)
             print(json.dumps(data, indent=2))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.exit(1, f'{exc}\n')
