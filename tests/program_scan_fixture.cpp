@@ -49,6 +49,7 @@ struct Renderer {
     int speculation_misses = 0, program_failures = 0;
     size_t speculation_checks = 0, destroys = 0;
     std::vector<std::pair<u64, u64>> builds;
+    std::vector<TextureTable> build_tables;
     std::vector<u32> prefetched;
     bool SpeculationHolds(const ProgramEntry& e, const std::vector<u64>&, const TextureTable& textures) {
         ++speculation_checks;
@@ -64,6 +65,7 @@ struct Renderer {
     }
     ProgramEntry BuildProgram(const std::vector<u64>& code, const TextureTable& textures) {
         builds.emplace_back(code.at(0), textures[0][0]);
+        build_tables.push_back(textures);
         return {false, code[0] != 4, textures[0][0]};
     }
 /* EXACT_ID_SET */
@@ -108,4 +110,28 @@ int main() {
     const std::vector<Command> one{Bind(2), draw, draw, draw};
     single.PrebuildPrograms(MakeFrame(one));
     assert(single.builds.empty() && single.programs.empty());
+
+    if (parallel) {
+        Renderer batch;
+        std::vector<Command> work;
+        std::vector<Renderer::TextureTable> expected;
+        Renderer::TextureTable current{};
+        // Shared snapshots, duplicate rebinding, and changes in the final
+        // texture slot. Subsequent writes must never change earlier jobs.
+        for (u64 id = 10; id < 270; ++id) {
+            if (id % 13 == 0) current[5][31] = id;
+            work.push_back({Op::BindTexture, 5, 31, current[5][31], {}});
+            work.push_back(Bind(id));
+            work.push_back(draw);
+            expected.push_back(current);
+            if (id % 7 == 0) {
+                work.push_back(Texture(id));
+                work.push_back(draw);
+                current[0][0] = id;
+            }
+        }
+        batch.PrebuildPrograms(MakeFrame(work));
+        assert(batch.build_tables == expected);
+        for (u64 i = 0; i < expected.size(); ++i) assert(batch.builds[i].first == i + 10);
+    }
 }

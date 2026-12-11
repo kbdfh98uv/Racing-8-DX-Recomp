@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3947,7 +3947,8 @@
+         // Entries aren't published until after the walk, so subsequent
+         // draws with the same binding don't need another program lookup.
+         bool program_checked = false;
+-        std::vector<std::pair<std::vector<u64>, TextureTable>> jobs;
++        std::vector<std::pair<std::vector<u64>, size_t>> jobs;
++        std::vector<TextureTable> texture_snapshots;
+         std::set<std::vector<u64>> queued;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+         TextureIdSet seen_ids;
+@@ -3984,7 +3985,12 @@
+                     }
+                 }
+                 if (it == programs.end() && queued.insert(bound).second) {
+-                    jobs.emplace_back(bound, textures);
++                    // A burst often compiles several programs under the
++                    // same texture bindings. Compare only on a new job,
++                    // not on every binding change in a warm frame.
++                    if (texture_snapshots.empty() || texture_snapshots.back() != textures)
++                        texture_snapshots.push_back(textures);
++                    jobs.emplace_back(bound, texture_snapshots.size() - 1);
+                 }
+                 break;
+             }
+@@ -4006,7 +4012,7 @@
+             std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
+         std::vector<ProgramEntry> results(jobs.size());
+         LowSpec::RunJobs(jobs.size(), workers, [&](size_t i) {
+-            results[i] = BuildProgram(jobs[i].first, jobs[i].second);
++            results[i] = BuildProgram(jobs[i].first, texture_snapshots[jobs[i].second]);
+         });
+         for (size_t i = 0; i < jobs.size(); ++i) {
+             if (!results[i].ok) ++program_failures;
