@@ -103,7 +103,25 @@ template <class Page>
     return PageResult::Done;
 }
 
-// Read the entire source into an uninitialized scratch allocation before
+namespace Detail {
+constexpr std::size_t SnapshotStackLimit = 512;
+
+// Keep the scratch stack frame out of large copies.
+template <class Read, class Write>
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+[[gnu::noinline]]
+#endif
+inline bool CopySmallSnapshot(std::size_t n, Read& read, Write& write) {
+    std::uint8_t scratch[SnapshotStackLimit];
+    if (!read(scratch, n)) return false;
+    write(scratch, n);
+    return true;
+}
+} // namespace Detail
+
+// Read the entire source into uninitialized scratch storage before
 // touching the destination. Preserve the existing snapshot semantics for
 // fragmented and aliased mappings, without zeroing bytes about to be written.
 // The read callback must initialize all n bytes and report success; no write
@@ -112,6 +130,9 @@ template <class Read, class Write>
 [[nodiscard]] inline bool CopySnapshot(std::size_t n, Read&& read, Write&& write) {
     if (!n) return true;
     if (n > static_cast<std::size_t>(PTRDIFF_MAX)) return false;
+    // Overlaps straddling a page can be small. Avoid the allocator for
+    // those copies without retaining a per-thread buffer.
+    if (n <= Detail::SnapshotStackLimit) return Detail::CopySmallSnapshot(n, read, write);
     std::unique_ptr<std::uint8_t[]> scratch;
     try {
         scratch = std::make_unique_for_overwrite<std::uint8_t[]>(n);

@@ -89,14 +89,39 @@ void TestSnapshot() {
         });
         assert(ok && memory==expected);
     }
+    // Exhaust small sizes across overlapping page boundaries, including
+    // both sides of the stack/heap cutoff.
+    for (std::size_t n=1; n<=768; ++n) {
+        for (const bool reverse : {false, true}) {
+            for (std::size_t i=0; i<8192; ++i) memory[i]=static_cast<uint8_t>(i*19+i/113);
+            expected=memory;
+            const std::size_t start=4096-n/2;
+            const std::size_t src=start+(reverse?1:0), dst=start+(reverse?0:1);
+            std::memmove(expected.data()+dst,expected.data()+src,n);
+            assert(CopySnapshot(n,[&](uint8_t* scratch,std::size_t size) {
+                std::memcpy(scratch,memory.data()+src,size);
+                // Nested reads must not touch the outer snapshot.
+                const auto read_inner=[](uint8_t* p,std::size_t) { p[0]=0x19; return true; };
+                const auto write_inner=[&](const uint8_t* p,std::size_t) {
+                    assert(p!=scratch && p[0]==0x19);
+                };
+                assert(CopySnapshot(1,read_inner,write_inner));
+                return true;
+            },[&](const uint8_t* scratch,std::size_t size) {
+                std::memcpy(memory.data()+dst,scratch,size);
+            }));
+            assert(memory==expected);
+        }
+    }
     bool wrote=false;
     auto write=[&](const uint8_t*,std::size_t){wrote=true;};
-    assert(!CopySnapshot(4096,[](uint8_t* p,std::size_t){p[0]=1;return false;},write));
+    for (const std::size_t n : {16u,512u,513u,4096u})
+        assert(!CopySnapshot(n,[](uint8_t* p,std::size_t){p[0]=1;return false;},write));
     assert(!wrote);
     assert(!CopySnapshot(SIZE_MAX,[](uint8_t*,std::size_t){assert(false);return false;},write));
     assert(CopySnapshot(0,[](uint8_t*,std::size_t){assert(false);return false;},write));
     assert(!wrote);
-    std::puts("2048 snapshot overlap/fragment cases plus no-write failure paths passed");
+    std::puts("3584 snapshot overlap/fragment cases plus no-write failure paths passed");
 }
 
 int main() {
