@@ -4,6 +4,9 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <bit>
+#include <memory>
+#include <utility>
 #include <cstdint>
 #include <cstring>
 #include <shared_mutex>
@@ -39,6 +42,26 @@ struct State {
 
 /* PATCHED_GPU_READER */
 
+namespace Core::NvnHost {
+State* state = nullptr;
+bool ReadGpuMemory(u64 address, void* out, size_t size) {
+    return ReadGpu(*state, address, out, size);
+}
+}
+
+struct TextureCheck {
+    size_t tex_check_bytes = 0;
+    /* CHECK_SCRATCH_MEMBERS */
+    std::vector<u8> Read(u64 address,size_t size) {
+        struct Texture { u64 gpu_address; size_t guest_size; };
+        const std::pair<int,Texture> texture{0,{address,size}};
+        const auto* it = &texture;
+        /* CHECK_SCRATCH_READ */
+        return {now,now + check_bytes};
+    }
+};
+
+
 int main() {
     Core::System system;
     State s;
@@ -55,6 +78,18 @@ int main() {
     const std::array<u8, 8> failed_first{0, 0, 0, 0, 13, 14, 15, 16};
     assert(std::equal(failed_first.begin(), failed_first.end(), dest.begin() + 1));
     assert(dest.front() == 0xaa && dest[9] == 0xaa);
+    Core::NvnHost::state = &s;
+    TextureCheck check;
+    assert(check.Read(0x4000,16)==std::vector<u8>(expected.begin()+1,expected.end()-1));
+    const auto* initial = check.tex_check_scratch.get();
+    assert(check.Read(0x4008,3)==std::vector<u8>({13,14,15}));
+    assert(check.Read(0x4004,8)==std::vector<u8>(failed_first.begin(),failed_first.end()));
+    assert(check.tex_check_scratch.get()==initial && check.tex_check_capacity==16);
+    const auto expanded = check.Read(0x4000,130);
+    assert(std::equal(expected.begin()+1,expected.end()-1,expanded.begin()));
+    assert(std::all_of(expanded.begin()+16,expanded.end(),[](u8 x){return !x;}));
+    assert(check.tex_check_capacity==256 && check.tex_check_bytes==157);
+
     for (int i = 0; i < 2; ++i) {
         dest.fill(0xaa);
         // Unmapped (non-null system), then mapped (null system).

@@ -59,6 +59,32 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  vb_buffers.push_back(ring);
                  vb_offsets.push_back(*zeros);
                  continue;
+@@ -5489,11 +5489,20 @@
+         if (it->second.ok && it->second.guest_size <= (4u << 20) && it->second.checked_frame != frames &&
+             check_now) {
+             it->second.checked_frame = frames;
+-            auto& now = tex_check_scratch; // kept between checks: no allocation and zero-fill per texture
+-            now.resize(it->second.guest_size);
+-            Core::NvnHost::ReadGpuMemory(it->second.gpu_address, now.data(), now.size());
+-            tex_check_bytes += now.size();
+-            if (HashBytes(now.data(), now.size()) == it->second.content_hash) {
++            // The reader writes the full prefix (including zero-filling
++            // holes). Keep uninitialized scratch, not the previous contents.
++            const size_t check_bytes = it->second.guest_size;
++            if (check_bytes > tex_check_capacity) {
++                // Bounded by the 4 MiB check limit above; never resize an
++                // existing allocation or copy bytes from the previous check.
++                const size_t next_capacity = std::bit_ceil(check_bytes);
++                tex_check_scratch = std::make_unique_for_overwrite<u8[]>(next_capacity);
++                tex_check_capacity = next_capacity;
++            }
++            auto* const now = tex_check_scratch.get();
++            Core::NvnHost::ReadGpuMemory(it->second.gpu_address, now, check_bytes);
++            tex_check_bytes += check_bytes;
++            if (HashBytes(now, check_bytes) == it->second.content_hash) {
+                 ++it->second.unchanged;
+             } else {
+                 SampledTexture fresh = UploadTexture(tic);
 @@ -9377,8 +9395,9 @@
          vk.vkResetFences(device, 1, &fence);
          DestroyRetired(); // what was replaced while the frame before the last was recorded: no frame on the GPU can use it
@@ -81,3 +107,12 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      bool jitter_enabled = false; ///< KARTRECOMP_JITTER
      UpscalerHost upscaler;       ///< KARTRECOMP_UPSCALER or the overlay's choice (see upscaler.h)
      // In-game overlay menu (F10 / L3+R3): model in overlay_menu.h, drawn after the final blit.
+@@ -10693,6 +10693,7 @@
+     u64 textures_native = 0, textures_dummy = 0, ring_overflows = 0, unmapped_reads = 0;
+     u64 textures_refreshed = 0;
+     u64 tex_check_bytes = 0;             ///< guest bytes re-read for the texture check (log: per frame)
+-    std::vector<u8> tex_check_scratch;
++    std::unique_ptr<u8[]> tex_check_scratch;
++    size_t tex_check_capacity = 0;
+     u64 textures_uploaded = 0, textures_created = 0, textures_unsupported = 0, texture_view_mismatch = 0;
+ };

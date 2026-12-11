@@ -496,8 +496,14 @@ int main() {
         reader_end = second.index('\n+}', reader_begin) + 3
         reader = '\n'.join(line[1:] for line in second[reader_begin:reader_end].splitlines())
         reader_test = root / 'gpu_reader.cpp'
-        reader_test.write_text((ROOT / 'tests/texture_input_fixture.cpp').read_text().replace(
-            '/* PATCHED_GPU_READER */', reader))
+        tc_start = source.index('            const size_t check_bytes = it->second.guest_size;')
+        tc_end = source.index('            if (HashBytes(now, check_bytes)', tc_start)
+        scratch_begin = source.index('    std::unique_ptr<u8[]> tex_check_scratch;')
+        scratch_end = source.index('    u64 textures_uploaded', scratch_begin)
+        reader_fixture = (ROOT / 'tests/texture_input_fixture.cpp').read_text()
+        reader_test.write_text(reader_fixture.replace('/* PATCHED_GPU_READER */', reader)
+                               .replace('/* CHECK_SCRATCH_MEMBERS */', source[scratch_begin:scratch_end])
+                               .replace('/* CHECK_SCRATCH_READ */', source[tc_start:tc_end]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-pthread', str(reader_test), '-o', str(root / 'gpu_reader_test')], check=True)
         subprocess.run([str(root / 'gpu_reader_test')], check=True)
