@@ -1087,6 +1087,18 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(query_test), '-o', str(root / 'texture_query_test')], check=True)
         subprocess.run([str(root / 'texture_query_test')], check=True)
+        begin = source.index('        constexpr size_t inline_count = 6;')
+        end = source.index('        VkPipelineVertexInputStateCreateInfo vis', begin)
+        use = source.index('        gpci.stageCount = static_cast<u32>(stage_count);', end)
+        use_end = source.index('        gpci.pVertexInputState', use)
+        pipeline_stages_fixture = (ROOT / 'tests/pipeline_stages_fixture.cpp').read_text()
+        pipeline_stages_test = root / 'pipeline_stages_test.cpp'
+        pipeline_stages_test.write_text(pipeline_stages_fixture.replace('/* EXACT_PIPELINE_STAGE_BUILD */', source[begin:end])
+                                       .replace('/* EXACT_PIPELINE_STAGE_USE */', source[use:use_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-Wno-missing-field-initializers', str(pipeline_stages_test),
+                        '-o', str(root / 'pipeline_stages_test')], check=True)
+        subprocess.run([str(root / 'pipeline_stages_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source

@@ -1,11 +1,10 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -3082,7 +3082,28 @@
+@@ -3086,6 +3086,27 @@
          u32 depth_layer = 0;
      };
- 
--    /// Render targets of a SetRenderTargets into the draw state (images created
+
 +    // The pipeline compiler and its recorder need only these fields. Keep
 +    // independent snapshots for queued jobs without copying guest bindings.
 +    struct PipelineState {
@@ -27,26 +26,19 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +              depth(st.depth) {}
 +    };
 +
-+    /// Render targets of a SetRenderTargets into the draw state (images created
+     /// Render targets of a SetRenderTargets into the draw state (images created
      /// on first use). Shared by the frame and its pipeline pre-pass.
      void ApplyRenderTargets(DrawState& st, const Command& c, bool report) {
-         st.colors.clear();
-@@ -3518,10 +3539,10 @@
-     void PrebuildPipelines(const Frame& frame) {
+@@ -3523,7 +3544,7 @@
          struct Job {
              std::string key;
--            const ProgramEntry* prog;
+             const ProgramEntry* prog;
 -            DrawState st;
--            VkPrimitiveTopology topology;
--            std::vector<VkVertexInputAttributeDescription> attrs;
-+            const ProgramEntry* prog;
 +            PipelineState st;
-+            VkPrimitiveTopology topology;
-+            std::vector<VkVertexInputAttributeDescription> attrs;
+             VkPrimitiveTopology topology;
+             std::vector<VkVertexInputAttributeDescription> attrs;
              std::vector<VkVertexInputBindingDescription> binds;
-         };
-         std::vector<Job> jobs;
-@@ -3578,7 +3599,7 @@
+@@ -3582,7 +3603,7 @@
                  if (pipelines.contains(key) || !queued.insert(key).second) break;
                  // Only misses own vertex descriptions. Stream indices are needed
                  // for Draw's buffer binding, not for pipeline creation.
@@ -55,17 +47,17 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  break;
              }
              default: break;
-@@ -4191,7 +4212,8 @@
+@@ -4195,7 +4216,8 @@
          return true;
      }
- 
+
 -    static bool IsShadowMapPass(const DrawState& st) {
 +    template <class State>
 +    static bool IsShadowMapPass(const State& st) {
          static const bool unflip = [] {
              const char* t = std::getenv("KARTRECOMP_NATIVE_SIMPLE");
              return t && std::strstr(t, "smunflip");
-@@ -4254,7 +4276,8 @@
+@@ -4260,7 +4282,8 @@
      ///   pg <polygon & 7 hex> po <polygon_offset & 4 hex> dc <depth_clamp 0|1> sm <IsShadowMapPass 0|1>
      /// A stage of unknown size reads "<stage> 0 -". The state is the draw's, also for motion (CreatePipeline then ignores
      /// depth and colors). Each line is flushed: a crash keeps the lines before it.
@@ -75,7 +67,9 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                                 const std::vector<VkVertexInputAttributeDescription>& attrs,
                                 const std::vector<VkVertexInputBindingDescription>& binds, bool motion) {
          std::string line = fmt::format("P {} topo {} uint {:x} st {}", motion ? 1 : 0, static_cast<int>(topology),
-@@ -4281,5 +4304,10 @@
+@@ -4284,6 +4307,11 @@
+         }
+         line += fmt::format(" pg {:x} po {:x} dc {} sm {}\n", st.polygon & 7, st.polygon_offset & 4, st.depth_clamp ? 1 : 0,
                              IsShadowMapPass(st) ? 1 : 0);
 +        WritePipelineRecord(line);
 +    }
@@ -85,8 +79,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          static std::mutex m;
          static std::unordered_set<std::string> seen;
          static std::ofstream out;
-         std::scoped_lock lock{m};
-@@ -4296,7 +4324,8 @@
+@@ -4302,13 +4330,22 @@
      /// Thread-safe: reads only its arguments and the (thread-safe) device.
      /// motion: the per-object motion variant (the vertex stage with its position captured, the object-motion fragment shader,
      /// no attachments, no depth test or blending; same vertex input, culling and depth bias, so the same pixels and depths).
@@ -96,3 +89,39 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                                const std::vector<VkVertexInputAttributeDescription>& attrs,
                                const std::vector<VkVertexInputBindingDescription>& binds, bool motion = false) const {
          if (!RecordPipelinesPath().empty()) RecordPipeline(prog, st, topology, attrs, binds, motion);
+         const VkFormat depth_format = motion ? VK_FORMAT_UNDEFINED : st.depth ? st.depth->info.format : VK_FORMAT_UNDEFINED;
+-        std::vector<VkPipelineShaderStageCreateInfo> stages;
+-        stages.reserve(prog.stages.size());
++        // The driver consumes these synchronously. Keep ordinary pipelines off the heap
++        // without restricting longer stage lists beyond the existing validation below.
++        constexpr size_t inline_count = 6;
++        std::array<VkPipelineShaderStageCreateInfo, inline_count> inline_stages;
++        const size_t stage_count = prog.stages.size();
++        std::unique_ptr<VkPipelineShaderStageCreateInfo[]> stage_overflow;
++        if (stage_count > inline_count)
++            stage_overflow = std::make_unique_for_overwrite<VkPipelineShaderStageCreateInfo[]>(stage_count);
++        auto* const stages = stage_overflow ? stage_overflow.get() : inline_stages.data();
++        size_t stage_index = 0;
+         for (const auto& s : prog.stages) {
+             // No tessellation state is set up (and no patch topology is mapped): such a pipeline would be invalid.
+             if (s.stage == Shader::Stage::TessellationControl || s.stage == Shader::Stage::TessellationEval || !s.module) return VK_NULL_HANDLE;
+@@ -4317,7 +4354,7 @@
+             ssci.module = s.module;
+             if (motion) ssci.module = s.stage == Shader::Stage::Fragment ? objmv_fs : s.module_xfb;
+             ssci.pName = "main";
+-            stages.push_back(ssci);
++            stages[stage_index++] = ssci;
+         }
+         VkPipelineVertexInputStateCreateInfo vis{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+         vis.vertexBindingDescriptionCount = static_cast<u32>(binds.size());
+@@ -4398,8 +4435,8 @@
+             depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? depth_format : VK_FORMAT_UNDEFINED;
+         VkGraphicsPipelineCreateInfo gpci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+         gpci.pNext = &prci;
+-        gpci.stageCount = static_cast<u32>(stages.size());
+-        gpci.pStages = stages.data();
++        gpci.stageCount = static_cast<u32>(stage_count);
++        gpci.pStages = stage_count ? stages : nullptr;
+         gpci.pVertexInputState = &vis;
+         gpci.pInputAssemblyState = &ias;
+         gpci.pViewportState = &vps;
