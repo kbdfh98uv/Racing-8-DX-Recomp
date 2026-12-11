@@ -246,6 +246,48 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['runs']['baseline'][0]['resource_samples'], 8)
             self.assertEqual(report['runs']['candidate'][0]['resource_samples'], 6)
 
+    def test_compare_timeline_cli_accepts_independent_replay_marker_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [self.matched_capture(root, i, fast=i >= 3) for i in range(6)]
+            ranges = [(20, 130), (30, 140), (45, 155), (31, 170), (38, 177), (51, 190)]
+            cmd = [sys.executable, str(script), 'compare-timeline', '--max-gap', '.75']
+            for i, ((present, resources), (first, last)) in enumerate(zip(paths, ranges)):
+                # A spike outside the marker range must not enter the pacing report.
+                rows = present.read_text().splitlines()
+                cells = rows[1].split(',')
+                cells[1] = '550'
+                rows[1] = ','.join(cells)
+                present.write_text('\n'.join(rows) + '\n')
+                flag = '--candidate-window' if i >= 3 else '--baseline-window'
+                cmd += [flag, str(present), str(resources), str(first), str(last)]
+            report = json.loads(subprocess.check_output(cmd, text=True))
+            self.assertNotIn('frame_range', report)
+            runs = report['runs']['baseline'] + report['runs']['candidate']
+            self.assertEqual([r['frame_range'] for r in runs], [list(row) for row in ranges])
+            self.assertEqual([r['frame_count'] for r in runs], [111]*3 + [140]*3)
+            self.assertEqual(report['pacing']['metrics']['worst_ms']['baseline_median'], 20)
+            self.assertEqual(report['pacing']['metrics']['p99_ms']['candidate_median'], 16)
+            self.assertEqual(report['resources']['peak_pss_kib']['delta_kib'], -1000)
+            self.assertFalse(report['pacing']['m3_certified'])
+            mixed = subprocess.run(cmd + ['--first', '20', '--last', '130'], capture_output=True, text=True)
+            self.assertNotEqual(mixed.returncode, 0)
+            self.assertIn('without a shared range', mixed.stderr)
+
+    def test_compare_timeline_windows_refuses_one_session_copied_with_new_bounds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [(*self.matched_capture(root, i, fast=False), 10, 110) for i in range(3)]
+            b = [(*self.matched_capture(root, i, fast=True), 30, 160) for i in range(3, 5)]
+            clone = (root/'copy.csv', root/'copy.jsonl')
+            for dest, source in zip(clone, a[0][:2]):
+                dest.write_bytes(source.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'duplicate present windows or engine sessions'):
+                metrics.compare_timeline_windows(a, b + [(*clone, 111, 210)], .75)
+            invalid = (*self.matched_capture(root, 5, fast=True), 211, 220)
+            with self.assertRaisesRegex(ValueError, 'incomplete native frame range'):
+                metrics.compare_timeline_windows(a, b + [invalid], .75)
+
     def test_compare_timeline_refuses_reused_runs_wrong_pid_overflow_and_changed_gpu(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

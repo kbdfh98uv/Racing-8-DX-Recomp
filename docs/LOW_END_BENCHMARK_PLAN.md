@@ -178,3 +178,30 @@ entry, the first seconds of frame pacing, and any change in when textures
 appear. The time budget is checked between batches, so smaller batches can
 change which textures are ready in a particular frame. Do not treat a memory
 gain as a win if it causes visible regressions or worse stutter.
+
+For the first seconds at course entry, start both captures before the marker.
+Use the same sampling cadence in every run: for example, `250 ms`
+(`--interval 0.25`, `--max-gap 0.45`) if the sampler's `sample_ms` cost
+stays small. A window needs at least three complete samples. Do not compare a
+faster-sampled peak to a slower-sampled one.
+
+If the same two replay markers land on different native present IDs, use a
+separate inclusive frame range per run. Replace these example IDs with the
+observed ones for the same gameplay start and end markers. Run a separate
+comparison for later steady racing; do not average it into course entry.
+
+```sh
+python3 tools/low-spec-metrics.py compare-timeline --max-gap 0.45 \
+  --baseline-window base-1.csv base-1.jsonl 125 340 \
+  --baseline-window base-2.csv base-2.jsonl 130 345 \
+  --baseline-window base-3.csv base-3.jsonl 128 341 \
+  --candidate-window opt-1.csv opt-1.jsonl 144 391 \
+  --candidate-window opt-2.csv opt-2.jsonl 140 386 \
+  --candidate-window opt-3.csv opt-3.jsonl 145 392
+```
+
+Do not combine these options with the single shared range. The report records
+each run's selected range, frame count and sampling coverage. Different frame
+counts are normal when pacing differs; manually verify that they represent the
+same gameplay, compare runs from the same host and boot, and check texture
+visibility independently.
