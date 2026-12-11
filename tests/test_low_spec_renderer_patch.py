@@ -1099,6 +1099,25 @@ int main() {
                         '-Werror', '-Wno-missing-field-initializers', str(pipeline_stages_test),
                         '-o', str(root / 'pipeline_stages_test')], check=True)
         subprocess.run([str(root / 'pipeline_stages_test')], check=True)
+        begin = source.index('struct SampledTexture {')
+        end = source.index('\n};', source.index('struct RetiredTexture {', begin)) + len('\n};')
+        retire = source.index('    void RetireTexture(')
+        retire_end = source.index('\n    }', retire) + len('\n    }')
+        destroy = source.index('    void DestroyRetired(')
+        destroy_end = source.index('\n    }', destroy) + len('\n    }')
+        replace = source.rindex('                if (fresh.ok) {', 0, source.index('it->second = std::move(fresh)'))
+        replace_end = source.index('\n                }', replace) + len('\n                }')
+        assert source.count('RetireTexture(std::move(it->second));') == 2
+        assert source.count('sampled.emplace(key, std::move(tex))') == 2
+        retire_fixture = (ROOT / 'tests/texture_retirement_fixture.cpp').read_text()
+        retire_test = root / 'texture_retirement_test.cpp'
+        retire_test.write_text(retire_fixture.replace('/* EXACT_SAMPLED_TEXTURE */', source[begin:end])
+                               .replace('/* EXACT_RETIRE_TEXTURE */', source[retire:retire_end])
+                               .replace('/* EXACT_DESTROY_RETIRED */', source[destroy:destroy_end])
+                               .replace('/* EXACT_REPLACE_TEXTURE */', source[replace:replace_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(retire_test), '-o', str(root / 'texture_retirement_test')], check=True)
+        subprocess.run([str(root / 'texture_retirement_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source

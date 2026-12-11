@@ -1,30 +1,67 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -5554,52 +5554,55 @@
-     std::optional<VkBuffer> CreateStaging(const void* data, u64 size) {
-         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-         bci.size = size;
-         bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-         VkBuffer buffer = VK_NULL_HANDLE;
-         if (vk.vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) {
-             return std::nullopt;
+@@ -865,6 +865,13 @@
+     u32 unchanged = 0; ///< checks in a row that found the same bytes (the check interval backs off, up to 4x)
+     u64 last_used = 0; ///< frame number; long-unused textures are evicted
+     u64 bytes = 0;     ///< device memory held
++};
++
++// Retire only Vulkan handles, not decoded texture metadata.
++struct RetiredTexture {
++    VkImage image = VK_NULL_HANDLE;
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    std::map<int, VkImageView> views;
+ };
+
+ u64 HashBytes(const u8* data, size_t size) {
+@@ -2957,7 +2964,7 @@
+
+     /// Queues an image's old storage for destruction after the frame that may still use it.
+     void TextureCopyRetire(const Image& old) {
+-        SampledTexture t;
++        RetiredTexture t;
+         t.image = old.image;
+         t.memory = old.memory;
+         int fake = 1000;
+@@ -5732,11 +5739,11 @@
+             SampledTexture tex = UploadTexture(tic);
+             if (!tex.ok && tex.format == VK_FORMAT_UNDEFINED) {
+                 // Unsupported format: remember, so it is not retried every draw.
+-                it = sampled.emplace(key, tex).first;
++                it = sampled.emplace(key, std::move(tex)).first;
+             } else if (!tex.ok) {
+                 return VK_NULL_HANDLE; // ring full this frame: retry next frame
+             } else {
+-                it = sampled.emplace(key, tex).first;
++                it = sampled.emplace(key, std::move(tex)).first;
+             }
          }
-         VkMemoryRequirements req;
-         vk.vkGetBufferMemoryRequirements(device, buffer, &req);
-         const auto type = FindMemory(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-         mai.allocationSize = req.size;
-         mai.memoryTypeIndex = type.value_or(0);
-         VkDeviceMemory memory = VK_NULL_HANDLE;
-         if (!type || vk.vkAllocateMemory(device, &mai, nullptr, &memory) != VK_SUCCESS) {
-             vk.vkDestroyBuffer(device, buffer, nullptr);
-             return std::nullopt;
-         }
-         if (vk.vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS) {
-             vk.vkDestroyBuffer(device, buffer, nullptr);
-             vk.vkFreeMemory(device, memory, nullptr);
+         Profile::Scope ps_tex{prof, Profile::TexCheck};
+@@ -5775,8 +5782,8 @@
+             } else {
+                 SampledTexture fresh = UploadTexture(tic);
+                 if (fresh.ok) {
+-                    RetireTexture(it->second);
+-                    it->second = fresh;
++                    RetireTexture(std::move(it->second));
++                    it->second = std::move(fresh);
+                     ++textures_refreshed;
+                 }
+             }
+@@ -5822,8 +5829,9 @@
+     }
+
+     /// Destroys a replaced texture once the GPU is done with the frame using it.
+-    void RetireTexture(SampledTexture& t) {
+-        retired.push_back(t);
++    void RetireTexture(SampledTexture&& t) {
++        // Transfer cached view nodes; both callers discard the source.
++        retired.emplace_back(t.image, t.memory, std::move(t.views));
+     }
+
+     /// A one-off host-visible buffer holding `size` bytes of `data`, freed by
+@@ -5854,7 +5862,9 @@
              return std::nullopt;
          }
          void* mapped = nullptr;
@@ -35,15 +72,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
              vk.vkDestroyBuffer(device, buffer, nullptr);
              vk.vkFreeMemory(device, memory, nullptr);
              return std::nullopt;
-         }
-         std::memcpy(mapped, data, size);
-         vk.vkUnmapMemory(device, memory);
-         staging_retired.push_back({buffer, memory});
-         return buffer;
-     }
- 
-     void DestroyRetired() {
-         for (auto& [buffer, memory] : staging_retired_prev) {
+@@ -5870,15 +5880,16 @@
              vk.vkDestroyBuffer(device, buffer, nullptr);
              vk.vkFreeMemory(device, memory, nullptr);
          }
@@ -62,3 +91,23 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +        retired_prev.clear();
 +        retired_prev.swap(retired);
      }
+
+     SampledTexture UploadTexture(const Tegra::Texture::TICEntry& tic) {
+@@ -10312,7 +10323,7 @@
+                 if (frames - it->second.last_used > 1200) {
+                     if (it->second.ok) {
+                         freed += it->second.bytes;
+-                        RetireTexture(it->second);
++                        RetireTexture(std::move(it->second));
+                     }
+                     it = sampled.erase(it);
+                 } else {
+@@ -11082,7 +11093,7 @@
+     ProgramEntry* last_program = nullptr; ///< GetProgram's last answer (see there)
+     u32 last_program_mask = 0;
+     std::vector<u64> last_program_stages, program_key_scratch;
+-    std::vector<SampledTexture> retired, retired_prev;
++    std::vector<RetiredTexture> retired, retired_prev;
+     std::unordered_map<std::string, VkPipeline> pipelines;
+     bool rendering = false;
+     u32 render_width = 0, render_height = 0;
