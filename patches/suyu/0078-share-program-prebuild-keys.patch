@@ -1,0 +1,52 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3948,7 +3948,9 @@
+         // draws with the same binding don't need another program lookup.
+         bool program_checked = false;
+-        std::vector<std::pair<std::vector<u64>, size_t>> jobs;
++        static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
++        std::set<std::vector<u64>> queued;
++        // One owner for each shader key until it enters the program cache.
++        std::vector<std::pair<decltype(queued)::iterator, size_t>> jobs;
+         std::vector<TextureTable> texture_snapshots;
+-        std::set<std::vector<u64>> queued;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+         TextureIdSet seen_ids;
+@@ -3985,5 +3987,6 @@
+                     }
+                 }
+-                if (it == programs.end() && queued.insert(bound).second) {
++                if (no_parallel || it != programs.end()) break;
++                if (const auto [key, fresh] = queued.insert(bound); fresh) {
+                     // A burst often compiles several programs under the
+                     // same texture bindings. Compare only on a new job,
+@@ -3991,5 +3994,5 @@
+                     if (texture_snapshots.empty() || texture_snapshots.back() != textures)
+                         texture_snapshots.push_back(textures);
+-                    jobs.emplace_back(bound, texture_snapshots.size() - 1);
++                    jobs.emplace_back(key, texture_snapshots.size() - 1);
+                 }
+                 break;
+@@ -4004,6 +4007,5 @@
+             PrefetchTextures(tex_jobs);
+         }
+-        static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
+-        if (jobs.size() < 2 || no_parallel) {
++        if (jobs.size() < 2) {
+             return; // one program: building it inline costs the same
+         }
+@@ -4013,9 +4015,11 @@
+         std::vector<ProgramEntry> results(jobs.size());
+         LowSpec::RunJobs(jobs.size(), workers, [&](size_t i) {
+-            results[i] = BuildProgram(jobs[i].first, texture_snapshots[jobs[i].second]);
++            results[i] = BuildProgram(*jobs[i].first, texture_snapshots[jobs[i].second]);
+         });
+         for (size_t i = 0; i < jobs.size(); ++i) {
+             if (!results[i].ok) ++program_failures;
+-            programs.emplace(std::move(jobs[i].first), std::move(results[i]));
++            // Workers have joined; extracting moves the key without copying.
++            auto key = queued.extract(jobs[i].first);
++            programs.emplace(std::move(key.value()), std::move(results[i]));
+         }
+     }

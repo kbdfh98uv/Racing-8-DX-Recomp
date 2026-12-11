@@ -77,6 +77,7 @@ def main():
         apply('sampled-views.patch', (patches / '0075-inline-sampled-texture-views.patch').read_text())
         apply('retired-target-views.patch', (patches / '0076-retire-render-target-views-contiguously.patch').read_text())
         apply('program-texture-snapshots.patch', (patches / '0077-share-identical-program-texture-snapshots.patch').read_text())
+        apply('program-prebuild-keys.patch', (patches / '0078-share-program-prebuild-keys.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
