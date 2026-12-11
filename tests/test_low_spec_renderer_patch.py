@@ -1035,7 +1035,7 @@ int main() {
         assert source.count('ProgramKeyInto(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source
-        assert 'jobs.push_back({key, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});' in source
+        assert 'jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});' in source
         # Compile the actual shared key generator, without the Vulkan dependencies.
         begin = source.index('    static void ProgramKeyInto(')
         end = source.index('\n    }', begin) + len('\n    }')
@@ -1160,7 +1160,24 @@ int main() {
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
-        assert 'std::unordered_set<std::string> queued;' in source
+        queue = exact_block('    bool PrebuildPipelines(', '\n    }')
+        assert 'decltype(pipelines) queued;' in queue
+        assert queue.index('LowSpec::RunJobs(jobs.size()') < queue.index('pipelines.merge(queued);')
+        queue_types = queue[queue.index('        struct Job {'):queue.index('        DrawState st = persistent_state;')]
+        queue_types = queue_types.replace('        std::vector<u64> program_key;\n', '')
+        discover = queue.index('                if (pipelines.contains(key)')
+        discover_end = queue.index('                break;', discover)
+        publication = queue.index('        for (size_t i = 0; i < jobs.size(); ++i)')
+        publication_end = queue.index('        return true;', publication)
+        queue_fixture = (ROOT / 'tests/pipeline_queue_fixture.cpp').read_text()
+        queue_test = root / 'pipeline_queue_test.cpp'
+        queue_test.write_text(queue_fixture.replace('/* EXACT_QUEUE_TYPES */', queue_types)
+                              .replace('/* EXACT_QUEUE_DISCOVERY */',
+                                       queue[discover:discover_end].replace(' break;', ' continue;'))
+                              .replace('/* EXACT_QUEUE_PUBLICATION */', queue[publication:publication_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(queue_test), '-o', str(root / 'pipeline_queue_test')], check=True)
+        subprocess.run([str(root / 'pipeline_queue_test')], check=True)
         test = root / 'test.cpp'
         test.write_text(r'''
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"

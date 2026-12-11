@@ -1,7 +1,7 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -3796,7 +3796,13 @@
+@@ -3855,9 +3855,15 @@
      /// course's first frame needs a few hundred, which serially cost several
      /// hundred ms in the driver. Walks the frame with the same state handling as
      /// the recording loop, so the keys are the ones Draw will look up.
@@ -14,9 +14,41 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +
 +    bool PrebuildPipelines(const Frame& frame) {
          struct Job {
-             std::string key;
+-            std::string key;
++            VkPipeline* result; ///< stable mapped value of the queued key
              const ProgramEntry* prog;
-@@ -3866,7 +3872,7 @@
+             PipelineState st;
+             VkPrimitiveTopology topology;
+@@ -3865,8 +3871,9 @@
+             std::vector<VkVertexInputBindingDescription> binds;
+         };
+         std::vector<Job> jobs;
+-        // Jobs retain discovery order; this set only suppresses duplicate keys.
+-        std::unordered_set<std::string> queued;
++        // Each pipeline key is owned by one map node until it joins the cache.
++        // Rehashing queued preserves references to its elements.
++        decltype(pipelines) queued;
+         // Reuse lookup storage across draws; only new jobs own copies.
+         std::vector<u64> program_key;
+         std::string key;
+@@ -3914,10 +3921,14 @@
+                 if (!topology) break;
+                 const auto& layout = CachedVertexLayout(it->second.stages.front(), st);
+                 PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+-                if (pipelines.contains(key) || !queued.insert(key).second) break;
++                if (pipelines.contains(key)) break;
++                // Tiny queues often see the same long key repeatedly.
++                if (queued.size() <= 8 && queued.contains(key)) break;
++                const auto [pending, inserted] = queued.try_emplace(key, VK_NULL_HANDLE);
++                if (!inserted) break;
+                 // Only misses own vertex descriptions. Stream indices are needed
+                 // for Draw's buffer binding, not for pipeline creation.
+-                jobs.push_back({key, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});
++                jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});
+                 break;
+             }
+             default: break;
+@@ -3925,7 +3936,7 @@
          }
          static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
          if (jobs.size() < 2 || no_parallel) {
@@ -25,15 +57,20 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          }
          std::vector<VkPipeline> results(jobs.size());
          const u32 count = BoundedMemorySetting(
-@@ -3880,6 +3886,7 @@
+@@ -3937,8 +3948,10 @@
+         });
+         for (size_t i = 0; i < jobs.size(); ++i) {
              if (!results[i]) ++pipeline_failures;
-             pipelines.emplace(std::move(jobs[i].key), results[i]);
-         }
+-            pipelines.emplace(std::move(jobs[i].key), results[i]);
+-        }
++            *jobs[i].result = results[i];
++        }
++        pipelines.merge(queued);
 +        return true;
      }
- 
+
      /// A texture the frame binds that is neither uploaded yet nor a native render
-@@ -9753,9 +9760,15 @@
+@@ -9909,9 +9922,15 @@
                  prebuild_frames_left = 30;
              }
              pipeline_missed = false;
