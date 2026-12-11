@@ -1,0 +1,74 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5850,12 +5850,31 @@
+         if (dump_frame) {
+             PickAfterDraw(st, *prog);
+         }
+-        for (Image* img : st.colors) {
++        RecordDebugDrawTargets(st.colors);
++        return true;
++    }
++
++    static bool DebugTargetGrid() {
++        static const bool grid_view = [] {
++            const char* v = std::getenv("KARTRECOMP_NATIVE_VIEW");
++            return v && std::string_view{v} == "grid";
++        }();
++        return grid_view;
++    }
++
++    void BeginDebugTargetTracking() {
++        drawn_targets.clear();
++        track_drawn_targets = dump_frame || DebugTargetGrid();
++    }
++
++    void RecordDebugDrawTargets(const std::vector<Image*>& colors) {
++        // The only readers are the debug grid and full-frame dump.
++        if (!track_drawn_targets) return;
++        for (Image* img : colors) {
+             if (img && std::find(drawn_targets.begin(), drawn_targets.end(), img) == drawn_targets.end()) {
+                 drawn_targets.push_back(img);
+             }
+         }
+-        return true;
+     }
+
+     /// Texture for one sampler descriptor element: a native render target when
+@@ -10241,7 +10260,6 @@
+         up_alias = nullptr;
+         ss_alias = nullptr;
+         cur_scale = frame_scene_scale;
+-        drawn_targets.clear();
+         current_frame = &frame;
+         ubo_shadow.clear();
+         // KARTRECOMP_NATIVE_DUMP=N: dump every Nth frame with 300+ draws (1 = only the
+@@ -10318,6 +10336,7 @@
+                 dump_dir_name = fmt::format("{:06}", frames);
+             }
+         }
++        BeginDebugTargetTracking();
+         // GPU state persists across command buffers and frames, as on the hardware:
+         // the game sets some state (e.g. the blend color bloom upsampling uses)
+         // only now and then.
+@@ -10543,11 +10562,7 @@
+         VkImageSubresourceRange color_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+         VkImage target = swap_images[index];
+         Barrier(target, color_range, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+-        static const bool grid_view = [] {
+-            const char* v = std::getenv("KARTRECOMP_NATIVE_VIEW");
+-            return v && std::string_view{v} == "grid";
+-        }();
+-        if (grid_view) {
++        if (DebugTargetGrid()) {
+             // Debug: tile the render targets this frame drew into (draw order).
+             VkClearColorValue grey{{0.1f, 0.1f, 0.1f, 1.0f}};
+             vk.vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &grey, 1,
+@@ -11192,6 +11207,7 @@
+     std::map<ImageKey, Image> images;
+     std::vector<Image*> pending_init;
+     std::vector<Image*> drawn_targets;
++    bool track_drawn_targets = false;
+     std::map<std::string, u64> frame_draws;
+     std::map<std::string, u64> dummy_reasons;
+     int slot_logs = 0;

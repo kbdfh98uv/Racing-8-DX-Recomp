@@ -71,6 +71,7 @@ def main():
         apply('phase18.patch', (patches / '0051-low-spec-phase18-n100-lock60.patch').read_text())
         apply('phase18b.patch', (patches / '0052-low-spec-phase18b-effects.patch').read_text())
         apply('upscale-pass-scratch.patch', (patches / '0071-reuse-upscale-pass-scratch.patch').read_text())
+        apply('debug-targets.patch', (patches / '0072-skip-unused-debug-target-tracking.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -165,6 +166,21 @@ int main(){
                         '-Werror', '-I', str(root), str(clear_test), '-o', str(root / 'clear_aspects_test')], check=True)
         subprocess.run([str(root / 'clear_aspects_test')], check=True)
         source = (root / RENDERER).read_text()
+        debug_start = source.index('    static bool DebugTargetGrid()')
+        debug_end = source.index('    /// Texture for one sampler', debug_start)
+        debug_fixture = (ROOT / 'tests/debug_draw_targets_fixture.cpp').read_text()
+        debug_test = root / 'debug_draw_targets.cpp'
+        debug_test.write_text(debug_fixture.replace('/* EXACT_DEBUG_TARGETS */', source[debug_start:debug_end]))
+        debug_exe = root / 'debug_draw_targets'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(debug_test), '-o', str(debug_exe)], check=True)
+        debug_env = dict(os.environ)
+        debug_env.pop('KARTRECOMP_NATIVE_VIEW', None)
+        subprocess.run([str(debug_exe)], env=debug_env, check=True)
+        for view in ('grid', 'not-grid'):
+            subprocess.run([str(debug_exe)], env=dict(debug_env, KARTRECOMP_NATIVE_VIEW=view), check=True)
+        assert source.count('        BeginDebugTargetTracking();') == 1
+        assert source.count('        RecordDebugDrawTargets(st.colors);') == 1
         upscale_begin = source.index('    struct UpscalePass {')
         upscale_end = source.index('    void BeginFrameScale', upscale_begin)
         upscale_fixture = (ROOT / 'tests/upscale_pass_fixture.cpp').read_text()
