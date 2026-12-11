@@ -89,8 +89,8 @@ public:
                 return Setup::InvalidIndex;
             if (!m.index && (m.index_lo || m.index_hi || m.cross_module))
                 return Setup::InvalidIndex;
-            const Entry entry{m.code_begin, end, m.lookup, m.slice,
-                              m.index, m.index_lo, m.index_hi, m.cross_module};
+            const Entry entry{m.code_begin, m.code_size, m.lookup, m.slice,
+                              m.index, m.index_lo, m.index_hi - m.index_lo, m.cross_module};
             // Startup only: insertion sort for a small fixed array; no heap.
             size_t i = count;
             while (i && candidate[i - 1].begin > entry.begin) {
@@ -103,7 +103,8 @@ public:
         }
         if (seen != expected) return Setup::WrongModuleSet;
         for (size_t i = 1; i < count; ++i) {
-            if (candidate[i - 1].end > candidate[i].begin) return Setup::Overlap;
+            if (candidate[i - 1].size > candidate[i].begin - candidate[i - 1].begin)
+                return Setup::Overlap;
         }
         entries_ = candidate;
         count_ = count;
@@ -121,29 +122,36 @@ public:
         if (pc & 3u) return {Status::Misaligned, nullptr, nullptr};
         const Entry* selected = nullptr;
         if (count_ == 4) {
-            // Common four-NSO title layout: select a predecessor in two
-            // comparisons instead of iterating the range search. Sorted
-            // immutable entries and a final exact range check retain holes.
-            const size_t i = pc >= entries_[2].begin
-                ? (pc >= entries_[3].begin ? 3 : 2)
-                : (pc >= entries_[1].begin ? 1 : 0);
+            // Common four-module layout: count starts at or below the PC
+            // without a search branch, then check the exact range for holes.
+            const size_t i = static_cast<size_t>(pc >= entries_[1].begin)
+                + static_cast<size_t>(pc >= entries_[2].begin)
+                + static_cast<size_t>(pc >= entries_[3].begin);
             const Entry& e = entries_[i];
-            if (pc >= e.begin && pc < e.end) selected = &e;
+            // Start + size cannot overflow (Configure). A PC below begin
+            // wraps to an offset outside that validated size.
+            if (pc - e.begin < e.size) selected = &e;
+        } else if (count_ == 1) {
+            const Entry& e = entries_[0];
+            if (pc - e.begin < e.size) selected = &e;
         } else {
             size_t lo = 0, hi = count_;
             while (lo < hi) {
                 const size_t mid = lo + (hi - lo) / 2;
                 const Entry& e = entries_[mid];
                 if (pc < e.begin) hi = mid;
-                else if (pc >= e.end) lo = mid + 1;
+                else if (pc - e.begin >= e.size) lo = mid + 1;
                 else { selected = &e; break; }
             }
         }
         if (!selected) return {Status::OutsideCode, nullptr, nullptr};
         const Entry& e = *selected;
-        if (use_index && e.index && pc >= e.index_lo && pc <= e.index_hi) {
-            if (const Block indexed = e.index[(pc - e.index_lo) >> 2])
-                return {Status::Found, indexed, e.slice, e.cross_module};
+        if (use_index && e.index) {
+            const uint64_t offset = pc - e.index_lo;
+            if (offset <= e.index_span) {
+                if (const Block indexed = e.index[offset >> 2])
+                    return {Status::Found, indexed, e.slice, e.cross_module};
+            }
         }
         const Block block = e.lookup(pc);
         if (!block) return {Status::MissingBlock, nullptr, nullptr};
@@ -152,9 +160,9 @@ public:
 
 private:
     struct Entry {
-        uint64_t begin, end; Lookup lookup; Block slice;
+        uint64_t begin, size; Lookup lookup; Block slice;
         const Block* index;
-        uint64_t index_lo, index_hi;
+        uint64_t index_lo, index_span;
         bool cross_module;
     };
     std::array<Entry, MaxModules> entries_{};

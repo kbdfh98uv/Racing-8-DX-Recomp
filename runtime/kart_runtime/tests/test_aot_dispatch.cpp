@@ -136,5 +136,24 @@ int main() {
             assert(got.status == R::MissingBlock && !got.block && !got.slice);
         else assert(got.status == R::OutsideCode && !got.block && !got.slice);
     }
+    // Unsigned offsets must preserve lower bounds, the exclusive code
+    // end, and the inclusive index end even for a high-address module.
+    constexpr uint64_t high = UINT64_MAX - 127;
+    D high_dispatch;
+    const std::array high_module{
+        D::Module{1, high, 0x20, any_main, Slice, index, high + 4, high + 12, true}
+    };
+    assert(high_dispatch.Configure(1u << 1, high_module) == S::Ready);
+    assert(high_dispatch.Resolve(4).status == R::OutsideCode);
+    assert(high_dispatch.Resolve(high - 4).status == R::OutsideCode);
+    assert(high_dispatch.Resolve(high).block == Main);
+    assert(!high_dispatch.Resolve(high).cross_module);
+    assert(high_dispatch.Resolve(high + 4).block == Sdk);
+    assert(high_dispatch.Resolve(high + 8).block == Main);
+    assert(!high_dispatch.Resolve(high + 8).cross_module);
+    assert(high_dispatch.Resolve(high + 12).cross_module);
+    assert(high_dispatch.Resolve(high + 16).block == Main);
+    assert(!high_dispatch.Resolve(high + 16).cross_module);
+    assert(high_dispatch.Resolve(high + 32).status == R::OutsideCode);
     std::puts("AOT dispatch: validation, native calls, misses and four readers passed");
 }
