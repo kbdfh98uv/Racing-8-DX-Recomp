@@ -126,6 +126,52 @@ class MetricsTests(unittest.TestCase):
                 metrics.capture_resources(10, missing, 1, 1, proc)
             self.assertFalse(missing.exists())
 
+    def resource_file(self, path, pss, times=range(6), missing_at=None):
+        rows = [dict(elapsed_s=t, memory=dict(processes=1, missing=int(t == missing_at),
+                     pss_kib=pss + t, swap_pss_kib=0, mem_available_kib=5000-pss-t)) for t in times]
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        return path
+
+    def test_resource_comparison_uses_window_and_handles_zero_swap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a = [self.resource_file(root / f'a{i}', 1000+i) for i in range(3)]
+            b = [self.resource_file(root / f'b{i}', 900+i, missing_at=0) for i in range(3)]
+            result = metrics.compare_resources(a, b, 1, 5, 1.5)
+            self.assertEqual(result['candidate_samples'], [4, 4, 4])
+            self.assertEqual(result['metrics']['peak_pss_kib']['baseline'], [1004, 1005, 1006])
+            self.assertEqual(result['metrics']['peak_pss_kib']['delta_kib'], -100)
+            self.assertEqual(result['metrics']['peak_pss_kib']['screen'], 'improved')
+            self.assertEqual(result['metrics']['peak_swap_pss_kib']['screen'], 'overlap')
+            self.assertEqual(result['metrics']['min_host_available_kib']['screen'], 'improved')
+            reverse = metrics.compare_resources(b, a, 1, 5, 1.5)
+            self.assertEqual(reverse['metrics']['peak_pss_kib']['screen'], 'regressed')
+
+    def test_resource_comparison_rejects_gaps_bad_order_and_missing_pss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'run'
+            cases = (
+                ((0, 1, 2, 3), None, 'incomplete capture window'),
+                ((0, 1, 3, 4, 5), None, 'gap in capture window'),
+                ((0, 3, 4, 5), None, 'gap in capture window'),
+                ((0, 1, 2, 2, 3, 4, 5), None, 'strictly increasing'),
+                (range(6), 3, 'incomplete process memory'),
+            )
+            for times, missing, error in cases:
+                with self.subTest(times=times, missing=missing), self.assertRaisesRegex(ValueError, error):
+                    metrics.resource_stats(self.resource_file(p, 1000, times, missing), 1, 5, 1.5)
+
+    def test_resource_comparison_rejects_nonindependent_captures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runs = [self.resource_file(root / str(i), 1000+i) for i in range(5)]
+            alias = root / 'alias'
+            os.link(runs[0], alias)
+            with self.assertRaisesRegex(ValueError, 'duplicate capture'):
+                metrics.compare_resources(runs[:3], runs[3:] + [alias], 1, 5, 1.5)
+            with self.assertRaisesRegex(ValueError, 'three independent'):
+                metrics.compare_resources(runs[:2], runs[2:], 1, 5, 1.5)
+
     def present_file(self, root, rows):
         file = root / 'present.csv'
         file.write_text('frame,interval_ms,ring_used_bytes,ring_capacity_bytes,ring_overflows\n'

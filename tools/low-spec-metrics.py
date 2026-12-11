@@ -284,6 +284,64 @@ def compare_runs(baseline, candidate):
             'm3_certified': False, 'note': 'Queue pacing only; verify matched conditions, clock and fidelity separately.'}
 
 
+def resource_stats(path, start, end, max_gap):
+    """Summarize complete RAM samples within a matched capture window."""
+    if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
+        raise ValueError('invalid capture window or maximum gap')
+    pss, swap, available = [], [], []
+    previous, covered_until = -1, start
+    with path.open() as stream:
+        for line_number, line in enumerate(stream, 1):
+            try:
+                row = json.loads(line)
+                t = row['elapsed_s']
+                if type(t) not in (int, float) or not math.isfinite(t) or t < 0 or t <= previous:
+                    raise ValueError('elapsed_s must be nonnegative and strictly increasing')
+                previous = t
+                if not start <= t < end:
+                    continue
+                if t - covered_until > max_gap:
+                    raise ValueError('gap in capture window')
+                memory = row['memory']
+                keys = ('processes', 'missing', 'pss_kib', 'swap_pss_kib', 'mem_available_kib')
+                if any(type(memory[k]) is not int or memory[k] < 0 for k in keys):
+                    raise ValueError('invalid memory counters')
+                if memory['missing'] or not memory['processes']:
+                    raise ValueError('capture contains incomplete process memory')
+                pss.append(memory['pss_kib'])
+                swap.append(memory['swap_pss_kib'])
+                available.append(memory['mem_available_kib'])
+                covered_until = t
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ValueError(f'{path}:{line_number}: {exc}') from exc
+    if len(pss) < 3 or end - covered_until > max_gap:
+        raise ValueError(f'{path}: insufficient samples or incomplete capture window')
+    return dict(samples=len(pss), median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
+                peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+
+
+def compare_resources(baseline, candidate, start, end, max_gap):
+    if min(len(baseline), len(candidate)) < 3:
+        raise ValueError('at least three independent repetitions per configuration required')
+    paths = baseline + candidate
+    if len({(stat.st_dev, stat.st_ino) for stat in (p.stat() for p in paths)}) != len(paths):
+        raise ValueError('duplicate capture files are not independent repetitions')
+    a = [resource_stats(path, start, end, max_gap) for path in baseline]
+    b = [resource_stats(path, start, end, max_gap) for path in candidate]
+    metrics = {}
+    for key in ('median_pss_kib', 'peak_pss_kib', 'peak_swap_pss_kib', 'min_host_available_kib'):
+        left, right = [run[key] for run in a], [run[key] for run in b]
+        headroom = key == 'min_host_available_kib'
+        better = min(right) > max(left) if headroom else max(right) < min(left)
+        worse = max(right) < min(left) if headroom else min(right) > max(left)
+        metrics[key] = dict(baseline=left, candidate=right,
+                            delta_kib=statistics.median(right) - statistics.median(left),
+                            screen='improved' if better else 'regressed' if worse else 'overlap')
+    return dict(window_s=[start, end], max_gap_s=max_gap, baseline_samples=[r['samples'] for r in a],
+                candidate_samples=[r['samples'] for r in b], metrics=metrics,
+                note='Sampled RAM and host headroom only. Match capture start, interval, game phase and host load.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='mode', required=True)
@@ -306,6 +364,12 @@ def main():
     compare = sub.add_parser('compare', help='compare at least three independent present summaries per group')
     compare.add_argument('--baseline', nargs='+', type=Path, required=True)
     compare.add_argument('--candidate', nargs='+', type=Path, required=True)
+    resources_cmp = sub.add_parser('compare-resources', help='compare matched RAM capture windows')
+    resources_cmp.add_argument('--baseline', nargs='+', type=Path, required=True, metavar='JSONL')
+    resources_cmp.add_argument('--candidate', nargs='+', type=Path, required=True, metavar='JSONL')
+    resources_cmp.add_argument('--start', type=float, required=True)
+    resources_cmp.add_argument('--end', type=float, required=True)
+    resources_cmp.add_argument('--max-gap', type=float, required=True)
     pf = sub.add_parser('preflight', help='read-only RAM and disk snapshot before setup')
     pf.add_argument('--profile', type=Path, default=Path.home() / 'racing8-low-spec')
     args = parser.parse_args()
@@ -324,6 +388,13 @@ def main():
             b = [json.loads(p.read_text()) for p in args.candidate]
             print(json.dumps(compare_runs(a, b), indent=2))
         except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.exit(1, f'{exc}\n')
+        return
+    if args.mode == 'compare-resources':
+        try:
+            result = compare_resources(args.baseline, args.candidate, args.start, args.end, args.max_gap)
+            print(json.dumps(result, indent=2))
+        except (OSError, ValueError) as exc:
             parser.exit(1, f'{exc}\n')
         return
     if args.mode == 'present':

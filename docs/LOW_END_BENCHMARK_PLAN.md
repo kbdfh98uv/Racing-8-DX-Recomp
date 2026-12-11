@@ -114,4 +114,14 @@ python3 tools/low-spec-metrics.py resources ENGINE_PID run-resources.jsonl --sec
 
 Each row samples PSS, swap, per-DRM-client GPU counters and system pressure from one process-tree snapshot. Use `elapsed_s` for the capture timeline and `sample_ms` to check sampling cost. Treat the largest PSS sample as a sampled peak, not a high-water mark. On integrated graphics, DRM memory can overlap system RAM; don't add it to PSS. Empty DRM counters do not mean zero GPU memory. Record the same native present-frame range separately for frame pacing; resource rows are not individual frame measurements.
 
+Compare the same capture-relative gameplay window across at least three independent runs per variant. For 1 s sampling, allow up to 1.5 s between samples (including the boundaries of the window):
+
+```sh
+python3 tools/low-spec-metrics.py compare-resources --start 15 --end 135 --max-gap 1.5 \
+  --baseline base-{1,2,3}.jsonl --candidate candidate-{1,2,3}.jsonl
+```
+
+The example excludes startup and compares RAM and swap during seconds 15 through 135 (end exclusive). Align capture start with the same replay marker and keep the sampling interval, host load and game settings fixed. The tool rejects partial windows, missing PSS data and duplicate input files. It reports per-run median and peak PSS, peak proportional swap, and minimum host RAM available (host context, not a process counter). Non-overlap between runs is a regression screen, not proof of a gain. Use the separate native-present comparison for frame pacing.
+
+
 For A/B comparison, run `tools/low-spec-metrics.py compare --baseline BASE1.json BASE2.json BASE3.json BASE4.json BASE5.json --candidate FORK1.json FORK2.json FORK3.json FORK4.json FORK5.json` on the individual `present` summaries. When supplied by every run, p95/p99 durations are compared in milliseconds (lower is better). Regenerate older summaries before mixing them with newer ones. Non-overlap is a screening signal, not proof of significance or whole-project hardware certification.
