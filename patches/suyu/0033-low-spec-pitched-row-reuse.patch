@@ -35,3 +35,45 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      for (u32 y = 0; y < rows; ++y) {
          std::memcpy(output.data() + static_cast<size_t>(y) * row_bytes,
                      input.data() + static_cast<size_t>(y) * pitch, row_bytes);
+@@ -6134,13 +6134,35 @@
+             return d;
+         }
+         d.guest_size = pitch * rows;
+-        std::vector<u8> input(d.guest_size);
+-        if (!Core::NvnHost::ReadGpuMemory(tic.Address(), input.data(), input.size())) {
+-            d.status = DecodedTexture::Status::Unmapped;
+-            return d;
++        // Keep the input alive through copy metadata allocation, as before.
++        // Freeing it earlier can prevent reuse of the medium-size heap block.
++        std::unique_ptr<u8[]> wide_input;
++        std::vector<u8> input;
++        const size_t packed = static_cast<size_t>(row_bytes) * rows;
++        // Widely padded rows already need two buffers. ReadGpuMemory fills
++        // the entire range, including holes, so the input needs no zero pass.
++        if (d.guest_size >= (256u << 10) && row_bytes >= 256 && packed >= (16u << 10) &&
++            d.guest_size - packed > packed / 8 && d.output.empty()) {
++            wide_input = std::make_unique_for_overwrite<u8[]>(d.guest_size);
++            if (!Core::NvnHost::ReadGpuMemory(tic.Address(), wide_input.get(), d.guest_size)) {
++                d.status = DecodedTexture::Status::Unmapped;
++                return d;
++            }
++            d.content_hash = HashBytes(wide_input.get(), d.guest_size);
++            d.output.reserve(packed);
++            for (u32 y = 0; y < rows; ++y) {
++                const auto* row = wide_input.get() + static_cast<size_t>(y) * pitch;
++                d.output.insert(d.output.end(), row, row + row_bytes);
++            }
++        } else {
++            input.resize(d.guest_size);
++            if (!Core::NvnHost::ReadGpuMemory(tic.Address(), input.data(), input.size())) {
++                d.status = DecodedTexture::Status::Unmapped;
++                return d;
++            }
++            d.content_hash = HashBytes(input.data(), input.size());
++            PackLinearRows(d.output, input, pitch, row_bytes, rows);
+         }
+-        d.content_hash = HashBytes(input.data(), input.size());
+-        PackLinearRows(d.output, input, pitch, row_bytes, rows);
+         VideoCommon::BufferImageCopy c{};
+         c.buffer_offset = 0;
+         c.buffer_size = d.output.size();

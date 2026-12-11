@@ -571,6 +571,13 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(pack_test), '-o', str(root / 'linear_test')], check=True)
         subprocess.run([str(root / 'linear_test')], check=True)
+        decode_test = root / 'linear_decode_test.cpp'
+        decode_fixture = (ROOT / 'tests/linear_texture_fixture.cpp').read_text()
+        decode_test.write_text(decode_fixture.replace('/* ROW_HELPERS */', source[pack_begin:pack_end])
+                               .replace('/* LINEAR_DECODER */', linear))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(decode_test), '-o', str(root / 'linear_decode_test')], check=True)
+        subprocess.run([str(root / 'linear_decode_test')], check=True)
         assert 'draw_dynamic.valid = 0;\n            InvalidateDrawDescriptorSet();' in source
         assert source.count('if (draw_dynamic.') == 4
         dyn_begin = source.index('struct DrawDynamicState {')
