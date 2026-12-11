@@ -1060,6 +1060,22 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', '-I', str(root), str(uniform_test), '-o', str(root / 'uniform_submit_test')], check=True)
         subprocess.run([str(root / 'uniform_submit_test')], check=True)
+        begin = source.index('constexpr u32 kTextureHandleBase')
+        end = source.index('\n}', source.index('constexpr u32 TextureSlot', begin)) + 2
+        member = next(line.strip() for line in source.splitlines() if 'texture_queries{};' in line)
+        check = source.index('        for (size_t stage = 0; stage < e.texture_queries.size();')
+        check_end = source.index('        return true;', check) + len('        return true;')
+        capture = source.index('        const Core::NvnHost::CbufQuery cbuf = [&textures, &queries')
+        capture_end = source.index('\n        };', capture) + len('\n        };')
+        query_fixture = (ROOT / 'tests/texture_query_fixture.cpp').read_text()
+        query_test = root / 'texture_query_test.cpp'
+        query_test.write_text(query_fixture.replace('/* EXACT_TEXTURE_SLOT */', source[begin:end])
+                              .replace('/* EXACT_TEXTURE_QUERY_MEMBER */', member)
+                              .replace('/* EXACT_QUERY_CHECK */', source[check:check_end])
+                              .replace('/* EXACT_QUERY_CAPTURE */', source[capture:capture_end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(query_test), '-o', str(root / 'texture_query_test')], check=True)
+        subprocess.run([str(root / 'texture_query_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source

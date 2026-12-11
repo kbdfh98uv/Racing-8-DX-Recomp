@@ -1,12 +1,10 @@
 diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 --- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
 +++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
-@@ -941,8 +941,16 @@
+@@ -945,6 +945,14 @@
      u32 desc_index;  ///< index inside that stage's descriptor list of this type
  };
- 
--struct ProgramEntry {
--    bool ok = false;
+
 +// Frame dumps are the only consumer of retained shader bytecode. Treat any
 +// presence of their environment switches conservatively (even a zero value).
 +bool KeepFrameDumpSpirv() {
@@ -15,24 +13,77 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +           std::getenv("KARTRECOMP_DUMP_MULTI_TONEMAP");
 +}
 +
-+struct ProgramEntry {
-+    bool ok = false;
+ struct ProgramEntry {
+     bool ok = false;
      std::string error;
-     struct Stage {
-         Shader::Stage stage;
-@@ -957,8 +965,9 @@
-         std::string code_sha1; ///< recorder only: of [data + 0x30, data + 0x30 + code_size) as translated
+@@ -962,6 +970,7 @@
      };
      std::vector<Stage> stages;
--    std::vector<DescriptorRef> descriptors;
--    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
-+    std::vector<DescriptorRef> descriptors;
+     std::vector<DescriptorRef> descriptors;
 +    size_t descriptor_elements = 0; ///< conservative image-info reserve bound, immutable after BuildProgram
-+    VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
+     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
      VkPipelineLayout layout = VK_NULL_HANDLE;
      bool push = false; ///< kart-recomp: set_layout is a push-descriptor layout (descriptors written into the command buffer per draw)
-     bool unsupported_resources = false;
-@@ -3820,7 +3829,12 @@
+@@ -969,7 +978,7 @@
+     /// Built at load time (nvnProgramSetShaders) with no textures bound, so every
+     /// texture the translator asked about was assumed 2D. Checked at first use.
+     bool speculative = false;
+-    std::vector<std::pair<int, u32>> texture_queries; ///< (NVN stage, slot) asked
++    std::array<u32, 6> texture_queries{}; ///< requested texture-slot bits, by NVN stage
+     u64 code_hash = 0; ///< of the stages' code: shader memory is reused across courses
+     VkPipelineLayout motion_layout = VK_NULL_HANDLE; ///< kart-recomp: set 0 = set_layout, set 1 = object-motion resources
+     u32 uint_outputs = 0; ///< as translated
+@@ -3359,10 +3368,13 @@
+             }
+             return false;
+         }
+-        for (const auto& [stage, slot] : e.texture_queries) {
+-            const u32 raw = static_cast<u32>(textures[stage][slot]);
+-            if (Core::NvnHost::TextureTypeForHandle(raw) != Shader::TextureType::Color2D) {
+-                return false;
++        for (size_t stage = 0; stage < e.texture_queries.size(); ++stage) {
++            for (u32 mask = e.texture_queries[stage]; mask; mask &= mask - 1) {
++                const auto slot = std::countr_zero(mask);
++                const u32 raw = static_cast<u32>(textures[stage][slot]);
++                if (Core::NvnHost::TextureTypeForHandle(raw) != Shader::TextureType::Color2D) {
++                    return false;
++                }
+             }
+         }
+         return true;
+@@ -3772,14 +3784,15 @@
+         };
+         // Texture handles bound for this (first) draw shape the translation:
+         // cbuf 2 holds one 8-byte handle per NVN slot.
+-        std::vector<std::pair<int, u32>> queries;
+-        const Core::NvnHost::CbufQuery cbuf = [&textures, &queries](int stage, u32 index, u32 offset) -> u32 {
+-            if (index != 2 || stage < 0 || stage >= 6 || offset < kTextureHandleBase ||
+-                TextureSlot(offset) >= 32) {
++        const Core::NvnHost::CbufQuery cbuf = [&textures, &queries = entry.texture_queries](int stage, u32 index,
++                                                                                           u32 offset) -> u32 {
++            if (index != 2 || stage < 0 || stage >= static_cast<int>(queries.size()) || offset < kTextureHandleBase) {
+                 return 0;
+             }
+-            queries.emplace_back(stage, TextureSlot(offset));
+-            const u64 handle = textures[stage][TextureSlot(offset)];
++            const u32 slot = TextureSlot(offset);
++            if (slot >= 32) return 0;
++            queries[stage] |= u32{1} << slot;
++            const u64 handle = textures[stage][slot];
+             return static_cast<u32>(offset % 8 == 0 ? handle : handle >> 32);
+         };
+         // Hashed before translating: code that changes meanwhile then fails SpeculationHolds instead of passing it.
+@@ -3792,9 +3805,6 @@
+             return value;
+         };
+         const auto translated = Core::NvnHost::TranslateProgramStages(reader, datas, record ? recorded : cbuf, uint_outputs);
+-        std::sort(queries.begin(), queries.end());
+-        queries.erase(std::unique(queries.begin(), queries.end()), queries.end());
+-        entry.texture_queries = std::move(queries);
+         entry.uint_outputs = uint_outputs;
+         if (record) {
+             // Texture types now: the handles' descriptors can change before the pipeline is made.
+@@ -3824,7 +3834,12 @@
                  entry.error = "vkCreateShaderModule failed";
                  return entry;
              }
@@ -46,21 +97,15 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
              entry.stages.back().far_plane = t.far_plane;
              if (t.far_plane && KartRe::Enabled()) KartRe::Log("far-plane vertex shader {:x}", t.data);
              if (record) {
-@@ -3856,9 +3870,10 @@
-             const auto add = [&](VkDescriptorType type, const auto& list) {
-                 for (u32 i = 0; i < list.size(); ++i) {
+@@ -3862,6 +3877,7 @@
                      bindings.push_back({binding, type, list[i].count, stage_flag, nullptr});
--                    entry.descriptors.push_back(
--                        {type, binding, list[i].count, static_cast<int>(si), i});
--                    ++binding;
-+                    entry.descriptors.push_back(
-+                        {type, binding, list[i].count, static_cast<int>(si), i});
+                     entry.descriptors.push_back(
+                         {type, binding, list[i].count, static_cast<int>(si), i});
 +                    entry.descriptor_elements += list[i].count;
-+                    ++binding;
+                     ++binding;
                  }
              };
-             add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, t.info.constant_buffer_descriptors);
-@@ -4763,16 +4778,13 @@
+@@ -4769,16 +4785,13 @@
          u32 texture_bit = 0;
          // Reserved up front and never regrown below: the write records point into these, and a texture array's image infos
          // must be contiguous (pImageInfo[k]). These run once per draw, so they keep their capacity between draws.
@@ -68,15 +113,13 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 -        for (const auto& d : prog->descriptors) {
 -            image_total += d.count;
 -        }
--        auto& buffer_infos = draw_buffer_infos;
-+        auto& buffer_infos = draw_buffer_infos;
+         auto& buffer_infos = draw_buffer_infos;
          auto& image_infos = draw_image_infos;
          buffer_infos.clear();
          image_infos.clear();
--        buffer_infos.reserve(prog->descriptors.size());
--        image_infos.reserve(image_total);
 +        writes.reserve(prog->descriptors.size());
-+        buffer_infos.reserve(prog->descriptors.size());
+         buffer_infos.reserve(prog->descriptors.size());
+-        image_infos.reserve(image_total);
 +        image_infos.reserve(prog->descriptor_elements);
          // Uniform data per (stage, hardware cbuf), kept to resolve storage buffers. The last entry for a pair is the current one.
          auto& cbuf_ring = draw_cbuf_ring;
