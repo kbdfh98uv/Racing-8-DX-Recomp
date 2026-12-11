@@ -73,6 +73,7 @@ def main():
         apply('upscale-pass-scratch.patch', (patches / '0071-reuse-upscale-pass-scratch.patch').read_text())
         apply('debug-targets.patch', (patches / '0072-skip-unused-debug-target-tracking.patch').read_text())
         apply('program-scan.patch', (patches / '0073-remember-scanned-program-binding.patch').read_text())
+        apply('upload-rollback.patch', (patches / '0074-reclaim-unsubmitted-texture-staging.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -1073,6 +1074,16 @@ int main() {
         assert decode.index('d.copies = VideoCommon::UnswizzleImage(') < decode.index('std::vector<u8> rgba(total)')
         upload = source[source.index('    SampledTexture CreateTexture('):
                         source.index('    void CopyBufferToTexture(')]
+        upload_setup = upload[:upload.index('        const VkImageSubresourceRange all')]
+        upload_setup += '        CheckSubmission(src_buffer, src_offset, tex, copies);\n        return tex;\n    }\n'
+        rollback_fixture = (ROOT / 'tests/upload_rollback_fixture.cpp').read_text()
+        rollback_test = root / 'upload_rollback.cpp'
+        rollback_test.write_text(rollback_fixture.replace('/* EXACT_UPLOAD_SETUP */', upload_setup))
+        rollback_exe = root / 'upload_rollback'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(rollback_test), '-o', str(rollback_exe)], check=True)
+        subprocess.run([str(rollback_exe)], check=True, timeout=120)
+        print('Failed sampled texture upload rollback: ring and dedicated staging PASS')
         release = upload.index('std::vector<u8>{}.swap(d.output);')
         assert upload.index('std::memcpy(ring_ptr + *staging, d.output.data(), host_size)') < release
         assert upload.index('CreateStaging(d.output.data(), host_size)') < release

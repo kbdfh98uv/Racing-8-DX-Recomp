@@ -1,0 +1,67 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6813,7 +6813,9 @@
+         // starve the ring that the frame's own draws need.
+         VkBuffer src_buffer = ring;
+         u64 src_offset = 0;
+-        if (const auto staging = host_size <= (1u << 20) ? Allocate(host_size, 16) : std::nullopt) {
++        const u64 staging_ring_start = ring_head;
++        const auto staging = host_size <= (1u << 20) ? Allocate(host_size, 16) : std::nullopt;
++        if (staging) {
+             std::memcpy(ring_ptr + *staging, d.output.data(), host_size);
+             src_offset = *staging;
+         } else if (const auto own = CreateStaging(d.output.data(), host_size)) {
+@@ -6824,6 +6826,20 @@
+         // Both staging paths have synchronously copied the bytes. Only the
+         // staging buffer and copy metadata are needed for Vulkan from here.
+         std::vector<u8>{}.swap(d.output);
++
++        // None of the image setup calls below record GPU work or allocate
++        // from the ring. Reclaim this upload immediately on failure instead
++        // of adding memory pressure until the frame retires.
++        const auto discard_staging = [&] {
++            if (staging) {
++                ring_head = staging_ring_start;
++            } else {
++                const auto [buffer, memory] = staging_retired.back();
++                vk.vkDestroyBuffer(device, buffer, nullptr);
++                vk.vkFreeMemory(device, memory, nullptr);
++                staging_retired.pop_back();
++            }
++        };
+
+         const bool is_3d = info.type == VideoCommon::ImageType::e3D;
+         const auto ttype = tic.texture_type.Value();
+@@ -6845,6 +6861,8 @@
+         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+         ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+         if (vk.vkCreateImage(device, &ici, nullptr, &tex.image) != VK_SUCCESS) {
++            discard_staging();
++            tex.image = VK_NULL_HANDLE;
+             tex.format = VK_FORMAT_UNDEFINED;
+             return tex;
+         }
+@@ -6857,10 +6875,21 @@
+         tex.last_used = frames;
+         if (vk.vkAllocateMemory(device, &mai, nullptr, &tex.memory) != VK_SUCCESS) {
+             vk.vkDestroyImage(device, tex.image, nullptr);
++            discard_staging();
++            tex.image = VK_NULL_HANDLE;
++            tex.memory = VK_NULL_HANDLE;
+             tex.format = VK_FORMAT_UNDEFINED;
+             return tex;
+         }
+-        vk.vkBindImageMemory(device, tex.image, tex.memory, 0);
++        if (vk.vkBindImageMemory(device, tex.image, tex.memory, 0) != VK_SUCCESS) {
++            vk.vkDestroyImage(device, tex.image, nullptr);
++            vk.vkFreeMemory(device, tex.memory, nullptr);
++            discard_staging();
++            tex.image = VK_NULL_HANDLE;
++            tex.memory = VK_NULL_HANDLE;
++            tex.format = VK_FORMAT_UNDEFINED;
++            return tex;
++        }
+         const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, tex.levels, 0, tex.layers};
+         const bool was_rendering = rendering;
+         if (was_rendering) {
