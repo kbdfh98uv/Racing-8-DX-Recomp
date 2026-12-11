@@ -1024,6 +1024,16 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(key_test), '-o', str(root / 'key_test')], check=True)
         subprocess.run([str(root / 'key_test')], check=True)
+        begin = source.index('    static void PipelineKeyInto(')
+        end = source.index('\n    }', begin) + len('\n    }')
+        pipeline_fixture = (ROOT / 'tests/pipeline_key_fixture.cpp').read_text()
+        pipeline_test = root / 'pipeline_key_test.cpp'
+        pipeline_test.write_text(pipeline_fixture.replace('/* EXACT_PIPELINE_KEY */', source[begin:end]))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root), str(pipeline_test), '-o', str(root / 'pipeline_key_test')], check=True)
+        for normalize in ('0', '1'):
+            pipeline_env = dict(os.environ, KARTRECOMP_NATIVE_DEPTH_KEY=normalize)
+            subprocess.run([str(root / 'pipeline_key_test')], env=pipeline_env, check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source

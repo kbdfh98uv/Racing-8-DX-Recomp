@@ -98,3 +98,16 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 -
 +
      static void PipelineKeyInto(std::string& key, const ProgramEntry& prog, const DrawState& st, VkPrimitiveTopology topology,
+@@ -4217,8 +4210,10 @@
+         const ProgramEntry* prog_ptr = &prog;
+         put(&prog_ptr, sizeof(prog_ptr));
+         put(&topology, sizeof(topology));
+-        for (const auto& a : attrs) put(&a, sizeof(a));
+-        for (const auto& b : binds) put(&b, sizeof(b));
++        // The declaration arrays already have the required byte order.
++        // Append each range once instead of growing the key per element.
++        if (!attrs.empty()) put(attrs.data(), attrs.size() * sizeof(attrs.front()));
++        if (!binds.empty()) put(binds.data(), binds.size() * sizeof(binds.front()));
+         // Only the state CreatePipeline reads: the raw words also hold bits it ignores, and blend entries of targets that are not
+         // bound keep whatever an earlier pass left. Hashing those made identical pipelines over and over, all through a race.
+         const u64 depth_state = st.depth ? (st.depth_stencil & 0xF3) : 0;
