@@ -2,7 +2,7 @@ diff --git a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h b/src/suyu_cmd/n
 new file mode 100644
 --- /dev/null
 +++ b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,155 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <algorithm>
@@ -10,6 +10,7 @@ new file mode 100644
 +#include <cstdint>
 +#include <cstring>
 +#include <optional>
++#include <vector>
 +#if defined(__x86_64__) || defined(_M_X64)
 +#include <emmintrin.h>
 +#endif
@@ -39,6 +40,24 @@ new file mode 100644
 +    }
 +    void Clear() { for(auto& e:entries)e.valid=false; }
 +};
++
++// The source and optional seed belong to the frame, not to shadow.
++// An initial full update supersedes the submit snapshot. Copy the new bytes
++// directly instead of copying (or zero-filling) an image just to overwrite it.
++inline void UpdateUniformShadow(std::vector<std::uint8_t>& shadow,
++                                const std::uint8_t* seed, std::size_t seed_size,
++                                std::size_t offset, const std::uint8_t* bytes,
++                                std::size_t count) {
++    if (shadow.empty()) {
++        if (offset == 0 && count >= seed_size) {
++            if (count) shadow.assign(bytes, bytes + count);
++            return;
++        }
++        if (seed_size) shadow.assign(seed, seed + seed_size);
++    }
++    if (shadow.size() < offset + count) shadow.resize(offset + count);
++    if (count) std::memcpy(shadow.data() + offset, bytes, count);
++}
 +
 +// Widen byte indices straight into mapped upload memory, without reading
 +// from it or keeping a second vertex-index buffer in host RAM.
@@ -353,14 +372,31 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          g_desc_generation.fetch_add(1, std::memory_order_relaxed); // descriptors are read again this frame
          descriptor_cache.clear(); // the pool is reset with the frame
          cmd = flights[flight].cmds[0];
-@@ -9958,6 +10007,7 @@
+@@ -9958,16 +10007,14 @@
                  break;
              case Op::UpdateUniformBuffer: {
-                 // Shadow copy of the buffer, seeded from its submit-time contents.
+-                // Shadow copy of the buffer, seeded from its submit-time contents.
++                // Preserve submit-time bytes not covered by this update.
 +                if (ReadOnlyReuse()) shadow_uploads.Invalidate(c.address);
                  auto& shadow = ubo_shadow[c.address];
-                 if (shadow.empty() && fc.snap && current_frame) {
-                     // First update this frame: seed from the submit-time snapshot.
+-                if (shadow.empty() && fc.snap && current_frame) {
+-                    // First update this frame: seed from the submit-time snapshot.
+-                    shadow.assign(current_frame->snapshot.data() + (fc.snap - 1),
+-                                  current_frame->snapshot.data() + (fc.snap - 1) + fc.snap_size);
+-                }
+-                if (shadow.size() < c.raw + c.Ex().bytes.size()) {
+-                    shadow.resize(c.raw + c.Ex().bytes.size());
+-                }
+-                std::memcpy(shadow.data() + c.raw, c.Ex().bytes.data(), c.Ex().bytes.size());
++                const auto* seed = shadow.empty() && fc.snap && current_frame
++                                       ? current_frame->snapshot.data() + (fc.snap - 1)
++                                       : nullptr;
++                const auto& bytes = c.Ex().bytes;
++                LowSpec::UpdateUniformShadow(shadow, seed, seed ? fc.snap_size : 0,
++                                             c.raw, bytes.data(), bytes.size());
+                 ++ubo_updates;
+                 break;
+             }
 @@ -10675,7 +10725,6 @@
      u64 upload_bytes = 0;
      u32 slow_logs = 0;

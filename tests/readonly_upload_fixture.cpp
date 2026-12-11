@@ -81,5 +81,31 @@ int main(){
    ++tested;
   }
  }
+ // Overwriting a full seed must equal the original seed/resize/copy path.
+ // Partial writes preserve both the old bytes and zero-filled gaps.
+ size_t uniform_cases=0;
+ for (size_t seed_size : {0u,1u,16u,64u,256u,4096u}) {
+  std::vector<uint8_t> seed(seed_size);
+  for (auto& byte : seed) byte=rng();
+  for (size_t existing : {0u,1u,17u,512u,4096u})
+   for (size_t offset : {0u,1u,16u,63u,256u,8192u})
+    for (size_t count : {0u,1u,16u,64u,256u,4096u,8192u}) {
+     std::vector<uint8_t> bytes(count), actual(existing);
+     for (auto& byte : bytes) byte=rng();
+     for (auto& byte : actual) byte=rng();
+     auto expected=actual;
+     for (size_t repeat=0;repeat<2;++repeat) {
+      if (expected.empty() && seed_size) expected=seed;
+      if (expected.size()<offset+count) expected.resize(offset+count);
+      if (count) std::memcpy(expected.data()+offset,bytes.data(),count);
+      const auto* initial=actual.empty() && seed_size ? seed.data() : nullptr;
+      UpdateUniformShadow(actual,initial,initial ? seed_size : 0,offset,bytes.data(),count);
+      assert(actual==expected);
+      for (auto& byte : bytes) byte=rng();
+      ++uniform_cases;
+     }
+    }
+ }
+ std::cout<<uniform_cases<<" uniform seed/overwrite cases PASS\n";
  std::cout<<tested<<" equivalence/invalidation cases PASS\n";
 }
