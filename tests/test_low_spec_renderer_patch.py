@@ -72,6 +72,7 @@ def main():
         apply('phase18b.patch', (patches / '0052-low-spec-phase18b-effects.patch').read_text())
         apply('upscale-pass-scratch.patch', (patches / '0071-reuse-upscale-pass-scratch.patch').read_text())
         apply('debug-targets.patch', (patches / '0072-skip-unused-debug-target-tracking.patch').read_text())
+        apply('program-scan.patch', (patches / '0073-remember-scanned-program-binding.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -267,6 +268,27 @@ int main(){
         layout_end = source.index('    // ------------------------------------------------------------- programs', layout_begin)
         bitmap_begin = source.index('    class TextureIdSet {')
         bitmap_end = source.index('    /// Translates the frame', bitmap_begin)
+        scan_begin = source.index('    void PrebuildPrograms(')
+        scan_end = source.index('    /// Compiles the frame', scan_begin)
+        scan_fixture = (ROOT / 'tests/program_scan_fixture.cpp').read_text()
+        scan_fixture = scan_fixture.replace('/* EXACT_ID_SET */', source[bitmap_begin:bitmap_end])
+        scan_fixture = scan_fixture.replace('/* EXACT_PROGRAM_SCAN */', source[scan_begin:scan_end])
+        scan_test = root / 'program_scan.cpp'
+        scan_test.write_text(scan_fixture)
+        scan_exe = root / 'program_scan'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-pthread',
+                        '-Wall', '-Wextra', '-Werror', str(scan_test), '-o', str(scan_exe)], check=True)
+        for prefetch in (False, True):
+            for parallel in (False, True):
+                scan_env = dict(os.environ)
+                for opt, enabled in (('NOPREFETCH', prefetch), ('NOPARALLEL', parallel)):
+                    key = f'KARTRECOMP_NATIVE_{opt}'
+                    if enabled:
+                        scan_env.pop(key, None)
+                    else:
+                        scan_env[key] = '1'
+                subprocess.run([str(scan_exe)], env=scan_env, check=True, timeout=120)
+        print('Prebuild program scan: first draw, speculation and texture order PASS')
         settle_begin = source.index('    static u32 RemainingPrebuildFrames(')
         settle_end = source.index('    bool PrebuildPipelines(', settle_begin)
         fixture = (ROOT / 'tests/layout_prebuild_fixture.cpp').read_text()

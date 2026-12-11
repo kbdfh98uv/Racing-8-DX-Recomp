@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3897,6 +3897,10 @@
+     void PrebuildPrograms(const Frame& frame) {
+         TextureTable textures{};
+         std::vector<u64> bound;
++        // The first draw either settles speculation or queues a snapshot.
++        // Entries aren't published until after the walk, so subsequent
++        // draws with the same binding don't need another program lookup.
++        bool program_checked = false;
+         std::vector<std::pair<std::vector<u64>, TextureTable>> jobs;
+         std::set<std::vector<u64>> queued;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+@@ -3907,7 +3911,10 @@
+             const Command& c = *fc.cmd;
+             switch (c.op) {
+             case Op::BindProgram:
+-                if (!(c.stage == 0x20 && c.Shaders().size() == 1)) bound.assign(c.Shaders().begin(), c.Shaders().end());
++                if (!(c.stage == 0x20 && c.Shaders().size() == 1)) {
++                    bound.assign(c.Shaders().begin(), c.Shaders().end());
++                    program_checked = false;
++                }
+                 break;
+             case Op::BindTexture:
+                 if (c.stage < 6 && c.index < 32) textures[c.stage][c.index] = c.handle;
+@@ -3916,7 +3923,8 @@
+                 }
+                 break;
+             case Op::Draw: {
+-                if (bound.empty()) break;
++                if (program_checked || bound.empty()) break;
++                program_checked = true;
+                 auto it = programs.find(bound);
+                 if (it != programs.end() && it->second.speculative) {
+                     if (SpeculationHolds(it->second, bound, textures)) {

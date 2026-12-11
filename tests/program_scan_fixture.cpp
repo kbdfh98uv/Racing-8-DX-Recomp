@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstdlib>
+#include <map>
+#include <set>
+#include <thread>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+using u32 = uint32_t;
+using u64 = uint64_t;
+enum class Op { BindProgram, BindTexture, Draw, Other };
+struct Command {
+    Op op;
+    u32 stage{}, index{};
+    u64 handle{};
+    std::vector<u64> stages;
+    const auto& Shaders() const { return stages; }
+};
+struct FrameCommand { const Command* cmd; };
+struct Frame { std::vector<FrameCommand> commands; };
+namespace Tegra::Texture {
+struct TICEntry { u32 id; };
+}
+struct Profile {
+    enum { PrebuildTextures };
+    struct Scope { Scope(Profile&, int) {} };
+};
+static u32 BoundedMemorySetting(const char*, u32 count, u32) { return count; }
+namespace LowSpec {
+template <typename F>
+void RunJobs(size_t count, u32, F fn) {
+    for (size_t i = 0; i < count; ++i) fn(i);
+}
+}
+struct Renderer {
+    using TextureTable = std::array<std::array<u64, 32>, 6>;
+    struct ProgramEntry {
+        bool speculative = false, ok = true;
+        u64 handle = 0;
+    };
+    Profile prof;
+    std::map<std::vector<u64>, ProgramEntry> programs;
+    ProgramEntry* last_program = nullptr;
+    int speculation_misses = 0, program_failures = 0;
+    size_t speculation_checks = 0, destroys = 0;
+    std::vector<std::pair<u64, u64>> builds;
+    std::vector<u32> prefetched;
+    bool SpeculationHolds(const ProgramEntry& e, const std::vector<u64>&, const TextureTable& textures) {
+        ++speculation_checks;
+        return e.handle == textures[0][0];
+    }
+    void DestroyProgram(ProgramEntry&) { ++destroys; }
+    void QueueTexturePrefetch(u32 id, std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs,
+                              std::unordered_set<u64>& keys) {
+        if (keys.insert(id).second) jobs.emplace_back(id, Tegra::Texture::TICEntry{id});
+    }
+    void PrefetchTextures(const std::vector<std::pair<u64, Tegra::Texture::TICEntry>>& jobs) {
+        for (const auto& item : jobs) prefetched.push_back(item.second.id);
+    }
+    ProgramEntry BuildProgram(const std::vector<u64>& code, const TextureTable& textures) {
+        builds.emplace_back(code.at(0), textures[0][0]);
+        return {false, code[0] != 4, textures[0][0]};
+    }
+/* EXACT_ID_SET */
+/* EXACT_PROGRAM_SCAN */
+};
+
+static Command Bind(u64 id, u32 stage = 0) { return {Op::BindProgram, stage, 0, 0, {id}}; }
+static Command Texture(u64 id) { return {Op::BindTexture, 0, 0, id, {}}; }
+static const Command draw{Op::Draw, 0, 0, 0, {}};
+static Frame MakeFrame(const std::vector<Command>& commands) {
+    Frame f;
+    for (const auto& c : commands) f.commands.push_back({&c});
+    return f;
+}
+int main() {
+    const bool parallel = !std::getenv("KARTRECOMP_NATIVE_NOPARALLEL");
+    const bool prefetch = !std::getenv("KARTRECOMP_NATIVE_NOPREFETCH");
+    Renderer r;
+    r.programs.emplace(std::vector<u64>{1}, Renderer::ProgramEntry{true, true, 15});
+    r.programs.emplace(std::vector<u64>{2}, Renderer::ProgramEntry{true, true, 16});
+    r.last_program = &r.programs.at({2});
+    const std::vector<Command> commands{
+        draw, Bind(1), Texture(15), draw, Texture(99), draw, Bind(900, 0x20), draw,
+        Bind(2), draw, Texture(16), draw, Bind(2), draw,
+        Bind(3), Texture(20), draw, Texture(21), draw,
+        {Op::BindProgram, 0, 0, 0, {}}, draw, Bind(4), draw, Bind(1), draw, Bind(3), draw,
+    };
+    r.PrebuildPrograms(MakeFrame(commands));
+    assert(r.speculation_checks == 2 && r.speculation_misses == 1 && r.destroys == 1);
+    assert(!r.programs.at({1}).speculative && r.last_program == nullptr);
+    if (parallel) {
+        assert((r.builds == std::vector<std::pair<u64, u64>>{{2, 99}, {3, 20}, {4, 21}}));
+        assert(r.program_failures == 1 && r.programs.at({2}).handle == 99 && r.programs.at({3}).handle == 20);
+    } else {
+        assert(r.builds.empty() && !r.programs.contains({2}) && !r.programs.contains({3}) && !r.programs.contains({4}));
+    }
+    if (prefetch) assert((r.prefetched == std::vector<u32>{15, 99, 16, 20, 21}));
+    else assert(r.prefetched.empty());
+
+    // One miss is still left to the immediate draw, not a worker.
+    Renderer single;
+    const std::vector<Command> one{Bind(2), draw, draw, draw};
+    single.PrebuildPrograms(MakeFrame(one));
+    assert(single.builds.empty() && single.programs.empty());
+}
