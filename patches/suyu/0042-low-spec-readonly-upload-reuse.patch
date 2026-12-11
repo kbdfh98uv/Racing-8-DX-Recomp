@@ -2,7 +2,7 @@ diff --git a/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h b/src/suyu_cmd/n
 new file mode 100644
 --- /dev/null
 +++ b/src/suyu_cmd/native_gpu/low_spec_readonly_upload.h
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,99 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#pragma once
 +#include <algorithm>
@@ -10,6 +10,9 @@ new file mode 100644
 +#include <cstdint>
 +#include <cstring>
 +#include <optional>
++#if defined(__x86_64__) || defined(_M_X64)
++#include <emmintrin.h>
++#endif
 +
 +namespace KartRecomp::LowSpec {
 +// One frame only. A hit must cover the requested prefix with identical padding
@@ -36,6 +39,42 @@ new file mode 100644
 +    }
 +    void Clear() { for(auto& e:entries)e.valid=false; }
 +};
++
++// Widen byte indices straight into mapped upload memory, without reading
++// from it or keeping a second vertex-index buffer in host RAM.
++inline std::uint32_t WidenIndices8(const std::uint8_t* src, std::uint8_t* dst,
++                                   std::size_t count) {
++    std::uint32_t highest = 0;
++#if defined(__x86_64__) || defined(_M_X64)
++    if (count >= 32) {
++        const auto zero = _mm_setzero_si128();
++        auto max_bytes = zero;
++        do {
++            __m128i bytes;
++            std::memcpy(&bytes, src, 16);
++            max_bytes = _mm_max_epu8(max_bytes, bytes);
++            const auto lo = _mm_unpacklo_epi8(bytes, zero);
++            const auto hi = _mm_unpackhi_epi8(bytes, zero);
++            std::memcpy(dst, &lo, 16);
++            std::memcpy(dst + 16, &hi, 16);
++            src += 16;
++            dst += 32;
++            count -= 16;
++        } while (count >= 16);
++        max_bytes = _mm_max_epu8(max_bytes, _mm_srli_si128(max_bytes, 8));
++        max_bytes = _mm_max_epu8(max_bytes, _mm_srli_si128(max_bytes, 4));
++        max_bytes = _mm_max_epu8(max_bytes, _mm_srli_si128(max_bytes, 2));
++        max_bytes = _mm_max_epu8(max_bytes, _mm_srli_si128(max_bytes, 1));
++        highest = static_cast<std::uint32_t>(_mm_cvtsi128_si32(max_bytes)) & 255;
++    }
++#endif
++    for (std::size_t i = 0; i < count; ++i) {
++        const std::uint16_t index = src[i];
++        std::memcpy(dst + i * sizeof(index), &index, sizeof(index));
++        highest = std::max<std::uint32_t>(highest, index);
++    }
++    return highest;
++}
 +
 +// Read the guest again on every draw; only reuse the ring copy and index maximum
 +// after exact CPU-memory comparison. Two bounded slots avoid a third copy on miss.
@@ -104,7 +143,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      /// defer: the copy is queued and done, spread over the upload threads, before the commands are handed to the GPU (FlushUploads).
      /// Only for data the render thread never reads back itself (vertex buffers; constants are read by FindCamera and others).
      std::optional<u64> UploadGpu(u64 gpu, u64 size, u64 align, bool defer = false) {
-@@ -4945,18 +4969,28 @@
+@@ -4945,29 +4969,34 @@
              // Read and scan in ordinary memory: the upload ring is host-coherent
              // (write-combined) and reading it back is very slow.
              const u64 bytes = static_cast<u64>(count) * isize;
@@ -137,16 +176,19 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  // No native 8-bit indices without an extension: widen to 16 bits.
                  const auto wide = Allocate(static_cast<u64>(count) * 2, 4);
                  if (!wide) {
-@@ -4964,7 +4998,7 @@
+                     return false;
                  }
-                 GrowIndexScratch(index_wide, count);
-                 for (u32 i = 0; i < count; ++i) {
+-                GrowIndexScratch(index_wide, count);
+-                for (u32 i = 0; i < count; ++i) {
 -                    index_wide[i] = index_scratch[i];
-+                    index_wide[i] = index_data[i];
-                     highest = std::max<u32>(highest, index_wide[i]);
-                 }
-                 std::memcpy(ring_ptr + *wide, index_wide.data(), static_cast<u64>(count) * 2);
-@@ -4975,17 +5009,19 @@
+-                    highest = std::max<u32>(highest, index_wide[i]);
+-                }
+-                std::memcpy(ring_ptr + *wide, index_wide.data(), static_cast<u64>(count) * 2);
++                highest = LowSpec::WidenIndices8(index_data, ring_ptr + *wide, count);
+                 index_offset = *wide;
+             } else {
+                 const auto raw = Allocate(std::max<u64>(bytes, 4), 4);
+@@ -4975,17 +5004,19 @@
                      return false;
                  }
                  if (isize == 2) {
@@ -170,7 +212,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
              max_vertex = static_cast<u32>(std::max<s64>(0, static_cast<s64>(highest) + base_vertex)) + 1;
          }
  
-@@ -5036,15 +5072,20 @@
+@@ -5036,15 +5067,20 @@
                              LOG_INFO(Frontend, "vb late check: {} of {} vertex buffer uses changed after submit", late_vb_changed, late_vb_checked);
                      }
                  }
@@ -200,7 +242,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  }
              } else {
                  off = vb.address ? UploadGpu(vb.address, bytes, 16, true) : Allocate(bytes, 16);
-@@ -5099,13 +5140,19 @@
+@@ -5099,13 +5135,19 @@
                      const auto& u = st.uniforms[nvn_stage][cb.index - 3];
                      if (const auto sh = ubo_shadow.find(u.address); sh != ubo_shadow.end()) {
                          // Updated in-stream earlier this frame: the shadow is current.
@@ -226,7 +268,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                          // KARTRECOMP_UBO_LATE_CHECK=1 (diagnostic): does the game change a uniform buffer between its submit (when
                          // the snapshot was taken) and now? The console's GPU reads such memory when it executes, which is later.
                          static const bool late_check = [] { const char* v = std::getenv("KARTRECOMP_UBO_LATE_CHECK"); return v && *v == '1'; }();
-@@ -5127,19 +5174,25 @@
+@@ -5127,19 +5169,25 @@
                              }
                              if (late_checked % 200000 == 0) LOG_INFO(Frontend, "ubo late check: {} of {} uniform binds changed after submit", late_changed, late_checked);
                          }
@@ -264,7 +306,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                              }
                          }
                      } else {
-@@ -9714,6 +9767,11 @@
+@@ -9714,6 +9762,11 @@
          hook_color = hook_depth = nullptr;
          hook_done = false;
          upload_cache.clear();
@@ -276,7 +318,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          g_desc_generation.fetch_add(1, std::memory_order_relaxed); // descriptors are read again this frame
          descriptor_cache.clear(); // the pool is reset with the frame
          cmd = flights[flight].cmds[0];
-@@ -9958,6 +10016,7 @@
+@@ -9958,6 +10011,7 @@
                  break;
              case Op::UpdateUniformBuffer: {
                  // Shadow copy of the buffer, seeded from its submit-time contents.
@@ -284,7 +326,15 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
                  auto& shadow = ubo_shadow[c.address];
                  if (shadow.empty() && fc.snap && current_frame) {
                      // First update this frame: seed from the submit-time snapshot.
-@@ -11083,6 +11142,8 @@
+@@ -10675,7 +10729,6 @@
+     u64 upload_bytes = 0;
+     u32 slow_logs = 0;
+     std::vector<u8> index_scratch;
+-    std::vector<u16> index_wide;
+     std::condition_variable idle_cv;
+     std::thread thread;
+     // Render thread
+@@ -11106,6 +11159,8 @@
      struct UploadEntry {
          u64 gpu, size, offset;
      };

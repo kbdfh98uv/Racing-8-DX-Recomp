@@ -36,5 +36,31 @@ int main(){
   for(unsigned t=0;t<100;++t){memcpy(index.Scratch(),data.data(),bytes);auto hit=index.Find(7,bytes,width);assert(hit&&hit->offset==256&&hit->highest==42);assert(!index.Find(8,bytes,width));assert(!index.Find(7,bytes,width^1));index.Scratch()[rng()%bytes]^=1;assert(!index.Find(7,bytes,width));++tested;}
   index.Clear();assert(!index.Find(7,bytes,width));
  }
+ // Byte 255 is preserved; this path did not treat it as restart.
+ for (unsigned n=0;n<=1024;++n) {
+  for (unsigned offset : {0u, 1u, 4u, 15u}) {
+   std::vector<uint8_t> src(n+offset,0xA5), dst(2*n+offset,0x5A);
+   auto* in=src.data()+offset; auto* out=dst.data()+offset;
+   uint32_t expected=0;
+   for (unsigned i=0;i<n;++i) {
+    in[i]=rng()%(1+n%256);
+    expected=std::max<uint32_t>(expected,in[i]);
+   }
+   assert(WidenIndices8(in,out,n)==expected);
+   for (unsigned i=0;i<n;++i) {
+    uint16_t got;
+    std::memcpy(&got,out+i*sizeof(got),sizeof(got));
+    assert(got==in[i]);
+   }
+   for (unsigned i=0;i<offset;++i) assert(dst[i]==0x5A && src[i]==0xA5);
+   ++tested;
+  }
+ }
+ std::vector<uint8_t> big(65536,11), out(2*big.size());
+ big.back()=255;
+ assert(WidenIndices8(big.data(),out.data(),big.size())==255);
+ uint16_t last;
+ std::memcpy(&last,out.data()+out.size()-sizeof(last),sizeof(last));
+ assert(last==255);
  std::cout<<tested<<" equivalence/invalidation cases PASS\n";
 }

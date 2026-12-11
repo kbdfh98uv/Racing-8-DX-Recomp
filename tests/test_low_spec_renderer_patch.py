@@ -786,7 +786,8 @@ int main() {
         assert 'ring_head = flight * (ring_size / kFlights);\n        zero_vertex_offset.reset();' in source
         assert source.count('ZeroVertexOffset()') == 2
         assert 'GrowIndexScratch(index_scratch, bytes);' in source
-        assert 'GrowIndexScratch(index_wide, count);' in source
+        assert 'WidenIndices8(index_data, ring_ptr + *wide, count)' in source
+        assert 'index_wide' not in source
         # Test the exact helpers with an in-memory bump allocator. No GPU is
         # involved; this checks the reuse, reset, failure and active prefix.
         begin = source.index('    std::optional<u64> ZeroVertexOffset()')
@@ -801,7 +802,6 @@ int main() {
 #include <vector>
 using u64 = std::uint64_t;
 using u8 = std::uint8_t;
-using u16 = std::uint16_t;
 struct Harness {
     std::array<u8, 256> ring{};
     u8* ring_ptr = ring.data();
@@ -833,18 +833,14 @@ int main() {
     assert(!h.ZeroVertexOffset() && !h.zero_vertex_offset);
     h.head = 0; assert(h.ZeroVertexOffset() == 0);
     std::vector<u8> narrow(128, 42);
-    std::vector<u16> wide(128, 1234);
     auto* p = narrow.data();
     for (unsigned count : {1u, 64u, 128u, 3u, 127u}) {
         Harness::GrowIndexScratch(narrow, count);
-        Harness::GrowIndexScratch(wide, count);
-        assert(narrow.data() == p && narrow.size() == 128 && wide.size() == 128);
-        for (unsigned i = 0; i < count; ++i) { narrow[i] = static_cast<u8>(i); wide[i] = narrow[i]; }
-        for (unsigned i = 0; i < count; ++i) assert(wide[i] == static_cast<u8>(i));
+        assert(narrow.data() == p && narrow.size() == 128);
+        for (unsigned i = 0; i < count; ++i) assert(narrow[i] == 42);
     }
     Harness::GrowIndexScratch(narrow, 4096);
-    Harness::GrowIndexScratch(wide, 4096);
-    assert(narrow.size() == 4096 && wide.size() == 4096);
+    assert(narrow.size() == 4096);
 }
 ''')
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
