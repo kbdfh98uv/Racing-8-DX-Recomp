@@ -17,7 +17,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
      }
  
      void BindDrawPipeline(VkPipeline pipeline) {
-@@ -4854,6 +4856,62 @@
+@@ -4854,6 +4856,72 @@
              vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
              last_draw_pipeline = pipeline;
          }
@@ -28,16 +28,25 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +    static bool BuildPushDescriptorKey(std::string& key, VkPipelineLayout layout,
 +                                       const std::vector<VkWriteDescriptorSet>& writes) {
 +        key.clear();
-+        if (!layout || writes.empty() || writes.size() > 128) return false;
-+        const auto put = [&key](const auto& value) {
-+            key.append(reinterpret_cast<const char*>(&value), sizeof(value));
++        constexpr u32 limit = 128;
++        if (!layout || writes.empty() || writes.size() > limit) return false;
++        // Pack scalar fields once, then update the reusable string in bulk.
++        // The count limits bound the stream; use struct sizes only as upper
++        // bounds, never serialize their (possibly uninitialized) padding.
++        constexpr size_t write_bytes = 3 * sizeof(u32) + sizeof(writes.front().descriptorType);
++        constexpr size_t entry_bytes = std::max(sizeof(VkDescriptorBufferInfo), sizeof(VkDescriptorImageInfo));
++        char packed[sizeof(layout) + sizeof(u32) + limit * (write_bytes + entry_bytes)];
++        auto* out = packed;
++        const auto put = [&out](const auto& value) {
++            std::memcpy(out, &value, sizeof(value));
++            out += sizeof(value);
 +        };
 +        put(layout);
 +        const u32 write_count = static_cast<u32>(writes.size());
 +        put(write_count);
 +        u32 total = 0;
 +        for (const auto& w : writes) {
-+            if (w.pNext || !w.descriptorCount || w.descriptorCount > 128 - total) return false;
++            if (w.pNext || !w.descriptorCount || w.descriptorCount > limit - total) return false;
 +            total += w.descriptorCount;
 +            put(w.dstBinding); put(w.dstArrayElement); put(w.descriptorType); put(w.descriptorCount);
 +            if (w.descriptorType == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
@@ -55,6 +64,7 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
 +                }
 +            } else return false;
 +        }
++        key.assign(packed, static_cast<size_t>(out - packed));
 +        return true;
 +    }
 +

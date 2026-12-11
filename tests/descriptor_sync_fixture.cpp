@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "src/suyu_cmd/kr_platform.h"
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 using u32=uint32_t; using u64=uint64_t; using f32=float;
@@ -44,7 +47,69 @@ struct Harness {
 /* EXACT_WAIT */
 /* EXACT_FSR */
 };
+void TestKeyEncoding() {
+ std::array<VkDescriptorBufferInfo,128> buffers;
+ std::array<VkDescriptorImageInfo,128> images;
+ std::mt19937_64 rand(413);
+ for (auto& b : buffers) b={rand(),rand(),rand()};
+ for (auto& im : images) im={rand(),rand(),static_cast<u32>(rand())};
+ std::string key;
+ auto check=[&](const std::vector<VkWriteDescriptorSet>& writes) {
+  constexpr VkPipelineLayout layout=37;
+  std::string expected;
+  const auto put=[&](const auto& value) {
+   expected.append(reinterpret_cast<const char*>(&value),sizeof(value));
+  };
+  put(layout);
+  put(static_cast<u32>(writes.size()));
+  for (const auto& w : writes) {
+   put(w.dstBinding);put(w.dstArrayElement);put(w.descriptorType);put(w.descriptorCount);
+   for (u32 k=0;k<w.descriptorCount;++k) {
+    if (w.descriptorType==VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+     const auto& im=w.pImageInfo[k];
+     put(im.sampler);put(im.imageView);put(im.imageLayout);
+    } else {
+     const auto& b=w.pBufferInfo[k];
+     put(b.buffer);put(b.offset);put(b.range);
+    }
+   }
+  }
+  assert(Harness::BuildPushDescriptorKey(key,layout,writes));
+  assert(key==expected);
+ };
+ for (u32 n : {1u,2u,4u,8u,16u,32u,64u,128u}) {
+  for (u32 type : {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER}) {
+   std::vector<VkWriteDescriptorSet> writes(n);
+   for (u32 i=0;i<n;++i) {
+    auto& w=writes[i];
+    w.dstBinding=static_cast<u32>(rand());
+    w.dstArrayElement=static_cast<u32>(rand());
+    w.descriptorType=i%2 ? type : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    w.descriptorCount=128/n;
+    w.pBufferInfo=buffers.data()+i*(128/n);
+    w.pImageInfo=images.data()+i*(128/n);
+   }
+   check(writes);
+   writes.back().descriptorCount=1;
+   check(writes);
+   writes.back().descriptorCount=129;
+   assert(!Harness::BuildPushDescriptorKey(key,37,writes));
+   writes.back().descriptorCount=0;
+   assert(!Harness::BuildPushDescriptorKey(key,37,writes));
+   writes.back().descriptorCount=1;
+   writes.back().descriptorType=0;
+   assert(!Harness::BuildPushDescriptorKey(key,37,writes));
+   writes.back().descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+   writes.back().pImageInfo=nullptr;
+   assert(!Harness::BuildPushDescriptorKey(key,37,writes));
+  }
+ }
+ assert(!Harness::BuildPushDescriptorKey(key,0,{}));
+ assert(!Harness::BuildPushDescriptorKey(key,37,std::vector<VkWriteDescriptorSet>(129)));
+}
 int main(){
+ TestKeyEncoding();
  Harness h;
  const char* push_reuse=std::getenv("KARTRECOMP_NATIVE_PUSH_REUSE");
  const bool reuse=(push_reuse?std::string_view{push_reuse}=="1":KrPlatform::LowSpecEnabled())&&!std::getenv("KARTRECOMP_NATIVE_NO_BIND_REUSE");
