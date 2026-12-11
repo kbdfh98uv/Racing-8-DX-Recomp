@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "src/suyu_cmd/native_gpu/low_spec_shader_modules.h"
+#include <algorithm>
 #include <array>
+#include <cstring>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -58,9 +61,10 @@ int main() {
     std::string key;
     Image depth{{11}}, color{{12}};
     DrawState state;
+    unsigned cases = 0;
     for (u32 num_attrs : {32u,0u,1u,4u,8u,16u})
         for (u32 num_binds : {17u,0u,1u,4u,9u})
-            for (u32 num_colors : {8u,0u,1u,3u})
+            for (u32 num_colors : {8u,0u,1u,2u,3u,4u,7u,9u})
                 for (bool depth_bound : {true,false})
                     for (bool shadow : {true,false}) {
                         std::vector<VkVertexInputAttributeDescription> attrs;
@@ -74,8 +78,16 @@ int main() {
                         if (num_colors>1) state.colors[0]=nullptr;
                         for (u64 raw : {0xf2u,0xf3u}) {
                             state.depth_stencil=raw;
-                            PipelineKeyInto(key,prog,state,3,attrs,binds);
-                            assert(key==Reference(prog,state,3,attrs,binds));
+                            for (u32 enabled : {0u, 1u, 0x54u, 0xffu}) {
+                                state.color = static_cast<u64>(enabled) << 8;
+                                state.channel_mask = 0xeadb10c9u ^ (enabled * 0xa0f0a3u);
+                                for (u32 i = 0; i < state.blend.size(); ++i)
+                                    state.blend[i] = (i & 1) ? 0 : (u64{0xa502} + i + enabled) << 24;
+                                PipelineKeyInto(key,prog,state,3,attrs,binds);
+                                assert(key==Reference(prog,state,3,attrs,binds));
+                                ++cases;
+                            }
                         }
                     }
+    std::printf("%u pipeline key byte comparisons PASS\n", cases);
 }

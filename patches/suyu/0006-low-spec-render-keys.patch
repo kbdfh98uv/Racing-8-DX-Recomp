@@ -111,3 +111,41 @@ diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native
          // Only the state CreatePipeline reads: the raw words also hold bits it ignores, and blend entries of targets that are not
          // bound keep whatever an earlier pass left. Hashing those made identical pipelines over and over, all through a race.
          const u64 depth_state = st.depth ? (st.depth_stencil & 0xF3) : 0;
+@@ -4234,5 +4231,11 @@
+         put(&depth_state, sizeof(depth_state));
+-        for (size_t i = 0; i < st.colors.size() && i < 8; ++i) {
++        // Fixed byte order: 4-byte mask then 8-byte blend word, with no
++        // struct padding. Append the active prefix of the table once.
++        const size_t color_count = std::min<size_t>(st.colors.size(), 8);
++        constexpr size_t state_bytes = sizeof(u32) + sizeof(u64);
++        std::array<char, 8 * state_bytes + sizeof(u32) + 3 * sizeof(bool)> state_words;
++        for (size_t i = 0; i < color_count; ++i) {
++            char* const dst = state_words.data() + i * state_bytes;
+             const u32 write_mask = (st.channel_mask >> (4 * i)) & 0xF;
+-            put(&write_mask, sizeof(write_mask));
++            std::memcpy(dst, &write_mask, sizeof(write_mask));
+             const bool enable = ((st.color >> 8) >> i) & 1;
+@@ -4240,11 +4243,17 @@
+             const u64 blend_state = enable && raw != 0 ? (raw >> 24) | (u64{1} << 63) : 0;
+-            put(&blend_state, sizeof(blend_state));
+-        }
++            std::memcpy(dst + sizeof(write_mask), &blend_state, sizeof(blend_state));
++        }
++        char* tail = state_words.data() + color_count * state_bytes;
++        const auto pack = [&tail](const auto& v) {
++            std::memcpy(tail, &v, sizeof(v));
++            tail += sizeof(v);
++        };
+         const u32 polygon_state = st.polygon & 7;
+-        put(&polygon_state, sizeof(polygon_state));
+         const bool bias = (st.polygon_offset & 4) != 0;
+-        put(&bias, sizeof(bias));
+-        put(&st.depth_clamp, sizeof(st.depth_clamp));
+         const bool shadow_map = IsShadowMapPass(st);
+-        put(&shadow_map, sizeof(shadow_map));
++        pack(polygon_state);
++        pack(bias);
++        pack(st.depth_clamp);
++        pack(shadow_map);
++        put(state_words.data(), static_cast<size_t>(tail - state_words.data()));
+         for (size_t i = 0; i < st.colors.size(); ++i) {
