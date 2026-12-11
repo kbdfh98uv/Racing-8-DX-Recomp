@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <map>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 using u32 = std::uint32_t;
@@ -16,6 +18,8 @@ using VkDeviceMemory = u64;
 using VkImageView = u64;
 using VkFormat = u32;
 using VkImageViewType = u32;
+constexpr VkImageViewType VK_IMAGE_VIEW_TYPE_2D = 1, VK_IMAGE_VIEW_TYPE_3D = 2,
+    VK_IMAGE_VIEW_TYPE_CUBE = 3, VK_IMAGE_VIEW_TYPE_2D_ARRAY = 5, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY = 6;
 using VkImageAspectFlags = u32;
 constexpr u64 VK_NULL_HANDLE = 0;
 constexpr int VK_IMAGE_LAYOUT_UNDEFINED = 0, VK_IMAGE_LAYOUT_GENERAL = 1;
@@ -125,12 +129,12 @@ int main() {
                         assert(i.views.empty() && i.sample_views.empty() && b.retired.size() == 2 && b.transitions == 1);
                         const auto& r = b.retired.back();
                         assert(r.image == 10 && r.memory == 20);
-                        assert(r.views.size() == 2 * views + (alias ? 1u : 2u));
+                        assert(r.TargetViews().size() == 2 * views + (alias ? 1u : 2u));
                         int slot = 1000;
-                        assert(r.views.at(slot++) == 30);
-                        if (!alias) assert(r.views.at(slot++) == 31);
-                        for (u32 n = 0; n < views; ++n) assert(r.views.at(slot++) == 1000 + n);
-                        for (u32 n = 0; n < views; ++n) assert(r.views.at(slot++) == 2000 + n);
+                        assert(r.TargetViews().at(slot++) == 30);
+                        if (!alias) assert(r.TargetViews().at(slot++) == 31);
+                        for (u32 n = 0; n < views; ++n) assert(r.TargetViews().at(slot++) == 1000 + n);
+                        for (u32 n = 0; n < views; ++n) assert(r.TargetViews().at(slot++) == 2000 + n);
                         assert(b.pending_init.size() == (op == 0 ? 0u : 1u) && i.pending_init_slot == b.pending_init.size());
                         assert(b.barriers == (op == 0 ? 0u : 2u) && b.vk.copies.size() == (op == 0 ? 0u : op == 1 ? 1u : levels));
                         if (op != 0) assert(b.vk.source == 10 && b.vk.destination == 100);

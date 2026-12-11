@@ -74,6 +74,7 @@ def main():
         apply('debug-targets.patch', (patches / '0072-skip-unused-debug-target-tracking.patch').read_text())
         apply('program-scan.patch', (patches / '0073-remember-scanned-program-binding.patch').read_text())
         apply('upload-rollback.patch', (patches / '0074-reclaim-unsubmitted-texture-staging.patch').read_text())
+        apply('sampled-views.patch', (patches / '0075-inline-sampled-texture-views.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -1183,7 +1184,7 @@ int main() {
                         '-Werror', '-Wno-missing-field-initializers', str(pipeline_stages_test),
                         '-o', str(root / 'pipeline_stages_test')], check=True)
         subprocess.run([str(root / 'pipeline_stages_test')], check=True)
-        begin = source.index('struct SampledTexture {')
+        begin = source.index('struct SampledViewCache {')
         end = source.index('\n};', source.index('struct RetiredTexture {', begin)) + len('\n};')
         retire = source.index('    void RetireTexture(')
         retire_end = source.index('\n    }', retire) + len('\n    }')
@@ -1195,7 +1196,10 @@ int main() {
         assert source.count('sampled.emplace(key, std::move(tex))') == 2
         retire_fixture = (ROOT / 'tests/texture_retirement_fixture.cpp').read_text()
         retire_test = root / 'texture_retirement_test.cpp'
+        view_choice_begin = source.index('        auto slot = SampledViewCache::k2D;')
+        view_choice_end = source.index('\n    }', view_choice_begin)
         retire_test.write_text(retire_fixture.replace('/* EXACT_SAMPLED_TEXTURE */', source[begin:end])
+                               .replace('/* EXACT_VIEW_CHOICE */', source[view_choice_begin:view_choice_end])
                                .replace('/* EXACT_RETIRE_TEXTURE */', source[retire:retire_end])
                                .replace('/* EXACT_DESTROY_RETIRED */', source[destroy:destroy_end])
                                .replace('/* EXACT_REPLACE_TEXTURE */', source[replace:replace_end]))
@@ -1209,7 +1213,7 @@ int main() {
         recreation_fixture = (ROOT / 'tests/image_recreation_fixture.cpp').read_text()
         recreation_test = root / 'image_recreation_test.cpp'
         recreation_test.write_text(recreation_fixture.replace('/* EXACT_RECREATION_TYPES */', '\n'.join(
-            exact_block('struct ' + name + ' {', '\n};') for name in ('FormatInfo', 'Image', 'RetiredTexture')))
+            exact_block('struct ' + name + ' {', '\n};') for name in ('FormatInfo', 'Image', 'SampledViewCache', 'RetiredTexture')))
             .replace('/* EXACT_PENDING_INIT */', '\n'.join(exact_block('    ' + sig + '(', '\n    }')
                 for sig in ('void QueueImageInit', 'bool NeedsImageInit', 'void ForgetImageInit')))
             .replace('/* EXACT_RECREATION_FUNCTIONS */', '\n'.join(exact_block('    void ' + name + '(', '\n    }')

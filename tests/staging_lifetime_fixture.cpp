@@ -8,6 +8,7 @@
 #include <array>
 using u64=std::uint64_t;
 using VkBuffer=int;
+using VkImageView=int;
 using VkDeviceMemory=int;
 constexpr int VK_NULL_HANDLE=0, VK_SUCCESS=0, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO=1,
  VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO=2, VK_BUFFER_USAGE_TRANSFER_SRC_BIT=1,
@@ -41,7 +42,13 @@ struct Mock {
     void vkDestroyImageView(int,int,void*){++destroyed_views;}
     void vkDestroyImage(int,int,void*){++destroyed_images;}
 };
-struct Texture { std::vector<std::pair<int,int>> views; int image=1,memory=3; };
+struct Texture {
+    std::vector<std::pair<int,int>> views;
+    int image=1,memory=3;
+    template <typename Fn> void ForEachView(Fn&& fn) const {
+        for (const auto& entry : views) fn(entry.second);
+    }
+};
 struct Backend {
     Mock vk;
     int device=1;

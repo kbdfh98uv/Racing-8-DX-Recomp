@@ -1,0 +1,160 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -62,6 +62,7 @@
+ #include <tuple>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <variant>
+ #include <vector>
+ #if defined(__linux__)
+ #include <time.h>
+@@ -852,6 +853,34 @@
+     }
+ }
+
++// Guest textures can only be requested with these five Vulkan view types.
++struct SampledViewCache {
++    enum Slot : u32 { k2D, k3D, kCube, k2DArray, kCubeArray, kCount };
++    static constexpr std::array<VkImageViewType, kCount> types{
++        VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_CUBE,
++        VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY,
++    };
++
++    std::array<VkImageView, kCount> handles{};
++    u32 present = 0;
++
++    const VkImageView* Find(Slot slot) const {
++        return present & (1u << slot) ? &handles[slot] : nullptr;
++    }
++
++    void Store(Slot slot, VkImageView handle) {
++        handles[slot] = handle;
++        present |= 1u << slot; // Keep cached null failures distinct from untried slots.
++    }
++
++    template <typename Fn>
++    void ForEach(Fn&& fn) const {
++        for (u32 pending = present; pending; pending &= pending - 1) {
++            fn(handles[std::countr_zero(pending)]);
++        }
++    }
++};
++
+ /// A texture uploaded from guest memory (decoded from its TIC descriptor).
+ struct SampledTexture {
+     bool ok = false;
+@@ -862,7 +891,7 @@
+     u32 levels = 1, layers = 1;
+     bool is_3d = false;
+     VkComponentMapping swizzle{};
+-    std::map<int, VkImageView> views; ///< by VkImageViewType
++    SampledViewCache views;
+     // Small textures may be rewritten by the game's CPU every frame (the tonemap's
+     // exposure texture is): they are re-hashed once per frame and re-uploaded.
+     u64 gpu_address = 0;
+@@ -878,7 +907,22 @@
+ struct RetiredTexture {
+     VkImage image = VK_NULL_HANDLE;
+     VkDeviceMemory memory = VK_NULL_HANDLE;
+-    std::map<int, VkImageView> views;
++    // Render targets support arbitrary subresource views. Keep their
++    // existing map layout, separate from the bounded sampled views.
++    using TargetViewMap = std::map<int, VkImageView>;
++    std::variant<TargetViewMap, SampledViewCache> views;
++
++    TargetViewMap& TargetViews() { return std::get<TargetViewMap>(views); }
++    const TargetViewMap& TargetViews() const { return std::get<TargetViewMap>(views); }
++
++    template <typename Fn>
++    void ForEachView(Fn&& fn) const {
++        if (const auto* sampled = std::get_if<SampledViewCache>(&views)) {
++            sampled->ForEach(fn);
++        } else {
++            for (const auto& [type, view] : TargetViews()) fn(view);
++        }
++    }
+ };
+
+ u64 HashBytes(const u8* data, size_t size) {
+@@ -3020,11 +3064,12 @@
+         RetiredTexture t;
+         t.image = old.image;
+         t.memory = old.memory;
++        auto& views = t.TargetViews();
+         int fake = 1000;
+-        if (old.attach_view) t.views[fake++] = old.attach_view;
+-        if (old.sample_view && old.sample_view != old.attach_view) t.views[fake++] = old.sample_view;
+-        for (const auto& [k, v] : old.views) t.views[fake++] = v;
+-        for (const auto& [k, v] : old.sample_views) t.views[fake++] = v;
++        if (old.attach_view) views[fake++] = old.attach_view;
++        if (old.sample_view && old.sample_view != old.attach_view) views[fake++] = old.sample_view;
++        for (const auto& [k, v] : old.views) views[fake++] = v;
++        for (const auto& [k, v] : old.sample_views) views[fake++] = v;
+         retired.push_back(std::move(t));
+     }
+
+@@ -6229,25 +6274,26 @@
+             log_fail("upload", key);
+             return VK_NULL_HANDLE;
+         }
+-        VkImageViewType view_type = VK_IMAGE_VIEW_TYPE_2D;
++        auto slot = SampledViewCache::k2D;
+         switch (type) {
+-        case Shader::TextureType::ColorArray2D: view_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY; break;
+-        case Shader::TextureType::ColorCube: view_type = VK_IMAGE_VIEW_TYPE_CUBE; break;
+-        case Shader::TextureType::ColorArrayCube: view_type = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY; break;
+-        case Shader::TextureType::Color3D: view_type = VK_IMAGE_VIEW_TYPE_3D; break;
++        case Shader::TextureType::ColorArray2D: slot = SampledViewCache::k2DArray; break;
++        case Shader::TextureType::ColorCube: slot = SampledViewCache::kCube; break;
++        case Shader::TextureType::ColorArrayCube: slot = SampledViewCache::kCubeArray; break;
++        case Shader::TextureType::Color3D: slot = SampledViewCache::k3D; break;
+         default: break;
+         }
+         // The shader's view type must be compatible with how the image was made.
+-        if ((view_type == VK_IMAGE_VIEW_TYPE_3D) != tex.is_3d ||
+-            ((view_type == VK_IMAGE_VIEW_TYPE_CUBE || view_type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) &&
++        if ((slot == SampledViewCache::k3D) != tex.is_3d ||
++            ((slot == SampledViewCache::kCube || slot == SampledViewCache::kCubeArray) &&
+              (!tex.cube || tex.layers % 6 != 0))) {
+             ++texture_view_mismatch;
+             log_fail("view type", key ^ 1);
+             return VK_NULL_HANDLE;
+         }
+-        if (const auto v = tex.views.find(view_type); v != tex.views.end()) {
+-            return v->second;
+-        }
++        if (const auto* view = tex.views.Find(slot)) {
++            return *view;
++        }
++        const VkImageViewType view_type = SampledViewCache::types[slot];
+         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+         vci.image = tex.image;
+         vci.viewType = view_type;
+@@ -6259,14 +6305,14 @@
+         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, tex.levels, 0, layers};
+         VkImageView view = VK_NULL_HANDLE;
+         vk.vkCreateImageView(device, &vci, nullptr, &view);
+-        tex.views[view_type] = view;
++        tex.views.Store(slot, view);
+         return view;
+     }
+
+     /// Destroys a replaced texture once the GPU is done with the frame using it.
+     void RetireTexture(SampledTexture&& t) {
+-        // Transfer cached view nodes; both callers discard the source.
+-        retired.emplace_back(t.image, t.memory, std::move(t.views));
++        // Copy only the bounded set of handles; both callers discard the source.
++        retired.emplace_back(t.image, t.memory, t.views);
+     }
+
+     /// A one-off host-visible buffer holding `size` bytes of `data`, freed by
+@@ -6319,7 +6365,7 @@
+         staging_retired_prev.clear();
+         staging_retired_prev.swap(staging_retired);
+         for (auto& t : retired_prev) {
+-            for (auto& [type, v] : t.views) vk.vkDestroyImageView(device, v, nullptr);
++            t.ForEachView([&](VkImageView view) { vk.vkDestroyImageView(device, view, nullptr); });
+             vk.vkDestroyImage(device, t.image, nullptr);
+             vk.vkFreeMemory(device, t.memory, nullptr);
+         }
