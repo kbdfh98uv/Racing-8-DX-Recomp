@@ -1149,6 +1149,14 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(recreation_test), '-o', str(root / 'image_recreation_test')], check=True)
         subprocess.run([str(root / 'image_recreation_test')], check=True)
+        attachment_fixture = (ROOT / 'tests/render_attachment_prefix_fixture.cpp').read_text()
+        attachment_test = root / 'render_attachment_prefix_test.cpp'
+        attachment_test.write_text(attachment_fixture.replace('/* EXACT_BEGIN_RENDERING */',
+                                                               exact_block('    bool BeginRendering(', '\n    }')))
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-Wno-missing-field-initializers', str(attachment_test), '-o',
+                        str(root / 'render_attachment_prefix_test')], check=True)
+        subprocess.run([str(root / 'render_attachment_prefix_test')], check=True)
         assert source.count('LowSpec::RunJobs(') == 4
         assert 'TextureIdSet seen_ids;' in source
         assert 'std::unordered_set<u64>& keys)' in source
