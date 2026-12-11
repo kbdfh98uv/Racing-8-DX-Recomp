@@ -70,6 +70,7 @@ def main():
         apply('phase18-platform-base.patch', section((patches / '0001-static-explicit-content-and-dlc.patch').read_text(), 'src/suyu_cmd/kr_platform.h'))
         apply('phase18.patch', (patches / '0051-low-spec-phase18-n100-lock60.patch').read_text())
         apply('phase18b.patch', (patches / '0052-low-spec-phase18b-effects.patch').read_text())
+        apply('upscale-pass-scratch.patch', (patches / '0071-reuse-upscale-pass-scratch.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -164,6 +165,19 @@ int main(){
                         '-Werror', '-I', str(root), str(clear_test), '-o', str(root / 'clear_aspects_test')], check=True)
         subprocess.run([str(root / 'clear_aspects_test')], check=True)
         source = (root / RENDERER).read_text()
+        upscale_begin = source.index('    struct UpscalePass {')
+        upscale_end = source.index('    void BeginFrameScale', upscale_begin)
+        upscale_fixture = (ROOT / 'tests/upscale_pass_fixture.cpp').read_text()
+        upscale_test = root / 'upscale_pass.cpp'
+        upscale_test.write_text(upscale_fixture.replace('/* EXACT_UPSCALE */', source[upscale_begin:upscale_end]))
+        upscale_exe = root / 'upscale_pass'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(upscale_test), '-o', str(upscale_exe)], check=True)
+        upscale_env = dict(os.environ)
+        for key in ('KARTRECOMP_PASS_LOG', 'KARTRECOMP_PASS_LOG_FROM'):
+            upscale_env.pop(key, None)
+        subprocess.run([str(upscale_exe)], env=upscale_env, check=True)
+        subprocess.run([str(upscale_exe)], env=dict(upscale_env, KARTRECOMP_PASS_LOG='1'), check=True)
         assert source.count('shader_module_reuse.Acquire(') == 1
         assert source.count('shader_module_reuse.Release(') == 2
         begin_present = source.index('    static bool FullPresentWrite(')

@@ -1,0 +1,46 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7415,22 +7415,35 @@
+         scene_scale = split_mode ? out_scale * scene_ratio : out_scale;
+     }
+
++    struct UpscalePass {
++        const Command* cmd;
++        std::optional<ImageKey> key;
++        bool depth, tonemap_format;
++        u32 draws = 0;
++    };
++    std::vector<UpscalePass> upscale_pass_scratch;
++
+     /// Where the HUD starts: the 3D scene ends with a tonemap pass writing an RGB10A2 full-size image T, and the HUD is
+     /// the next pass that draws into T again (or, with no HUD, the pass that reads T into the window image).
+     void FindUpscalePoint(const Frame& frame) {
+-        struct Pass {
+-            const Command* cmd;
+-            std::optional<ImageKey> key;
+-            bool depth, tonemap_format;
+-            u32 draws = 0;
+-        };
++        using Pass = UpscalePass;
+         const auto key_of = [&](const TextureDesc& t) -> std::optional<ImageKey> {
+             if (!t.valid || t.width == 0) return std::nullopt;
+             const auto info = MapFormat(t.format);
+             if (!info) return std::nullopt;
+             return ImageKey{t.pool, t.offset, TexelClass(info->format), t.width, t.height};
+         };
+-        std::vector<Pass> passes;
++        auto& passes = upscale_pass_scratch;
++        // Only this render-thread scan uses these records. Keep a small
++        // high-water mark but release outlier storage at the end of the scan,
++        // after the optional logger has read the records.
++        struct RecyclePasses {
++            std::vector<Pass>& list;
++            ~RecyclePasses() {
++                list.clear();
++                if (list.capacity() > 128) std::vector<Pass>{}.swap(list);
++            }
++        } recycle_passes{passes};
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
+         for (const FrameCommand& fc : frame.commands) {
