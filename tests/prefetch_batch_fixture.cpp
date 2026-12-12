@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <map>
 #include <thread>
-#include <unordered_set>
+#include <set>
 #include <vector>
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"
 using u32=std::uint32_t; using u64=std::uint64_t;
@@ -46,7 +46,7 @@ struct DecodedTexture {
 };
 struct SampledTexture {bool ok=true; int format=1;};
 struct Backend {
-    std::unordered_set<u64> deferred_keys;
+    std::vector<u64> deferred_keys;
     std::map<u64,SampledTexture> sampled;
     std::vector<u64> order;
     std::array<std::atomic<unsigned>,256> decoded{};
@@ -93,6 +93,30 @@ int main(){
     assert(Backend::EstimatePrefetchBytes({1,1,99,4096,256})==3*mib+4096);
     assert(Backend::EstimatePrefetchBytes({1,1,65*mib})==4096);
     assert(Backend::EstimatePrefetchBytes({1,0,8*mib})==4096);
+    for (const size_t count : {0u, 1u, 13u, 97u, 600u, 1100u}) {
+        Backend b;
+        std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;
+        std::set<u64> expected;
+        const auto done = count / 3;
+        for (size_t i = 0; i < count; ++i) {
+            const u64 key = (17 * i) % 521;
+            jobs.push_back({key, {key}});
+            if (i >= done) expected.insert(key);
+        }
+        b.SetDeferredTextureKeys(jobs, done);
+        for (u64 key = 0; key < 600; ++key)
+            assert(b.IsDeferredTexture(key) == expected.contains(key));
+        const auto capacity = b.deferred_keys.capacity();
+        b.PrefetchTextures({});
+        assert(b.deferred_keys.empty() && !b.IsDeferredTexture(17));
+        assert(b.deferred_keys.capacity() == capacity);
+        if (count == 1100) {
+            b.SetDeferredTextureKeys(jobs, 0);
+            assert(b.deferred_keys.capacity() > 1024);
+            b.PrefetchTextures({});
+            assert(b.deferred_keys.capacity() == 0);
+        }
+    }
     if (std::getenv("KARTRECOMP_TEST_BATCH_RSS")) {
         Backend b;b.stress=true;b.scenario=2;
         std::vector<std::pair<u64,Tegra::Texture::TICEntry>> jobs;

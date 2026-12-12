@@ -79,6 +79,7 @@ def main():
         apply('program-texture-snapshots.patch', (patches / '0077-share-identical-program-texture-snapshots.patch').read_text())
         apply('program-prebuild-keys.patch', (patches / '0078-share-program-prebuild-keys.patch').read_text())
         apply('program-texture-blocks.patch', (patches / '0079-block-program-texture-snapshots.patch').read_text())
+        apply('deferred-textures.patch', (patches / '0080-store-deferred-texture-keys-contiguously.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
