@@ -1,0 +1,28 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4007,6 +4007,7 @@
+         size_t table_capacity = 0, block_left = 0;
+         TextureTable* next_snapshot = nullptr;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
++        static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+         TextureIdSet seen_ids;
+         std::unordered_set<u64> tex_keys;
+         std::vector<std::pair<u64, Tegra::Texture::TICEntry>> tex_jobs;
+@@ -4021,7 +4022,7 @@
+                 break;
+             case Op::BindTexture:
+                 if (c.stage < 6 && c.index < 32) textures[c.stage][c.index] = c.handle;
+-                if (c.handle && seen_ids.Insert(static_cast<u32>(c.handle & 0xFFFFF))) {
++                if (c.handle && !no_prefetch && seen_ids.Insert(static_cast<u32>(c.handle & 0xFFFFF))) {
+                     QueueTexturePrefetch(static_cast<u32>(c.handle & 0xFFFFF), tex_jobs, tex_keys);
+                 }
+                 break;
+@@ -4064,7 +4065,6 @@
+                 break;
+             }
+         }
+-        static const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
+         if (!no_prefetch) {
+             Profile::Scope ps{prof, Profile::PrebuildTextures};
+             PrefetchTextures(tex_jobs);

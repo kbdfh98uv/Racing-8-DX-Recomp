@@ -14,6 +14,7 @@
 #include <vector>
 #include <unordered_set>
 #include <memory>
+#include <optional>
 
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
@@ -33,7 +34,7 @@ struct Command {
     std::vector<u64> keys;
     const auto& Shaders() const { return keys; }
 };
-namespace Tegra::Texture { struct TICEntry {}; }
+namespace Tegra::Texture { struct TICEntry { u32 id; }; }
 struct FrameCommand { const Command* cmd; };
 struct Frame { std::vector<FrameCommand> commands; };
 
@@ -58,12 +59,21 @@ struct Renderer {
         enum { PrebuildTextures };
         struct Scope { explicit Scope(Profile&, int) {} };
     } prof;
-    struct TextureIdSet {
-        std::set<u32> ids;
-        bool Insert(u32 id) { return ids.insert(id).second; }
-    };
-    template <class T, class S> void QueueTexturePrefetch(u32, T&, S&) {}
-    template <class T> void PrefetchTextures(T&) {}
+#include "native_prefetch_bitmap.inc"
+    size_t discovery_calls = 0;
+    std::vector<u32> prefetch_order;
+    unsigned prefetch_passes = 0;
+    template <class T, class S> void QueueTexturePrefetch(u32 id, T& jobs, S& keys) {
+        ++discovery_calls;
+        if (keys.insert(id).second) jobs.emplace_back(id, Tegra::Texture::TICEntry{id});
+    }
+    template <class T> void PrefetchTextures(const T& jobs) {
+        ++prefetch_passes;
+        for (const auto& [key, tic] : jobs) {
+            assert(key==tic.id);
+            prefetch_order.push_back(tic.id);
+        }
+    }
     unsigned BoundedMemorySetting(const char*, unsigned, unsigned) const { return worker_count; }
     bool SpeculationHolds(const ProgramEntry&, const std::vector<u64>&, const TextureTable&) const { return false; }
     void DestroyProgram(ProgramEntry&) {}
@@ -94,8 +104,15 @@ int main(int argc, char** argv) {
         commands.push_back({Op::Draw,0,0,0,{}});
     }
     Frame f;
-    for(const auto& c:commands) f.commands.push_back({&c});
+    std::vector<u32> expected_prefetch;
+    std::set<u32> seen;
+    for(const auto& c:commands) {
+        f.commands.push_back({&c});
+        if (c.op==Op::BindTexture && seen.insert(c.handle).second) expected_prefetch.push_back(c.handle);
+    }
+    const bool no_prefetch = std::getenv("KARTRECOMP_NATIVE_NOPREFETCH") != nullptr;
     u64 total=0;
+    size_t discoveries=0;
     const auto begin=std::chrono::steady_clock::now();
     for(unsigned repeat=0;repeat<repeats;++repeat) {
         Renderer renderer;
@@ -113,7 +130,17 @@ int main(int argc, char** argv) {
         renderer.PrebuildPrograms(f);
         assert(renderer.programs.size()==(did_build ? count : 0));
         assert(renderer.program_failures==(did_build ? count/7 : 0));
+        if (no_prefetch) {
+            assert(renderer.discovery_calls==0 && renderer.prefetch_passes==0 && renderer.prefetch_order.empty());
+        } else {
+            assert(renderer.discovery_calls==expected_prefetch.size()*2 && renderer.prefetch_passes==2);
+            assert(renderer.prefetch_order.size()==expected_prefetch.size()*2);
+            assert(std::equal(expected_prefetch.begin(),expected_prefetch.end(),renderer.prefetch_order.begin()));
+            assert(std::equal(expected_prefetch.begin(),expected_prefetch.end(),
+                              renderer.prefetch_order.begin()+expected_prefetch.size()));
+        }
+        discoveries+=renderer.discovery_calls;
     }
     std::cout << std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-begin).count()/repeats
-              << " us/frame walk; checksum=" << total << '\n';
+              << " us/frame walk; checksum=" << total << "; discoveries=" << discoveries << '\n';
 }
