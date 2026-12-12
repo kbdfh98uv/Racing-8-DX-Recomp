@@ -82,6 +82,7 @@ def main():
         apply('deferred-textures.patch', (patches / '0080-store-deferred-texture-keys-contiguously.patch').read_text())
         apply('pipeline-vertex-slices.patch', (patches / '0081-pack-pipeline-prebuild-vertex-inputs.patch').read_text())
         apply('repeat-pipeline-prebuild.patch', (patches / '0082-skip-repeat-pipeline-prebuild-lookups.patch').read_text())
+        apply('gate-renderer-diagnostics.patch', (patches / '0083-gate-renderer-log-only-work.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -177,7 +178,7 @@ int main(){
         subprocess.run([str(root / 'clear_aspects_test')], check=True)
         source = (root / RENDERER).read_text()
         debug_start = source.index('    static bool DebugTargetGrid()')
-        debug_end = source.index('    /// Texture for one sampler', debug_start)
+        debug_end = source.index('    void TraceDummyTexture(', debug_start)
         debug_fixture = (ROOT / 'tests/debug_draw_targets_fixture.cpp').read_text()
         debug_test = root / 'debug_draw_targets.cpp'
         debug_test.write_text(debug_fixture.replace('/* EXACT_DEBUG_TARGETS */', source[debug_start:debug_end]))
@@ -189,6 +190,25 @@ int main(){
         subprocess.run([str(debug_exe)], env=debug_env, check=True)
         for view in ('grid', 'not-grid'):
             subprocess.run([str(debug_exe)], env=dict(debug_env, KARTRECOMP_NATIVE_VIEW=view), check=True)
+        diag_begin = source.index('    void TraceDummyTexture(')
+        diag_end = source.index('    /// Texture for one sampler', diag_begin)
+        diag_fixture = (ROOT / 'tests/renderer_diagnostics_fixture.cpp').read_text()
+        diag_test = root / 'renderer_diagnostics.cpp'
+        diag_test.write_text(diag_fixture.replace('/* EXACT_DIAGNOSTICS */', source[diag_begin:diag_end]))
+        diag_exe = root / 'renderer_diagnostics'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(diag_test), '-o', str(diag_exe)], check=True)
+        for log in (False, True):
+            for trace in (False, True):
+                diag_env = dict(os.environ)
+                for opt, enabled in (('NVN_RE', log), ('FACE_TRACE', trace)):
+                    k = f'KARTRECOMP_{opt}'
+                    diag_env.pop(k, None)
+                    if enabled:
+                        diag_env[k] = '1'
+                subprocess.run([str(diag_exe)], env=diag_env, check=True)
+        assert 'if (log_draw_summary) RecordFrameDrawSummary(st, done);' in source
+        assert source.count('if (log_draw_summary)') == 2
         assert source.count('        BeginDebugTargetTracking();') == 1
         assert source.count('        RecordDebugDrawTargets(st.colors);') == 1
         upscale_begin = source.index('    struct UpscalePass {')

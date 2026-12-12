@@ -1,0 +1,106 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -5761,5 +5761,5 @@
+             } else if (d.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                 const auto& td = stage.info.texture_descriptors[d.desc_index];
+-                if (slot_logs < 60 || (dump_frame && pass_index > 30)) {
++                if ((slot_logs < 60 || (dump_frame && pass_index > 30)) && KartRe::Enabled()) {
+                     ++slot_logs;
+                     std::string bound;
+@@ -6002,4 +6002,41 @@
+             }
+         }
++    }
++
++    void TraceDummyTexture(const DrawState& st, int nvn_stage, const Shader::TextureDescriptor& td, u32 slot) {
++        static const bool face_trace = [] { const char* v = std::getenv("KARTRECOMP_FACE_TRACE"); return v && *v == '1'; }();
++        if (const bool log = KartRe::Enabled(); log || face_trace) {
++            const char* reason = "upload/view failed";
++            if (td.cbuf_index != 2) reason = "not cbuf2 (bindless)";
++            else if (slot >= 32) reason = "slot>=32";
++            else if (st.textures[nvn_stage][slot] == 0) reason = "no handle bound";
++            else if (td.is_depth) reason = "depth compare texture";
++            if (log) ++dummy_reasons[fmt::format("{} type={}", reason, static_cast<int>(td.type))];
++            {
++                static int dummy_lines = 0;
++                if (face_trace && !st.colors.empty() && st.colors[0] && st.colors[0]->guest_height == 256 && st.colors[0]->guest_width <= 256 && dummy_lines++ < 100) {
++                    const u64 hh = slot < 32 ? st.textures[nvn_stage][slot] : 0;
++                    const TextureDesc t3 = hh ? Core::NvnHost::LookupTextureId(static_cast<u32>(hh & 0xFFFFF)) : TextureDesc{};
++                    fmt::print(stderr, "face-trace frame {} DUMMY texture ({}) slot {} handle {:#x} desc valid {} {}x{} fmt {} levels {} target {}\n", frames, reason, slot, hh, t3.valid,
++                               t3.width, t3.height, t3.format, t3.levels, t3.target);
++                }
++            }
++        }
++    }
++
++    static bool FrameDrawSummaryEnabled(u64 frame) {
++        return KartRe::Enabled() && frame % 300 == 299;
++    }
++
++    void RecordFrameDrawSummary(const DrawState& st, bool done) {
++        std::string sig;
++        for (const auto* img : st.colors) {
++            sig += img ? fmt::format("{}x{}:{} ", img->width, img->height,
++                                     static_cast<int>(img->info.format))
++                       : std::string{"null "};
++        }
++        sig += st.depth ? fmt::format("| d{}x{}", st.depth->width, st.depth->height)
++                        : std::string{"| nodepth"};
++        ++frame_draws[sig + (done ? "" : " SKIPPED")];
+     }
+
+@@ -6206,22 +6243,5 @@
+         }
+         ++textures_dummy;
+-        {
+-            const char* reason = "upload/view failed";
+-            if (td.cbuf_index != 2) reason = "not cbuf2 (bindless)";
+-            else if (slot >= 32) reason = "slot>=32";
+-            else if (st.textures[nvn_stage][slot] == 0) reason = "no handle bound";
+-            else if (td.is_depth) reason = "depth compare texture";
+-            ++dummy_reasons[fmt::format("{} type={}", reason, static_cast<int>(td.type))];
+-            {
+-                static const bool face_trace = [] { const char* v = std::getenv("KARTRECOMP_FACE_TRACE"); return v && *v == '1'; }();
+-                static int dummy_lines = 0;
+-                if (face_trace && !st.colors.empty() && st.colors[0] && st.colors[0]->guest_height == 256 && st.colors[0]->guest_width <= 256 && dummy_lines++ < 100) {
+-                    const u64 hh = slot < 32 ? st.textures[nvn_stage][slot] : 0;
+-                    const TextureDesc t3 = hh ? Core::NvnHost::LookupTextureId(static_cast<u32>(hh & 0xFFFFF)) : TextureDesc{};
+-                    fmt::print(stderr, "face-trace frame {} DUMMY texture ({}) slot {} handle {:#x} desc valid {} {}x{} fmt {} levels {} target {}\n", frames, reason, slot, hh, t3.valid,
+-                               t3.width, t3.height, t3.format, t3.levels, t3.target);
+-                }
+-            }
+-        }
++        TraceDummyTexture(st, nvn_stage, td, slot);
+         info.sampler = sampler;
+         switch (td.type) {
+@@ -10504,4 +10524,5 @@
+         for (auto& stage : st.uniforms) for (auto& r : stage) r.snapshot = 0;
+         for (auto& stage : st.storage) for (auto& r : stage) r.snapshot = 0;
++        const bool log_draw_summary = FrameDrawSummaryEnabled(frames);
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -10696,15 +10717,5 @@
+                     done = Draw(st, c);
+                 }
+-                if (frames % 300 == 299) {
+-                    std::string sig;
+-                    for (const auto* img : st.colors) {
+-                        sig += img ? fmt::format("{}x{}:{} ", img->width, img->height,
+-                                                 static_cast<int>(img->info.format))
+-                                   : std::string{"null "};
+-                    }
+-                    sig += st.depth ? fmt::format("| d{}x{}", st.depth->width, st.depth->height)
+-                                    : std::string{"| nodepth"};
+-                    ++frame_draws[sig + (done ? "" : " SKIPPED")];
+-                }
++                if (log_draw_summary) RecordFrameDrawSummary(st, done);
+                 break;
+             }
+@@ -10966,5 +10977,5 @@
+             resize_pending = true;
+         }
+-        if (frames % 300 == 299) {
++        if (log_draw_summary) {
+             KartRe::Log("frame {} commands {} submits {} guest draws {} draws by target:", frames,
+                         frame.commands.size(), frame.submits, frame.guest_draws);
