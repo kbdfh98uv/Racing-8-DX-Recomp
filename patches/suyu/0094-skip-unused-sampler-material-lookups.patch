@@ -1,0 +1,63 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2418,6 +2418,11 @@
+         return static_cast<u64>(quarter_steps + 64) * 0xD6E8FEB86659FD93ULL;
+     }
+
++    bool SamplerSceneLodMayMatter(bool depth_compare, bool lod_zero, bool no_mips) const {
++        if (depth_compare || lod_zero || no_mips || post_phase) return false;
++        return out_height > 1080 || (split_mode && scene_ratio < 0.999f);
++    }
++
+     /// Whether a guest texture is a surface material (colour map on a model): small 2D colour formats. The LOD shift is for these
+     /// only. Applied to everything it broke the lighting and shadows (baked light-map atlases, shadow masks, normal maps and
+     /// look-up tables are data, and the game picks their detail level for itself).
+@@ -2435,7 +2440,7 @@
+     /// The game's sampler (TSC) for a texture handle (sampler ID in bits 20..31),
+     /// as a cached Vulkan sampler. Falls back to the default sampler when the
+     /// descriptor cannot be read.
+-    VkSampler GameSampler(u64 handle, bool depth_compare, bool lod_zero = false, bool material = false) {
++    VkSampler GameSampler(u64 handle, bool depth_compare, bool lod_zero = false, bool consider_material = false) {
+         static const bool old_shadow = [] {
+             const char* t = std::getenv("KARTRECOMP_NATIVE_SIMPLE");
+             return t && std::strstr(t, "oldshadow");
+@@ -2450,11 +2455,16 @@
+         }
+         u64 key = tsc.raw[0] * 0x9E3779B97F4A7C15ULL ^ tsc.raw[1] * 0xC2B2AE3D27D4EB4FULL ^
+                   tsc.raw[2] * 31 ^ tsc.raw[3] ^ (depth_compare ? 1 : 0) ^ (lod_zero ? 2 : 0);
+-        // Scene LOD is already quantized: use the same quarter steps for the key and sampler.
+-        const int lod_steps = !material || depth_compare || lod_zero || tsc.mipmap_filter == Tegra::Texture::TextureMipmapFilter::None
+-                                  ? 0 : SceneLodQuarterSteps();
++        const bool no_mips = tsc.mipmap_filter == Tegra::Texture::TextureMipmapFilter::None;
++        const bool bias_possible = consider_material && SamplerSceneLodMayMatter(depth_compare, lod_zero, no_mips);
++        const bool ultra_mode = consider_material && overlay && overlay->Settings().ultra;
++        // Looking up the texture description takes a shared lock. The material
++        // class cannot affect the key or filter if both overrides are inactive.
++        const bool material = (bias_possible || ultra_mode) &&
++                              IsMaterialTexture(Core::NvnHost::LookupTextureId(static_cast<u32>(handle & 0xFFFFF)));
++        const int lod_steps = material && bias_possible ? SceneLodQuarterSteps() : 0;
+         key ^= SceneLodKey(lod_steps);
+-        const bool ultra = overlay && overlay->Settings().ultra && material;
++        const bool ultra = ultra_mode && material;
+         key ^= ultra ? 0x5851F42D4C957F2DULL : 0;
+         if (const auto it = game_samplers.find(key); it != game_samplers.end()) {
+             return it->second;
+@@ -2487,7 +2497,6 @@
+         sci.addressModeW = wrap(tsc.wrap_p);
+         sci.mipLodBias = tsc.LodBias() + lod_steps * 0.25f;
+         // No mipmap filter means level 0 only (minLod 0, maxLod 0.25, as suyu does).
+-        const bool no_mips = tsc.mipmap_filter == TextureMipmapFilter::None;
+         sci.minLod = no_mips ? 0.0f : tsc.MinLod();
+         sci.maxLod = no_mips ? 0.25f : std::max(tsc.MaxLod(), sci.minLod);
+         if (lod_zero) {
+@@ -6285,8 +6294,7 @@
+                                     td3.format, td3.target, td3.pool, td3.offset);
+                     }
+                     info.imageView = view;
+-                    info.sampler = GameSampler(handle, false, false,
+-                                               IsMaterialTexture(Core::NvnHost::LookupTextureId(static_cast<u32>(handle & 0xFFFFF))));
++                    info.sampler = GameSampler(handle, false, false, true);
+                     ++textures_uploaded;
+                     return info;
+                 }

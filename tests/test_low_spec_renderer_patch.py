@@ -93,6 +93,7 @@ def main():
         apply('native-submit-profiling.patch', (patches / '0091-gate-native-submit-profiling.patch').read_text())
         apply('native-prebuilt-program-nodes.patch', (patches / '0092-transfer-prebuilt-program-nodes.patch').read_text())
         apply('native-program-bindings.patch', (patches / '0093-reserve-native-program-descriptors.patch').read_text())
+        apply('native-sampler-material.patch', (patches / '0094-skip-unused-sampler-material-lookups.patch').read_text())
         source = (root / RENDERER).read_text()
         bindings_begin = source.index('    static size_t ProgramBindingCount(')
         bindings_end = source.index('    /// Translates one NVN program', bindings_begin)

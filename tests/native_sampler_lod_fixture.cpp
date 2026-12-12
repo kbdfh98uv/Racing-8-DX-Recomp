@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string_view>
+#include <shared_mutex>
 
 using u64 = std::uint64_t;
 struct Sampler {
@@ -31,6 +32,50 @@ struct Sampler {
         return static_cast<u64>(std::lround(bias * 4.0f) + 64) * 0xD6E8FEB86659FD93ULL;
     }
 };
+
+template <bool optimized, class Lookup>
+std::pair<u64, bool> SamplerPolicy(const Sampler& sampler, bool consider, bool depth, bool pinned,
+                                  bool no_mips, bool ultra_mode, bool res_steps, Lookup lookup) {
+    bool material;
+    int steps;
+    if constexpr (optimized) {
+        const bool bias = consider && sampler.SamplerSceneLodMayMatter(depth, pinned, no_mips);
+        material = (bias || (consider && ultra_mode)) && lookup();
+        steps = material && bias ? sampler.SceneLodQuarterSteps() : 0;
+    } else {
+        material = consider && lookup();
+        steps = material && !depth && !pinned && !no_mips
+                    ? static_cast<int>(sampler.Baseline(res_steps) * 4.0f) : 0;
+    }
+    const bool ultra = ultra_mode && material;
+    return {Sampler::SceneLodKey(steps) ^ (ultra ? 0x5851F42D4C957F2DULL : 0),
+            ultra && !no_mips && !depth && !pinned};
+}
+
+template <bool optimized>
+void BenchPolicy(bool res_steps, unsigned mode) {
+    std::shared_mutex lock;
+    Sampler state;
+    state.out_height = mode == 1 ? 2160 : 1080;
+    state.post_phase = mode == 2;
+    state.split_mode = state.upscaler.enabled = (mode == 3);
+    state.scene_ratio = (mode == 3) ? .6f : 1.0f;
+    u64 sum = 0;
+    size_t reads = 0;
+    const auto start = std::chrono::steady_clock::now();
+    constexpr unsigned n = 1'000'000;
+    for (unsigned i = 0; i < n; ++i) {
+        const bool ultra = mode == 4;
+        const auto r = SamplerPolicy<optimized>(state, true, false, false, i % 5 == 1, ultra, res_steps, [&] {
+            std::shared_lock l(lock);
+            ++reads;
+            return (i & 7) != 0;
+        });
+        sum += r.first + r.second;
+    }
+    const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+    std::cout << ns / n << ' ' << sum << ' ' << reads << '\n';
+}
 
 template <bool optimized, bool scaled>
 void Bench(bool res_steps) {
@@ -57,6 +102,12 @@ void Bench(bool res_steps) {
 int main(int argc, char** argv) {
     const char* setting = std::getenv("KARTRECOMP_LOD_RES");
     const bool res_steps = !setting || *setting != '0';
+    if (argc == 4) {
+        const unsigned mode = static_cast<unsigned>(std::atoi(argv[3]));
+        if (std::string_view(argv[1]) == "new") BenchPolicy<true>(res_steps, mode);
+        else BenchPolicy<false>(res_steps, mode);
+        return 0;
+    }
     if (argc == 3) {
         const bool optimized = std::string_view(argv[1]) == "new";
         if (std::string_view(argv[2]) == "scaled") {
@@ -86,5 +137,26 @@ int main(int argc, char** argv) {
             }
         }
     }
+    unsigned policies=0;
+    for (int height : {720, 1080, 1440, 2160}) {
+        for (unsigned f = 0; f < 1024; ++f) {
+            Sampler s;
+            s.out_height=height;
+            s.split_mode=f&1; s.upscaler.enabled=f&2; s.post_phase=f&4; s.jitter_frame=f&8;
+            s.scene_ratio=(f&16) ? .625f : 1.0f;
+            const bool consider=f&32, depth=f&64, pinned=f&128, no_mips=f&256, ultra=f&512;
+            for (bool material : {false,true}) {
+                const auto baseline=SamplerPolicy<false>(s,consider,depth,pinned,no_mips,ultra,res_steps,
+                                                          [&] { return material; });
+                unsigned lookups=0;
+                const auto changed=SamplerPolicy<true>(s,consider,depth,pinned,no_mips,ultra,res_steps,
+                                                       [&] { ++lookups; return material; });
+                assert(baseline==changed);
+                if (!consider || (!ultra && (depth || pinned || no_mips || s.post_phase))) assert(!lookups);
+                ++policies;
+            }
+        }
+    }
+    std::cout << policies << " exact material lookup policies\n";
     std::cout << count << " exact sampler bias/key comparisons\n";
 }
