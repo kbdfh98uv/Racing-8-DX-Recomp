@@ -155,7 +155,10 @@ int main() {
     b.ss_cmd = b.hud_cmd = &commands[15];
     assert(b.PrebuildPipelines(MakeFrame(commands)));
     assert(b.key_builds == 16);
-    assert(b.built.size() == 15 && b.pipelines.size() == 15 && b.pipeline_failures == 1);
+    if (std::getenv("KARTRECOMP_NATIVE_NOPARALLEL"))
+        assert(b.built.empty() && b.pipelines.empty() && b.pipeline_failures == 0);
+    else
+        assert(b.built.size() == 15 && b.pipelines.size() == 15 && b.pipeline_failures == 1);
     assert(b.supersample == 1 && b.upscale == 1 && b.ui == 1 && b.target == 1);
     for (size_t i=0;i<b.built.size();++i) assert(b.pipelines.at(b.built[i])==i);
     std::puts("Pipeline walk state invalidation and publication PASS");

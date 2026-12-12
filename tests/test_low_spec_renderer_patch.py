@@ -84,6 +84,7 @@ def main():
         apply('repeat-pipeline-prebuild.patch', (patches / '0082-skip-repeat-pipeline-prebuild-lookups.patch').read_text())
         apply('gate-renderer-diagnostics.patch', (patches / '0083-gate-renderer-log-only-work.patch').read_text())
         apply('large-texture-hash.patch', (patches / '0084-skip-unused-large-texture-hashes.patch').read_text())
+        apply('pending-pipeline-results.patch', (patches / '0085-write-pipeline-results-into-pending-nodes.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -1074,7 +1075,7 @@ int main() {
         subprocess.run([str(root / 'state_test')], check=True)
         assert 'ComputeVertexLayout(' not in source
         assert 'CachedVertexLayout(it->second.stages.front(), st);' in source
-        assert 'results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);' in source
+        assert '*j.result = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);' in source
         assert 'cbs.attachmentCount = color_count;' in source
         assert 'prci.colorAttachmentCount = color_count;' in source
         # Exercise the actual attachment count expression for the complete
@@ -1278,10 +1279,12 @@ int main() {
         queue_types = queue[queue.index('        struct Job {'):queue.index('        DrawState st = persistent_state;')]
         queue_types = queue_types.replace('        std::vector<u64> program_key;\n', '')
         discover = queue.index('                if (pipelines.contains(key)')
-        discover_end = queue.index('                continue;', discover)
+        discover_end = queue.index('\n                continue;\n', discover) + 1
         worker = queue.index('            const Job& j = jobs[i];')
         worker_end = queue.index('        });', worker)
-        publication = queue.index('        for (size_t i = 0; i < jobs.size(); ++i)')
+        finish_walk = queue.index('        if (jobs.size() < 2)')
+        finish_walk_end = queue.index('        const u32 count', finish_walk)
+        publication = queue.index('        for (const Job& job : jobs)')
         publication_end = queue.index('        return true;', publication)
         queue_fixture = (ROOT / 'tests/pipeline_queue_fixture.cpp').read_text()
         queue_test = root / 'pipeline_queue_test.cpp'
@@ -1290,10 +1293,12 @@ int main() {
                               .replace('/* EXACT_QUEUE_TYPES */', queue_types)
                               .replace('/* EXACT_QUEUE_DISCOVERY */',
                                        queue[discover:discover_end].replace(' break;', ' continue;'))
+                              .replace('/* EXACT_FINISH_WALK */', queue[finish_walk:finish_walk_end].replace(
+                                  'return serial_miss', 'pipelines.swap(live); return serial_miss'))
                               .replace('/* EXACT_QUEUE_WORKER */', queue[worker:worker_end])
                               .replace('/* EXACT_QUEUE_PUBLICATION */', queue[publication:publication_end]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                        '-Werror', str(queue_test), '-o', str(root / 'pipeline_queue_test')], check=True)
+                        '-Werror', '-pthread', str(queue_test), '-o', str(root / 'pipeline_queue_test')], check=True)
         subprocess.run([str(root / 'pipeline_queue_test')], check=True)
         walk_fixture = (ROOT / 'tests/pipeline_prebuild_walk_fixture.cpp').read_text()
         walk_test = root / 'pipeline_prebuild_walk.cpp'
@@ -1304,6 +1309,7 @@ int main() {
         walk_env = dict(os.environ)
         walk_env.pop('KARTRECOMP_NATIVE_NOPARALLEL', None)
         subprocess.run([str(walk_exe)], env=walk_env, check=True)
+        subprocess.run([str(walk_exe)], env=dict(walk_env, KARTRECOMP_NATIVE_NOPARALLEL='1'), check=True)
         test = root / 'test.cpp'
         test.write_text(r'''
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"

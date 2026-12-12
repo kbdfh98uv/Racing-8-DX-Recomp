@@ -6,6 +6,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -42,19 +43,24 @@ static bool Prebuild(Map& live, const std::vector<std::string>& input, bool no_p
         layouts.push_back(std::move(layout));
         scheduled.push_back(i);
     }
-    if (jobs.size() < 2 || no_parallel) { pipelines.swap(live); return !jobs.empty(); }
-    std::vector<VkPipeline> results(jobs.size());
-    for (std::size_t i = 0; i < results.size(); ++i) {
-        const auto CreatePipeline = [&](const ProgramEntry& prog, PipelineState s, VkPrimitiveTopology prim,
-                                        std::span<const unsigned> attrs, std::span<const unsigned> binds) {
-            assert(&prog == &it->second && s.state == 3 && prim == 1);
-            assert(std::equal(attrs.begin(), attrs.end(), layouts[i].attrs.begin(), layouts[i].attrs.end()));
-            assert(std::equal(binds.begin(), binds.end(), layouts[i].binds.begin(), layouts[i].binds.end()));
-            // Null is an attempted-but-failed pipeline, not a lookup miss.
-            return i % 7 == 0 ? VK_NULL_HANDLE : i + 100;
-        };
-        /* EXACT_QUEUE_WORKER */
-    }
+    /* EXACT_FINISH_WALK */
+    const auto build = [&](std::size_t start) {
+        for (std::size_t i = start; i < jobs.size(); i += 3) {
+            const auto CreatePipeline = [&](const ProgramEntry& prog, PipelineState s, VkPrimitiveTopology prim,
+                                            std::span<const unsigned> attrs, std::span<const unsigned> binds) {
+                assert(&prog == &it->second && s.state == 3 && prim == 1);
+                assert(std::equal(attrs.begin(), attrs.end(), layouts[i].attrs.begin(), layouts[i].attrs.end()));
+                assert(std::equal(binds.begin(), binds.end(), layouts[i].binds.begin(), layouts[i].binds.end()));
+                // Null is an attempted-but-failed pipeline, not a lookup miss.
+                return i % 7 == 0 ? VK_NULL_HANDLE : i + 100;
+            };
+            /* EXACT_QUEUE_WORKER */
+        }
+    };
+    std::thread first(build, 0), second(build, 1);
+    build(2);
+    first.join();
+    second.join();
     /* EXACT_QUEUE_PUBLICATION */
     pipelines.swap(live);
     return true;
@@ -80,7 +86,8 @@ static void Check(unsigned unique, unsigned draws, std::size_t width, bool no_pa
     }
     unsigned failures = 0, expected_failures = 0;
     assert(Prebuild(live, input, no_parallel, scheduled, failures) == !expected.empty());
-    assert(scheduled == expected);
+    if (no_parallel) assert(scheduled.empty());
+    else assert(scheduled == expected);
     if (expected.size() >= 2 && !no_parallel) {
         assert(live.size() == 2 + expected.size());
         for (std::size_t i = 0; i < expected.size(); ++i) {

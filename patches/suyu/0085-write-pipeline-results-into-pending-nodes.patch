@@ -1,0 +1,52 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4073,4 +4073,5 @@
+
+     bool PrebuildPipelines(const Frame& frame) {
++        static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
+         struct Job {
+             VkPipeline* result; ///< stable mapped value of the queued key
+@@ -4081,4 +4082,5 @@
+             std::span<const VkVertexInputBindingDescription> binds;
+         };
++        bool serial_miss = false;
+         std::vector<Job> jobs;
+         PipelineVertexArena<VkVertexInputAttributeDescription> queued_attrs;
+@@ -4142,4 +4144,8 @@
+                 PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+                 if (pipelines.contains(key)) continue;
++                if (no_parallel) {
++                    serial_miss = true;
++                    continue; // recording will build it on demand
++                }
+                 // Tiny queues often see the same long key repeatedly.
+                 if (queued.size() <= 8 && queued.contains(key)) continue;
+@@ -4156,9 +4162,7 @@
+             checked_topology.reset(); // any handled graphics state command
+         }
+-        static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
+-        if (jobs.size() < 2 || no_parallel) {
+-            return !jobs.empty();
+-        }
+-        std::vector<VkPipeline> results(jobs.size());
++        if (jobs.size() < 2) {
++            return serial_miss || !jobs.empty();
++        }
+         const u32 count = BoundedMemorySetting(
+             std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
+@@ -4166,9 +4170,10 @@
+         LowSpec::RunJobs(jobs.size(), count, [&](size_t i) {
+             const Job& j = jobs[i];
+-            results[i] = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);
++            // Each worker owns a different mapped value. The map is not
++            // changed structurally until all workers have joined.
++            *j.result = CreatePipeline(*j.prog, j.st, j.topology, j.attrs, j.binds);
+         });
+-        for (size_t i = 0; i < jobs.size(); ++i) {
+-            if (!results[i]) ++pipeline_failures;
+-            *jobs[i].result = results[i];
++        for (const Job& job : jobs) {
++            if (!*job.result) ++pipeline_failures;
+         }
+         pipelines.merge(queued);
