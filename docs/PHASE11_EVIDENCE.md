@@ -201,3 +201,25 @@ Total new comparisons: 376,152 (321,104 FP, 55,048 other SIMD/crypto/moves). All
 The exact `bb0a998` Linux engine workflow 48553828380 passed. Its downloaded artifact's SHA256SUMS and SOURCE_COMMIT were verified locally. New reproducible synthetic fixture `99d2a63` / `1247d00041abbc713fbe40fe39fd3a2c4e02f2e5` (`recompiler/certify_engine_reservations.py`) ran against that actual engine version `3b51d5fbf5-abi6`. All 20 scenarios passed: at each 8/16/32/64-bit width, ordinary same-value write, ABA write, unrelated granule, same-value release store, and CLREX. The fixture verifies the resulting memory and exclusive status via guest comparisons; any failed comparison branches to a distinct terminal UDF. The engine reported the expected terminal event, 171 native blocks, zero lookup misses, zero unimplemented instructions, zero JIT transitions and zero unresolved import traps. This run uses GPU-disabled synthetic code, not a title boot or proof of GPU/device coherence. The additional 0070 device scalar patch is not part of that engine artifact.
 
 At recording, ten of eleven exact `eb124e3` workflows passed including low-spec, ThreadSanitizer and independent recompiler; engine run 48554823314 has applied all patches and passed the pinned monitor test but remains in compilation. The last two certificate-only independent CI runs are still in progress. Production external/bulk device writers and GPU coherence remain unproven. Phase 11 stays active and the final combined gate remains open; no claim of unsupported reachable instruction absence based solely on static scans.
+
+## 2026-12-12 — split device accesses and engine checks
+
+Patch 0071 resolves both backing fragments before a device or GPU scalar crosses
+a page. Missing fragments preserve the device API's zero-read/no-write behavior.
+A split store invalidates reservations on both backing pages under one journal
+guard. Unaligned accesses have byte granularity. Both font shared-memory
+publication sites now hold write leases. Neither change guarantees mapping
+lifetime during remaps or coherence with asynchronous GPU writers.
+
+Local GCC tests passed against the patched monitor with its isolated memory
+double (1,000 races), the journal (10,000 same-value invalidations), 33 split
+mapping cases, scalar contention, leases and 10,000 concurrent copies. The
+four original inputs yielded 609 unique forms and 1,982 successful GCC
+comparisons with synthetic callback memory in certify_atomic_forms.py.
+The independent suite here lacked Clang and LLD. CI retains both requirements.
+
+Linux engine CI now requires the strict reservation guest, including retry
+and address mismatch (32 scenarios), plus four separate alignment fault boots
+for halfword exclusives and word acquire/release. Parser tests check that wrong
+faults, duplicate evidence and fallback cannot pass. Engine execution and
+the final linked certificate require separate evidence. Phase 11 stays open.
