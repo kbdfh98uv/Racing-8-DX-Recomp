@@ -1,0 +1,50 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4413,6 +4413,27 @@
+             .write(reinterpret_cast<const char*>(code.data()), static_cast<std::streamsize>(code.size()));
+     }
+
++    using StageCodeRange = std::pair<u64, u64>;
++    template <class ReadSize>
++    static std::span<const StageCodeRange> PrepareStageCodeRanges(
++        std::span<const u64> datas, ReadSize read_size, std::span<StageCodeRange> local,
++        std::vector<StageCodeRange>& overflow) {
++        std::span<StageCodeRange> ranges;
++        if (datas.size() <= local.size()) {
++            ranges = local.first(datas.size());
++        } else {
++            overflow.resize(datas.size());
++            ranges = overflow;
++        }
++        for (size_t i = 0; i < datas.size(); ++i) {
++            const u64 data = datas[i];
++            const u32 size = read_size(data);
++            ranges[i] = {data, size ? data + 0x30 + size : 0};
++        }
++        std::sort(ranges.begin(), ranges.end());
++        return ranges;
++    }
++
+     static size_t ProgramBindingCount(const Shader::Info& info) {
+         return info.constant_buffer_descriptors.size() + info.storage_buffers_descriptors.size() +
+                info.texture_buffer_descriptors.size() + info.image_buffer_descriptors.size() +
+@@ -4452,12 +4473,12 @@
+         // A stage's code ends at data + 0x30 + its size. Served past that, the translator could read the next shader in
+         // memory, so the SPIR-V depended on what follows the code; cut there, the game files translate as in game.
+         // (data, end) by data; end 0 = size unknown, read unbounded as before.
+-        std::vector<std::pair<u64, u64>> code_ends;
+-        for (const u64 data : datas) {
+-            const u32 size = StageCodeSize(data, memory);
+-            code_ends.emplace_back(data, size ? data + 0x30 + size : 0);
+-        }
+-        std::sort(code_ends.begin(), code_ends.end());
++        // Native graphics programs fit their stage bounds in this local array.
++        // Keep the fallback for longer input lists.
++        std::array<StageCodeRange, 6> local_ends;
++        std::vector<StageCodeRange> overflow_ends;
++        const auto code_ends = PrepareStageCodeRanges(
++            datas, [memory](u64 data) { return StageCodeSize(data, memory); }, local_ends, overflow_ends);
+         const Core::NvnHost::GpuReader reader = [&code_ends, memory](u64 gpu, void* out, size_t size) {
+             // The read belongs to the stage with the highest data at or below it.
+             const auto it = std::upper_bound(code_ends.begin(), code_ends.end(), std::pair<u64, u64>{gpu, ~u64{0}});

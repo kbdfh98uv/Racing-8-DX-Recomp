@@ -94,7 +94,16 @@ def main():
         apply('native-prebuilt-program-nodes.patch', (patches / '0092-transfer-prebuilt-program-nodes.patch').read_text())
         apply('native-program-bindings.patch', (patches / '0093-reserve-native-program-descriptors.patch').read_text())
         apply('native-sampler-material.patch', (patches / '0094-skip-unused-sampler-material-lookups.patch').read_text())
+        apply('native-shader-stage-ranges.patch', (patches / '0095-inline-native-shader-code-ranges.patch').read_text())
         source = (root / RENDERER).read_text()
+        ranges_begin = source.index('    using StageCodeRange = ')
+        ranges_end = source.index('    static size_t ProgramBindingCount(', ranges_begin)
+        (root / 'native_stage_ranges.inc').write_text(source[ranges_begin:ranges_end])
+        ranges_exe = root / 'native_stage_ranges_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root),
+                        str(ROOT / 'tests/native_stage_ranges_fixture.cpp'), '-o', str(ranges_exe)], check=True)
+        subprocess.run([str(ranges_exe)], check=True)
         bindings_begin = source.index('    static size_t ProgramBindingCount(')
         bindings_end = source.index('    /// Translates one NVN program', bindings_begin)
         (root / 'native_program_bindings.inc').write_text(source[bindings_begin:bindings_end])
