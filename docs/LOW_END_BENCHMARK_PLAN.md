@@ -234,6 +234,7 @@ visibility independently.
 
 The per-draw CPU profiler is off by default to avoid clock reads in the render loop.
 Use `KARTRECOMP_NATIVE_CPU_PROFILE=1` for the periodic CPU section timings and
-slow-record diagnostics. Native-present CSV and resource collection do not
+slow-record diagnostics, including CPU time spent on buffer snapshots.
+Native-present CSV and resource collection do not
 require this flag. Keep it off for the ordinary A/B comparison, or use the same
 setting in both runs when diagnosing a bottleneck.

@@ -90,6 +90,7 @@ def main():
         apply('native-draw-scissor.patch', (patches / '0088-skip-rounding-at-native-scissor-scale.patch').read_text())
         apply('native-texture-cadence.patch', (patches / '0089-guard-native-texture-cadence-work.patch').read_text())
         apply('serial-snapshot-batches.patch', (patches / '0090-skip-sizing-serial-snapshot-batches.patch').read_text())
+        apply('native-submit-profiling.patch', (patches / '0091-gate-native-submit-profiling.patch').read_text())
         source = (root / RENDERER).read_text()
         cadence_start = source.index('    static bool TextureCheckDue(')
         cadence_end = source.index('    /// View of a guest texture', cadence_start)

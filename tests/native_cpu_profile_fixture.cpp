@@ -16,6 +16,24 @@ using u64 = std::uint64_t;
 
 int main(int argc, char** argv) {
     assert(argc == 2);
+    if (std::string_view(argv[1]) == "wall") {
+        const auto start = std::chrono::steady_clock::now();
+        constexpr unsigned submissions = 500'000;
+        unsigned work = 0;
+        u64 elapsed_ns = 0;
+        for (unsigned i = 0; i < submissions; ++i) {
+            const Profile::WallTimer submit;
+            work = work * 17 + i;
+            const Profile::WallTimer copies;
+            work ^= i >> 2;
+            elapsed_ns += copies.ElapsedNs();
+            elapsed_ns += submit.ElapsedNs();
+        }
+        assert((elapsed_ns > 0) == Profile::enabled);
+        const auto elapsed = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start);
+        std::cout << elapsed.count() / submissions << " ns/mock-submit; checksum=" << work << '\n';
+        return 0;
+    }
     const bool expected = std::string_view(argv[1]) == "on";
     assert(Profile::enabled == expected);
     Profile p;
@@ -25,6 +43,13 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     assert((p.ns[Profile::Wait] > 0) == expected);
+    const Profile::WallTimer outer;
+    {
+        const Profile::WallTimer copy;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        assert((copy.ElapsedNs() > 0) == expected);
+    }
+    assert((outer.ElapsedNs() > 0) == expected);
     p = {};
     const auto start = std::chrono::steady_clock::now();
     constexpr unsigned draws = 200'000;

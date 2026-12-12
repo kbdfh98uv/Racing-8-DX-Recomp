@@ -1,0 +1,73 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1296,6 +1296,15 @@
+         return value;
+     }
+ #endif
++    struct WallTimer {
++        using Clock = std::chrono::steady_clock;
++        Clock::time_point start = enabled ? Clock::now() : Clock::time_point{};
++
++        u64 ElapsedNs() const {
++            if (!enabled) return 0;
++            return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
++        }
++    };
+     struct Scope {
+         Profile& p;
+         Slot slot;
+@@ -1740,8 +1749,8 @@
+             }
+         }
+         ++submit_count;
+-        const auto t_submit = std::chrono::steady_clock::now();
+-        u64 snap_bytes = 0, snap_ns = 0;
++        const Profile::WallTimer t_submit;
++        u64 snap_bytes = 0, vertex_bytes = 0;
+         ReserveFrameCommands(building.commands, commands.size());
+         ++building.submits;
+         // The same buffer bound by many draws is read once per submit: guest memory cannot change while this call runs,
+@@ -1782,7 +1791,7 @@
+                 const auto [at, fresh] = SnapshotOnce(c->address, bytes);
+                 if (fresh) {
+                     snap_jobs.push_back({c->address, at, bytes});
+-                    submit_vb_bytes += bytes;
++                    vertex_bytes += bytes;
+                 }
+                 copy.snap = at + 1;
+                 copy.snap_size = bytes;
+@@ -1801,15 +1810,15 @@
+             }
+         }
+         // The copies, all at once (the buffer may have moved while it grew, so offsets until here), over the copy threads.
+-        {
+-            const auto t_snap = std::chrono::steady_clock::now();
+-            snap_pool.Run(snap_jobs, building.snapshot.data());
+-            snap_ns += static_cast<u64>((std::chrono::steady_clock::now() - t_snap).count());
+-        }
+-        submit_ns += static_cast<u64>((std::chrono::steady_clock::now() - t_submit).count());
+-        submit_snap_ns += snap_ns;
+-        submit_snap_bytes += snap_bytes;
+-        ++submit_snap_count;
++        const Profile::WallTimer t_snap;
++        snap_pool.Run(snap_jobs, building.snapshot.data());
++        if (Profile::enabled) {
++            submit_snap_ns += t_snap.ElapsedNs();
++            submit_ns += t_submit.ElapsedNs();
++            submit_snap_bytes += snap_bytes;
++            submit_vb_bytes += vertex_bytes;
++            ++submit_snap_count;
++        }
+     }
+
+     /// Most small vertex buffers are level geometry, copied at every submit for nothing: 8-12 MB a frame in a race, on the game's own
+@@ -1861,7 +1870,7 @@
+     void Present(const TextureDesc& texture, u32) override {
+         g_last_present_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                                 std::memory_order_relaxed);
+-        if (++presents_seen % 300 == 0) {
++        if (++presents_seen % 300 == 0 && Profile::enabled) {
+             LOG_INFO(Frontend, "nvn-host vulkan: submit per frame {:.2f} ms (snapshots {:.2f} ms, {:.1f} MB, {:.0f} binds; vertex snapshots {:.1f} MB)",
+                      static_cast<double>(submit_ns) / 300e6, static_cast<double>(submit_snap_ns) / 300e6,
+                      static_cast<double>(submit_snap_bytes) / 300e6, static_cast<double>(submit_snap_count) / 300.0,
