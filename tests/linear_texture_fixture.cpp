@@ -64,7 +64,13 @@ __attribute__((noinline)) u64 HashBytes(const u8* p, size_t n) {
 }
 
 /* ROW_HELPERS */
+struct TexturePack {
+    static TexturePack Instance() { return {}; }
+    bool Enabled() const { return false; }
+    bool DumpEnabled() const { return false; }
+};
 struct Decoder {
+/* HASH_POLICY */
 /* LINEAR_DECODER */
 };
 
@@ -75,7 +81,7 @@ int main() {
         fixture[i] = static_cast<u8>(i * 47 + i/13);
     const Decoder decoder;
     for (u32 format : {0u,1u})
-        for (u32 width : {4u,32u,128u,641u})
+        for (u32 width : {4u,32u,128u,641u,2048u})
             for (u32 height : {1u,32u,359u,513u})
                 for (u32 padding : {0u,1u,64u,256u,2048u})
                     for (size_t cut : {size_t{0},size_t{321}}) {
@@ -100,7 +106,7 @@ int main() {
                         auto expected = std::vector<u8>(fixture.begin(), fixture.begin()+out.guest_size);
                         if (cut && expected.size() > cut)
                             std::fill(expected.begin()+cut, expected.end(), 0);
-                        assert(out.content_hash == HashBytes(expected.data(), expected.size()));
+                        assert(out.content_hash == (expected.size() <= (4u << 20) ? HashBytes(expected.data(), expected.size()) : 0));
                         for (u32 y=0; y<rows; ++y) {
                             const u8* row = expected.data() + static_cast<size_t>(y)*pitch;
                             assert(std::memcmp(out.output.data()+static_cast<size_t>(y)*row_bytes,

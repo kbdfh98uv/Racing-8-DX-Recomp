@@ -83,6 +83,7 @@ def main():
         apply('pipeline-vertex-slices.patch', (patches / '0081-pack-pipeline-prebuild-vertex-inputs.patch').read_text())
         apply('repeat-pipeline-prebuild.patch', (patches / '0082-skip-repeat-pipeline-prebuild-lookups.patch').read_text())
         apply('gate-renderer-diagnostics.patch', (patches / '0083-gate-renderer-log-only-work.patch').read_text())
+        apply('large-texture-hash.patch', (patches / '0084-skip-unused-large-texture-hashes.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -580,7 +581,18 @@ int main() {
                        source.index('    void ApplyTexturePack(')]
         assert tiled.index('BlockLinearOutputBytes(info, d.guest_size)') < tiled.index('VideoCommon::UnswizzleImage')
         assert tiled.index('make_unique_for_overwrite<u8[]>') < tiled.index('ReadGpuMemory(tic.Address()')
-        assert tiled.index('return d;', tiled.index('ReadGpuMemory(tic.Address()')) < tiled.index('HashBytes(input')
+        assert tiled.index('return d;', tiled.index('ReadGpuMemory(tic.Address()')) < tiled.index('TextureContentHash(input.data(), input.size(), true)')
+        hash_start = source.index('    static bool RechecksSampledTexture(')
+        hash_end = source.index('    /// CPU half of a texture upload;', hash_start)
+        hash_fixture = (ROOT / 'tests/large_texture_hash_fixture.cpp').read_text()
+        hash_test = root / 'large_texture_hash.cpp'
+        hash_test.write_text(hash_fixture.replace('/* EXACT_TEXTURE_HASH */', source[hash_start:hash_end]))
+        hash_exe = root / 'large_texture_hash'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(hash_test), '-o', str(hash_exe)], check=True)
+        subprocess.run([str(hash_exe)], check=True)
+        assert 'it->second.ok && RechecksSampledTexture(it->second.guest_size)' in source
+        assert 'd.content_hash = TextureContentHash(wide_input.get(), d.guest_size, false);' in source
         reader_begin = second.index('+bool ReadGpu(State&')
         reader_end = second.index('\n+}', reader_begin) + 3
         reader = '\n'.join(line[1:] for line in second[reader_begin:reader_end].splitlines())
@@ -598,7 +610,7 @@ int main() {
         subprocess.run([str(root / 'gpu_reader_test')], check=True)
         linear = source[source.index('    DecodedTexture DecodeLinearTexture('):
                         source.index('    SampledTexture UploadTextureInner(')]
-        assert linear.index('HashBytes(input.data(), input.size())') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')
+        assert linear.index('TextureContentHash(input.data(), input.size(), false)') < linear.index('PackLinearRows(d.output, input, pitch, row_bytes, rows);')
         assert 'c.buffer_size = d.output.size();' in linear
         assert 'd.host_size = d.output.size();' in linear
         pack_begin = source.index('static void PackLinearRows(')
@@ -663,6 +675,7 @@ int main() {
         decode_test = root / 'linear_decode_test.cpp'
         decode_fixture = (ROOT / 'tests/linear_texture_fixture.cpp').read_text()
         decode_test.write_text(decode_fixture.replace('/* ROW_HELPERS */', source[pack_begin:pack_end])
+                               .replace('/* HASH_POLICY */', source[hash_start:hash_end])
                                .replace('/* LINEAR_DECODER */', linear))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(decode_test), '-o', str(root / 'linear_decode_test')], check=True)

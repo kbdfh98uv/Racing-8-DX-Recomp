@@ -1,0 +1,51 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6335,5 +6335,5 @@
+         // Up to 4 MB: video frames (640x360 RGBA8, written by the video decoder) are
+         // the large case. Lightmaps and other big static textures are never rechecked.
+-        if (it->second.ok && it->second.guest_size <= (4u << 20) && it->second.checked_frame != frames &&
++        if (it->second.ok && RechecksSampledTexture(it->second.guest_size) && it->second.checked_frame != frames &&
+             check_now) {
+             it->second.checked_frame = frames;
+@@ -6571,4 +6571,19 @@
+     }
+
++    static bool RechecksSampledTexture(size_t bytes) {
++        return bytes <= (4u << 20);
++    }
++
++    static u64 TextureContentHash(const u8* data, size_t bytes, bool uses_texture_pack) {
++        if (!RechecksSampledTexture(bytes)) {
++            // Large uploads are never rechecked. Only replacement lookup
++            // or dumping still needs the guest bytes hashed.
++            if (!uses_texture_pack) return 0;
++            const auto& pack = TexturePack::Instance();
++            if (!pack.Enabled() && !pack.DumpEnabled()) return 0;
++        }
++        return HashBytes(data, bytes);
++    }
++
+     /// CPU half of a texture upload; thread-safe.
+     DecodedTexture DecodeTexture(const Tegra::Texture::TICEntry& tic) const {
+@@ -6599,5 +6614,5 @@
+                 return d;
+             }
+-            d.content_hash = HashBytes(input.data(), input.size());
++            d.content_hash = TextureContentHash(input.data(), input.size(), true);
+             d.output.resize(BlockLinearOutputBytes(info, d.guest_size));
+             // Block-linear unswizzle never touches the memory manager (only the
+@@ -6763,5 +6778,5 @@
+                 return d;
+             }
+-            d.content_hash = HashBytes(wide_input.get(), d.guest_size);
++            d.content_hash = TextureContentHash(wide_input.get(), d.guest_size, false);
+             d.output.reserve(packed);
+             for (u32 y = 0; y < rows; ++y) {
+@@ -6775,5 +6790,5 @@
+                 return d;
+             }
+-            d.content_hash = HashBytes(input.data(), input.size());
++            d.content_hash = TextureContentHash(input.data(), input.size(), false);
+             PackLinearRows(d.output, input, pitch, row_bytes, rows);
+         }
