@@ -97,6 +97,7 @@ def main():
         apply('native-shader-stage-ranges.patch', (patches / '0095-inline-native-shader-code-ranges.patch').read_text())
         apply('native-prefetch-discovery.patch', (patches / '0096-skip-disabled-texture-prefetch-discovery.patch').read_text())
         apply('native-graphics-diagnostic-keys.patch', (patches / '0097-skip-disabled-renderer-diagnostic-key-sets.patch').read_text())
+        apply('native-pipeline-cache-retry.patch', (patches / '0098-retry-busy-native-pipeline-cache-save.patch').read_text())
         source = (root / RENDERER).read_text()
         diagnostics_begin = source.index('    static bool FirstGraphicsDiagnostic(')
         diagnostics_end = source.index('    /// Bump allocation', diagnostics_begin)
@@ -453,13 +454,13 @@ int main(){
         print('Prefetch batch metadata, payload order and memory target PASS')
         start = source.index('    static constexpr size_t MaxPipelineCacheBytes')
         end = source.index('    void LoadPipelineCache()', start)
-        write_start = source.index('    void WritePipelineCache()')
+        write_start = source.index('    void MaybeSavePipelineCache(')
         write_end = source.index('    void Shutdown()', write_start)
         cache_test = root / 'pipeline_cache_io.cpp'
         cache_test.write_text((ROOT / 'tests/pipeline_cache_io_fixture.cpp').read_text().replace(
             '/* PATCHED_CACHE_IO */', source[start:end] + source[write_start:write_end]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
-                        '-Werror', str(cache_test), '-o', str(root / 'pipeline_cache_io_test')], check=True)
+                        '-Werror', '-pthread', str(cache_test), '-o', str(root / 'pipeline_cache_io_test')], check=True)
         subprocess.run([str(root / 'pipeline_cache_io_test'), str(root / 'pipeline-cache')], check=True)
         assert source.count('upload_stream.SetBase(ring_ptr);') == 1
         assert source.count('KARTRECOMP_NATIVE_PIPELINE_WORKERS') == 2

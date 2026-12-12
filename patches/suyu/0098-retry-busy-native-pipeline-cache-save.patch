@@ -1,0 +1,51 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -11117,10 +11117,7 @@
+             }
+         }
+         // Persist new pipelines now and then: runs often end without a clean shutdown.
+-        if (frames % 1800 == 900 && pipelines.size() != pipelines_saved) {
+-            pipelines_saved = pipelines.size();
+-            SavePipelineCacheInBackground();
+-        }
++        MaybeSavePipelineCache(frames, pipelines.size());
+         if (++frames % 300 == 0) {
+             if (Profile::enabled) {
+                 const auto ms = [this](Profile::Slot sl) { return prof.ns[sl] / 300.0 / 1e6; };
+@@ -11238,16 +11235,30 @@
+                  Common::FS::PathToUTF8String(PipelineCachePath()), blob.size);
+     }
+
++    void MaybeSavePipelineCache(u64 frame, size_t pipeline_count) {
++        // Mark the count only if the job was accepted. A busy writer must
++        // leave the new count pending for the next scheduled attempt.
++        if (frame % 1800 == 900 && pipeline_count != pipelines_saved && SavePipelineCacheInBackground()) {
++            pipelines_saved = pipeline_count;
++        }
++    }
++
+     /// During play: reading out and writing tens of MB must not stall the render thread.
+-    void SavePipelineCacheInBackground() {
++    bool SavePipelineCacheInBackground() {
+         if (!pipeline_cache || cache_saving.exchange(true)) {
+-            return; // the last save is still going: the next period catches up
++            return false;
+         }
+         if (cache_save_thread.joinable()) cache_save_thread.join();
+-        cache_save_thread = std::thread([this] {
+-            WritePipelineCache();
++        try {
++            cache_save_thread = std::thread([this] {
++                WritePipelineCache();
++                cache_saving = false;
++            });
++        } catch (const std::system_error&) {
+             cache_saving = false;
+-        });
++            return false; // no worker available; retry later or on shutdown
++        }
++        return true;
+     }
+
+     void SavePipelineCache() {

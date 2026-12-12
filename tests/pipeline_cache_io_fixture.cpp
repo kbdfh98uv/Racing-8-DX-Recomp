@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cassert>
+#include <atomic>
+#include <cstdint>
+#include <semaphore>
+#include <system_error>
+#include <thread>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -9,6 +14,7 @@
 #include <sstream>
 #include <string>
 
+using u64 = std::uint64_t;
 constexpr int VK_SUCCESS = 0;
 struct MockVulkan {
     size_t requested = 4;
@@ -16,12 +22,15 @@ struct MockVulkan {
     int query_status = VK_SUCCESS;
     int read_status = VK_SUCCESS;
     int reads = 0;
+    bool hold = false;
+    std::binary_semaphore unblock{0};
 
     int vkGetPipelineCacheData(int, int, size_t* size, void* data) {
         if (!data) {
             *size = requested;
             return query_status;
         }
+        if (hold) unblock.acquire();
         ++reads;
         if (read_status == VK_SUCCESS && reported <= *size && reported > 0) {
             assert(reported <= 4);
@@ -38,6 +47,9 @@ struct Backend {
     int device = 1;
     int pipeline_cache = 1;
     MockVulkan vk;
+    std::thread cache_save_thread;
+    std::atomic<bool> cache_saving{false};
+    size_t pipelines_saved = 0;
 /* PATCHED_CACHE_IO */
 };
 
@@ -112,6 +124,29 @@ int main(int argc, char** argv) {
         b.WritePipelineCache();
     }
     assert(b.vk.reads == 4);
+    {
+        Backend scheduled;
+        scheduled.pipeline_cache = 0;
+        scheduled.MaybeSavePipelineCache(900, 10);
+        assert(!scheduled.cache_saving && scheduled.pipelines_saved == 0);
+        scheduled.pipeline_cache = 1;
+        scheduled.MaybeSavePipelineCache(899, 10);
+        assert(!scheduled.cache_saving && scheduled.pipelines_saved == 0);
+        scheduled.vk.hold = true;
+        scheduled.MaybeSavePipelineCache(900, 10);
+        assert(scheduled.cache_saving && scheduled.pipelines_saved == 10);
+        scheduled.MaybeSavePipelineCache(2700, 20);
+        assert(scheduled.cache_saving && scheduled.pipelines_saved == 10);
+        scheduled.vk.unblock.release();
+        scheduled.cache_save_thread.join();
+        assert(!scheduled.cache_saving && scheduled.vk.reads == 1);
+        scheduled.vk.hold = false;
+        scheduled.MaybeSavePipelineCache(4500, 20);
+        assert(scheduled.pipelines_saved == 20);
+        scheduled.cache_save_thread.join();
+        scheduled.MaybeSavePipelineCache(6300, 20);
+        assert(!scheduled.cache_save_thread.joinable() && scheduled.vk.reads == 2);
+    }
     std::ifstream file(Backend::PipelineCachePath(), std::ios::binary);
     auto saved = Backend::ReadPipelineCacheBlob(file);
     assert(saved.size == 4 && std::memcmp(saved.data.get(), "abcd", 4) == 0);
