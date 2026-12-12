@@ -1,0 +1,60 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -4091,4 +4091,5 @@
+         std::string key;
+         DrawState st = persistent_state;
++        std::optional<u32> checked_topology;
+         for (const FrameCommand& fc : frame.commands) {
+             const Command& c = *fc.cmd;
+@@ -4101,5 +4102,6 @@
+                 break;
+             case Op::BindProgram:
+-                if (!(c.stage == 0x20 && c.Shaders().size() == 1)) st.program.assign(c.Shaders().begin(), c.Shaders().end());
++                if (c.stage == 0x20 && c.Shaders().size() == 1) continue;
++                st.program.assign(c.Shaders().begin(), c.Shaders().end());
+                 break;
+             case Op::BindVertexAttribs: st.attribs = c.words; break;
+@@ -4126,25 +4128,31 @@
+             case Op::RasterizerDiscard: st.discard = c.index != 0; break;
+             case Op::Draw: {
+-                if (st.discard || st.program.empty() || c.draw == DrawKind::Other) break;
++                if (st.discard || st.program.empty() || c.draw == DrawKind::Other) continue;
++                // No live pipeline/program state changes during this walk.
++                // Repeated draws under the same state cannot queue a new key.
++                const u32 raw_topology = static_cast<u32>(c.args[0]);
++                if (checked_topology && *checked_topology == raw_topology) continue;
++                checked_topology = raw_topology;
+                 ProgramKeyInto(program_key, st.program, UintOutputMask(st));
+                 const auto it = programs.find(program_key);
+-                if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) break;
+-                const auto topology = MapTopology(static_cast<u32>(c.args[0]));
+-                if (!topology) break;
++                if (it == programs.end() || !it->second.ok || it->second.unsupported_resources) continue;
++                const auto topology = MapTopology(raw_topology);
++                if (!topology) continue;
+                 const auto& layout = CachedVertexLayout(it->second.stages.front(), st);
+                 PipelineKeyInto(key, it->second, st, *topology, layout.attrs, layout.binds);
+-                if (pipelines.contains(key)) break;
++                if (pipelines.contains(key)) continue;
+                 // Tiny queues often see the same long key repeatedly.
+-                if (queued.size() <= 8 && queued.contains(key)) break;
++                if (queued.size() <= 8 && queued.contains(key)) continue;
+                 const auto [pending, inserted] = queued.try_emplace(key, VK_NULL_HANDLE);
+-                if (!inserted) break;
++                if (!inserted) continue;
+                 // Only misses own vertex descriptions. Stream indices are needed
+                 // for Draw's buffer binding, not for pipeline creation.
+                 jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology,
+                                 queued_attrs.Keep(layout.attrs), queued_binds.Keep(layout.binds)});
+-                break;
+-            }
+-            default: break;
+-            }
++                continue;
++            }
++            default: continue; // bindings not used by the pipeline key
++            }
++            checked_topology.reset(); // any handled graphics state command
+         }
+         static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;

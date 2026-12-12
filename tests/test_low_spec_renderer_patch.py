@@ -81,6 +81,7 @@ def main():
         apply('program-texture-blocks.patch', (patches / '0079-block-program-texture-snapshots.patch').read_text())
         apply('deferred-textures.patch', (patches / '0080-store-deferred-texture-keys-contiguously.patch').read_text())
         apply('pipeline-vertex-slices.patch', (patches / '0081-pack-pipeline-prebuild-vertex-inputs.patch').read_text())
+        apply('repeat-pipeline-prebuild.patch', (patches / '0082-skip-repeat-pipeline-prebuild-lookups.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -1244,7 +1245,7 @@ int main() {
         queue_types = queue[queue.index('        struct Job {'):queue.index('        DrawState st = persistent_state;')]
         queue_types = queue_types.replace('        std::vector<u64> program_key;\n', '')
         discover = queue.index('                if (pipelines.contains(key)')
-        discover_end = queue.index('                break;', discover)
+        discover_end = queue.index('                continue;', discover)
         worker = queue.index('            const Job& j = jobs[i];')
         worker_end = queue.index('        });', worker)
         publication = queue.index('        for (size_t i = 0; i < jobs.size(); ++i)')
@@ -1261,6 +1262,15 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(queue_test), '-o', str(root / 'pipeline_queue_test')], check=True)
         subprocess.run([str(root / 'pipeline_queue_test')], check=True)
+        walk_fixture = (ROOT / 'tests/pipeline_prebuild_walk_fixture.cpp').read_text()
+        walk_test = root / 'pipeline_prebuild_walk.cpp'
+        walk_test.write_text(walk_fixture.replace('/* EXACT_WALK */', arena + ';\n' + queue))
+        walk_exe = root / 'pipeline_prebuild_walk'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', str(walk_test), '-o', str(walk_exe)], check=True)
+        walk_env = dict(os.environ)
+        walk_env.pop('KARTRECOMP_NATIVE_NOPARALLEL', None)
+        subprocess.run([str(walk_exe)], env=walk_env, check=True)
         test = root / 'test.cpp'
         test.write_text(r'''
 #include "src/suyu_cmd/native_gpu/low_spec_parallel.h"
