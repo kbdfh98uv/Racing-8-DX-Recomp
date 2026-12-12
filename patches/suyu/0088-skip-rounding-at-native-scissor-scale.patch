@@ -1,0 +1,36 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2780,6 +2780,19 @@
+     static bool ScaleActive(float scale) { return std::fabs(scale - 1.0f) > 1e-4f; }
+     static u32 ScaleDim(u32 v, float scale) {
+         return v == 0 ? 0u : std::max(1u, static_cast<u32>(std::lround(static_cast<double>(v) * scale)));
++    }
++
++    static VkRect2D DrawScissor(const s32* rect, float pass_scale, float vx, float pillar_x) {
++        // At unit scale the old rounding returns the input integers unchanged.
++        if (pass_scale == 1.0f && vx == 1.0f && pillar_x == 0.0f) {
++            return {{std::max(0, rect[0]), std::max(0, rect[1])},
++                    {static_cast<u32>(std::max(1, rect[2])), static_cast<u32>(std::max(1, rect[3]))}};
++        }
++        const auto sc_scale = [&](s32 v) { return static_cast<s32>(ScaleDim(static_cast<u32>(std::max(0, v)), pass_scale)); };
++        const auto sc_x = [&](s32 v, float add) { return static_cast<s32>(std::lround(static_cast<double>(std::max(0, v)) * vx + add)); };
++        return {{std::max(0, sc_x(rect[0], pillar_x)), std::max(0, sc_scale(rect[1]))},
++                    {static_cast<u32>(std::max(1, sc_x(rect[2], 0.0f))),
++                     static_cast<u32>(std::max(1, sc_scale(rect[3])))}};
+     }
+
+     /// Ultra quality: shadow maps are made twice as large per side (on top of the resolution factor), up to 8192 px.
+@@ -5927,11 +5940,7 @@
+             }
+         }
+         if (draw_dynamic.Viewport(vp)) vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+-        const auto sc_scale = [&](s32 v) { return static_cast<s32>(ScaleDim(static_cast<u32>(std::max(0, v)), pass_scale)); };
+-        const auto sc_x = [&](s32 v, float add) { return static_cast<s32>(std::lround(static_cast<double>(std::max(0, v)) * vx + add)); };
+-        VkRect2D sc{{std::max(0, sc_x(st.scissor[0], pillar_x)), std::max(0, sc_scale(st.scissor[1]))},
+-                    {static_cast<u32>(std::max(1, sc_x(st.scissor[2], 0.0f))),
+-                     static_cast<u32>(std::max(1, sc_scale(st.scissor[3])))}};
++        const VkRect2D sc = DrawScissor(st.scissor, pass_scale, vx, pillar_x);
+         if (draw_dynamic.Scissor(sc)) vk.vkCmdSetScissor(cmd, 0, 1, &sc);
+         // Same conversion as suyu (NVN units are already the hardware's halved value).
+         float draw_bias[3];

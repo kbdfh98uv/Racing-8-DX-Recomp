@@ -87,7 +87,16 @@ def main():
         apply('pending-pipeline-results.patch', (patches / '0085-write-pipeline-results-into-pending-nodes.patch').read_text())
         apply('native-cpu-profile.patch', (patches / '0086-opt-in-native-cpu-profile.patch').read_text())
         apply('native-sampler-lod.patch', (patches / '0087-quantize-native-sampler-lod-once.patch').read_text())
+        apply('native-draw-scissor.patch', (patches / '0088-skip-rounding-at-native-scissor-scale.patch').read_text())
         source = (root / RENDERER).read_text()
+        scissor_start = source.index('    static u32 ScaleDim(')
+        scissor_end = source.index('    /// Ultra quality: shadow maps', scissor_start)
+        (root / 'native_draw_scissor.inc').write_text(source[scissor_start:scissor_end])
+        scissor_exe = root / 'native_draw_scissor_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root),
+                        str(ROOT / 'tests/native_draw_scissor_fixture.cpp'), '-o', str(scissor_exe)], check=True)
+        subprocess.run([str(scissor_exe)], check=True)
         lod_start = source.index('    int SceneLodQuarterSteps() const {')
         lod_end = source.index('    /// Whether a guest texture', lod_start)
         (root / 'native_sampler_lod.inc').write_text(source[lod_start:lod_end])
