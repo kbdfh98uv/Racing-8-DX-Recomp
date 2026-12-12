@@ -89,6 +89,7 @@ def main():
         apply('native-sampler-lod.patch', (patches / '0087-quantize-native-sampler-lod-once.patch').read_text())
         apply('native-draw-scissor.patch', (patches / '0088-skip-rounding-at-native-scissor-scale.patch').read_text())
         apply('native-texture-cadence.patch', (patches / '0089-guard-native-texture-cadence-work.patch').read_text())
+        apply('serial-snapshot-batches.patch', (patches / '0090-skip-sizing-serial-snapshot-batches.patch').read_text())
         source = (root / RENDERER).read_text()
         cadence_start = source.index('    static bool TextureCheckDue(')
         cadence_end = source.index('    /// View of a guest texture', cadence_start)
@@ -481,6 +482,20 @@ int main() {
     }
     for (bool zero_fill : {false,true}) {
         SnapshotCopyPool p(zero_fill);
+        for (unsigned count=0;count<4;++count) {
+            // Even three ranges exceeding the parallel byte threshold stay serial.
+            constexpr size_t bytes=256*1024;
+            std::vector<u8> out(bytes*count+2,0x5a);
+            std::vector<SnapshotCopyPool::Job> jobs;
+            for (unsigned j=0;j<count;++j)
+                jobs.push_back({1000+j*101,j*bytes,bytes});
+            p.Run(jobs,out.data()+1);
+            assert(out.front()==0x5a && out.back()==0x5a);
+            for (const auto& j:jobs)
+                for (u64 i=0;i<j.bytes;++i)
+                    assert(out[1+j.at+i]==static_cast<u8>((j.gpu+i)*31u));
+            assert(p.TakeFailures()==0);
+        }
         for (unsigned n=0;n<150;++n) {
             size_t size=(n%3==0?4096:65536)+(n%13);
             unsigned count=4+n%5;
@@ -502,7 +517,7 @@ int main() {
         for workers in ('0','1','2','3'):
             env_snap = dict(os.environ, KARTRECOMP_SNAP_THREADS=workers, KARTRECOMP_UPLOAD_THREADS=workers)
             subprocess.run([str(root / 'snapshot_test')], env=env_snap, check=True, timeout=120)
-        print('Copy pool tests PASS (mock memory, 800 upload and 1200 snapshot batches)')
+        print('Copy pool tests PASS (mock memory, 800 upload and 1232 snapshot batches)')
         if sanitizer:
             print('Copy pool sanitizer PASS: ' + sanitizer)
             return

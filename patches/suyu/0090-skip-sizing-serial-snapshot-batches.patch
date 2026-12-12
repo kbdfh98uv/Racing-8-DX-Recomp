@@ -1,0 +1,19 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -655,9 +655,14 @@
+     }
+     /// Copies every job into dst and returns when all are done. Large jobs are split so the threads finish together.
+     void Run(std::vector<Job>& jobs, u8* dst_base) {
++        // Skip measuring the batch when its count or worker availability already forces serial copying.
++        if (workers.empty() || jobs.size() < 4) {
++            for (const Job& j : jobs) Copy(j, dst_base);
++            return;
++        }
+         u64 total = 0;
+         for (const Job& j : jobs) total += j.bytes;
+-        if (workers.empty() || total < (256u << 10) || jobs.size() < 4) {
++        if (total < (256u << 10)) {
+             for (const Job& j : jobs) Copy(j, dst_base);
+             return;
+         }
