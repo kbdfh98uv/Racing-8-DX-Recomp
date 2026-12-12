@@ -1,0 +1,56 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -2388,17 +2388,20 @@
+     /// upscaler. The steps are the overlay's resolutions (1080, 1440, 2160), not a log curve.
+     /// Per render scale: a scene rendered at a fraction of the output picks mip levels for the lower resolution, so a temporal
+     /// upscaler gets less detail than the output could hold; shift by log2(ratio), and half a step more with jitter.
+-    float SceneLodBias() const {
++    int SceneLodQuarterSteps() const {
+         static const bool res_steps = [] { const char* v = std::getenv("KARTRECOMP_LOD_RES"); return !v || *v != '0'; }();
+-        if (post_phase) return 0.0f;
+-        float bias = 0.0f;
+-        if (res_steps && out_height > 1080) {
+-            bias -= out_height > 1440 ? 2.0f : 1.0f;
+-        }
++        if (post_phase) return 0;
++        const int base_steps = res_steps && out_height > 1080 ? (out_height > 1440 ? -8 : -4) : 0;
+         if (split_mode && upscaler.Enabled() && scene_ratio < 0.999f) {
++            float bias = base_steps * 0.25f;
+             bias += std::log2(std::max(scene_ratio, 0.1f)) - (jitter_frame ? 0.5f : 0.0f);
+-        }
+-        return std::round(std::max(bias, -3.0f) * 4.0f) / 4.0f;
++            return static_cast<int>(std::round(std::max(bias, -3.0f) * 4.0f));
++        }
++        return base_steps;
++    }
++
++    static u64 SceneLodKey(int quarter_steps) {
++        return static_cast<u64>(quarter_steps + 64) * 0xD6E8FEB86659FD93ULL;
+     }
+
+     /// Whether a guest texture is a surface material (colour map on a model): small 2D colour formats. The LOD shift is for these
+@@ -2433,10 +2436,10 @@
+         }
+         u64 key = tsc.raw[0] * 0x9E3779B97F4A7C15ULL ^ tsc.raw[1] * 0xC2B2AE3D27D4EB4FULL ^
+                   tsc.raw[2] * 31 ^ tsc.raw[3] ^ (depth_compare ? 1 : 0) ^ (lod_zero ? 2 : 0);
+-        // Textures of the 3D scene sample sharper when it renders below the output resolution (see SceneLodBias).
+-        const float lod_shift = !material || depth_compare || lod_zero || tsc.mipmap_filter == Tegra::Texture::TextureMipmapFilter::None
+-                                    ? 0.0f : SceneLodBias();
+-        key ^= static_cast<u64>(static_cast<s64>(std::lround(lod_shift * 4.0f)) + 64) * 0xD6E8FEB86659FD93ULL;
++        // Scene LOD is already quantized: use the same quarter steps for the key and sampler.
++        const int lod_steps = !material || depth_compare || lod_zero || tsc.mipmap_filter == Tegra::Texture::TextureMipmapFilter::None
++                                  ? 0 : SceneLodQuarterSteps();
++        key ^= SceneLodKey(lod_steps);
+         const bool ultra = overlay && overlay->Settings().ultra && material;
+         key ^= ultra ? 0x5851F42D4C957F2DULL : 0;
+         if (const auto it = game_samplers.find(key); it != game_samplers.end()) {
+@@ -2468,7 +2471,7 @@
+         sci.addressModeU = wrap(tsc.wrap_u);
+         sci.addressModeV = wrap(tsc.wrap_v);
+         sci.addressModeW = wrap(tsc.wrap_p);
+-        sci.mipLodBias = tsc.LodBias() + lod_shift;
++        sci.mipLodBias = tsc.LodBias() + lod_steps * 0.25f;
+         // No mipmap filter means level 0 only (minLod 0, maxLod 0.25, as suyu does).
+         const bool no_mips = tsc.mipmap_filter == TextureMipmapFilter::None;
+         sci.minLod = no_mips ? 0.0f : tsc.MinLod();

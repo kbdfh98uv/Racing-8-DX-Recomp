@@ -86,7 +86,17 @@ def main():
         apply('large-texture-hash.patch', (patches / '0084-skip-unused-large-texture-hashes.patch').read_text())
         apply('pending-pipeline-results.patch', (patches / '0085-write-pipeline-results-into-pending-nodes.patch').read_text())
         apply('native-cpu-profile.patch', (patches / '0086-opt-in-native-cpu-profile.patch').read_text())
+        apply('native-sampler-lod.patch', (patches / '0087-quantize-native-sampler-lod-once.patch').read_text())
         source = (root / RENDERER).read_text()
+        lod_start = source.index('    int SceneLodQuarterSteps() const {')
+        lod_end = source.index('    /// Whether a guest texture', lod_start)
+        (root / 'native_sampler_lod.inc').write_text(source[lod_start:lod_end])
+        lod_exe = root / 'native_sampler_lod_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root),
+                        str(ROOT / 'tests/native_sampler_lod_fixture.cpp'), '-o', str(lod_exe)], check=True)
+        for value in ('0', '1'):
+            subprocess.run([str(lod_exe)], env=dict(os.environ, KARTRECOMP_LOD_RES=value), check=True)
         profile_start = source.index('struct Profile {')
         profile_end = source.index('\n};', profile_start) + len('\n};')
         (root / 'native_cpu_profile.inc').write_text(source[profile_start:profile_end])
