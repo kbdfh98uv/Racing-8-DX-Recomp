@@ -237,3 +237,54 @@ device visibility or the performance of the production backend.
 Local two-module regression passed with 12 sites and 25 comparisons per
 module, including SP, WZR, aliases, halfword, byte, word and doubleword forms.
 Only the verification host and tools changed in this increment.
+
+## 2026-12-12 — full rebuild and final CI at 7b9b26c
+
+All 12 push workflows succeeded on [7b9b26c](https://github.com/kbdfh98uv/mk8dx-lite/commit/7b9b26ce70ddadb89962d819ff24fdf13eafc22c),
+including [engine](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48947372249),
+[recompiler](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48947372269),
+[TSan](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48947372366)
+and [Windows launcher](https://github.com/kbdfh98uv/mk8dx-lite/actions/runs/48947372252).
+The engine ran 32 reservation scenarios at 8/16/32/64 bits (291 native
+blocks) and four separate alignment-fault boots (8 blocks each), zero
+fallback. These were synthetic guests with the GPU disabled.
+
+Patch 0072 compares the device backing at deferred report publication with
+the original backing, handles reports split between pages, bounds device
+pointer lookups and routes two Vulkan query reads through typed device
+loads. The 96 report mapping/invalidation cases passed in engine CI and
+locally with ASan/UBSan (leak detection disabled under ptrace). These
+tests assume stable mappings during a call. They cannot distinguish reuse
+of an identical host address after an unmap, or validate GPU completion.
+
+### Private title certificate
+
+Rebuilt all four original modules from scratch twice with GCC 14.2 and GNU
+ld 2.44, Linux x86-64 baseline, 4.0.1, Cortex-A57, ABI6 SE1, full-text,
+embedded and all relocation roots, ABI switch roots, relative entries,
+4 MiB split units, six workers and O0 certification mode. First engine
+preview 963c30af40-abi6, final 86a4db6a5e-abi6. Per-module manifest records
+including generated-source and native binary hashes matched across builds.
+All eight aggregate certificate reports were byte-identical.
+
+| Module | Native entries | Scalar atomic, ordered and barrier sites | Probe comparisons |
+|---|---:|---:|---:|
+| rtld | 1,528 | 0 | 0 |
+| main | 2,971,324 | 12,749 | 25,971 |
+| subsdk0 | 796,682 | 49 | 102 |
+| sdk | 1,063,208 | 3,060 | 6,311 |
+| Total | 4,832,742 | 15,858 | 32,384 |
+
+certify_candidate.py also passed 207,399 relocation writes, 417,763 direct
+sites, 2,178,735 indirect cases, 6,596 alignment events, 32 cross-module
+cases and 24 invalid targets. The 78 explicit undefined events remain
+accounted for. The seven additional linked checks passed 3,609,240
+comparisons per build (scalar data 1,592,112, conditional 1,497,120, FP
+conversion 23,136, FP data 297,968, NEON data 143,856, lanes 38,288,
+miscellaneous 16,760). Raw inputs, native binaries and audits remain private.
+
+The rebuild and applicable CI portions of the exit checklist passed.
+Phase 11 remains open. Probe memory is synthetic, GPU/device concurrency
+and external writer coverage remain unverified, and complete native entry
+coverage cannot prove that no unsupported dynamic path is reachable.
+No retail title boot, race, FPS or low-memory hardware acceptance is claimed.
