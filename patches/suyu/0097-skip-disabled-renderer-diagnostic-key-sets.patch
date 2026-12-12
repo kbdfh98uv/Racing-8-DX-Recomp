@@ -1,0 +1,59 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3371,6 +3371,10 @@
+         ForgetImageInit(img);
+     }
+
++    static bool FirstGraphicsDiagnostic(std::set<u64>& seen, u64 key) {
++        return KartRe::Enabled() && seen.insert(key).second;
++    }
++
+     /// Bump allocation in this frame's upload ring; nullopt when full.
+     std::optional<u64> Allocate(u64 size, u64 align) {
+         const u64 offset = (ring_head + align - 1) & ~(align - 1);
+@@ -3452,7 +3456,7 @@
+         } else if (!Core::NvnHost::ReadGpuMemory(gpu, ring_ptr + *offset, size)) {
+             std::memset(ring_ptr + *offset, 0, size);
+             ++unmapped_reads;
+-            if (unmapped_logged.size() < 40 && unmapped_logged.insert(gpu >> 16).second) {
++            if (unmapped_logged.size() < 40 && FirstGraphicsDiagnostic(unmapped_logged, gpu >> 16)) {
+                 KartRe::Log("unmapped read gpu={:#x} size={:#x}", gpu, size);
+             }
+         }
+@@ -6182,7 +6186,7 @@
+                                 handle & 0xFFFFF, t.width, t.height, t.format, t.pool, t.offset, img != nullptr,
+                                 have_tic ? tic.Address() : 0, hex);
+                 }
+-                if (img && t.width >= 2048 && big_logged.insert(handle & 0xFFFFF).second) {
++                if (img && t.width >= 2048 && FirstGraphicsDiagnostic(big_logged, handle & 0xFFFFF)) {
+                     KartRe::Log("big texture resolved to a native image: id={:#x} {}x{} fmt {} pool={:#x} off={:#x}",
+                                 handle & 0xFFFFF, t.width, t.height, t.format, t.pool, t.offset);
+                 }
+@@ -6371,7 +6375,7 @@
+     VkImageView GetSampledView(u32 id, Shader::TextureType type) {
+         Tegra::Texture::TICEntry tic{};
+         if (!CachedDescriptor(true, id, &tic)) {
+-            if (view_fail_logged.insert(0x8000'0000'0000'0000ULL | id).second) {
++            if (FirstGraphicsDiagnostic(view_fail_logged, 0x8000'0000'0000'0000ULL | id)) {
+                 KartRe::Log("sampled view: TIC {:#x} unreadable (shader type {})", id, static_cast<int>(type));
+             }
+             return VK_NULL_HANDLE;
+@@ -6382,7 +6386,7 @@
+                 static int fail_lines = 0;
+                 if (face_trace && fail_lines++ < 100) fmt::print(stderr, "face-trace frame {} sampled view failed ({}): id={:#x} tic {}x{} type {}\n", frames, why, id, tic.Width(), tic.Height(), static_cast<int>(tic.texture_type.Value()));
+             }
+-            if (view_fail_logged.insert(key).second && view_fail_logged.size() < 400) {
++            if (FirstGraphicsDiagnostic(view_fail_logged, key) && view_fail_logged.size() < 400) {
+                 const VideoCommon::ImageInfo info{tic};
+                 KartRe::Log("sampled view failed ({}): id={:#x} shader type {} gpu={:#x} tic_type={} "
+                             "format={} {}x{}x{} levels={} layers={}",
+@@ -6394,7 +6398,7 @@
+         };
+         const u64 key = TicKey(tic);
+         auto it = sampled.find(key);
+-        if (it == sampled.end() && tic.Width() >= 2048 && big_logged.insert(key).second) {
++        if (it == sampled.end() && tic.Width() >= 2048 && FirstGraphicsDiagnostic(big_logged, key)) {
+             const VideoCommon::ImageInfo info{tic};
+             KartRe::Log("big texture first use: id={:#x} gpu={:#x} tic {}x{} info {}x{}x{} type={} pf={} "
+                         "levels={} block_h={} shader type {}",

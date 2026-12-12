@@ -96,7 +96,20 @@ def main():
         apply('native-sampler-material.patch', (patches / '0094-skip-unused-sampler-material-lookups.patch').read_text())
         apply('native-shader-stage-ranges.patch', (patches / '0095-inline-native-shader-code-ranges.patch').read_text())
         apply('native-prefetch-discovery.patch', (patches / '0096-skip-disabled-texture-prefetch-discovery.patch').read_text())
+        apply('native-graphics-diagnostic-keys.patch', (patches / '0097-skip-disabled-renderer-diagnostic-key-sets.patch').read_text())
         source = (root / RENDERER).read_text()
+        diagnostics_begin = source.index('    static bool FirstGraphicsDiagnostic(')
+        diagnostics_end = source.index('    /// Bump allocation', diagnostics_begin)
+        (root / 'native_graphics_diagnostic_keys.inc').write_text(source[diagnostics_begin:diagnostics_end])
+        diagnostics_exe = root / 'native_graphics_diagnostic_keys_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root),
+                        str(ROOT / 'tests/native_graphics_diagnostic_keys_fixture.cpp'), '-o', str(diagnostics_exe)], check=True)
+        env = os.environ.copy()
+        env.pop('FIXTURE_LOG', None)
+        subprocess.run([str(diagnostics_exe)], env=env, check=True)
+        subprocess.run([str(diagnostics_exe)], env=dict(env, FIXTURE_LOG='1'), check=True)
+        assert source.count('FirstGraphicsDiagnostic(') == 6
         ranges_begin = source.index('    using StageCodeRange = ')
         ranges_end = source.index('    static size_t ProgramBindingCount(', ranges_begin)
         (root / 'native_stage_ranges.inc').write_text(source[ranges_begin:ranges_end])
@@ -325,7 +338,7 @@ int main(){
         assert 'if (!FullPresentWrite(' in present_body
         assert present_body.index('MemoryBarrier();') < present_body.index('vk.vkCmdBlitImage(')
         init_begin = source.index('    static bool BatchImageInitEnabled()')
-        init_end = source.index('    /// Bump allocation', init_begin)
+        init_end = source.index('    static bool FirstGraphicsDiagnostic(', init_begin)
         init_fixture = (ROOT / 'tests/image_init_fixture.cpp').read_text().replace(
             '/* EXACT_IMAGE_INIT */', source[init_begin:init_end])
         init_test = root / 'image_init.cpp'
