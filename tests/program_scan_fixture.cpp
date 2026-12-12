@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <set>
 #include <thread>
 #include <unordered_set>
@@ -133,5 +134,24 @@ int main() {
         batch.PrebuildPrograms(MakeFrame(work));
         assert(batch.build_tables == expected);
         for (u64 i = 0; i < expected.size(); ++i) assert(batch.builds[i].first == i + 10);
+
+        // Crossing the 512-entry boundary must not change any previously
+        // saved table, even when every program sees different bindings.
+        Renderer dense;
+        work.clear();
+        expected.clear();
+        current = {};
+        for (u64 i = 0; i < 513; ++i) {
+            const u32 stage = (i / 32) % 6;
+            const u32 slot = i % 32;
+            current[stage][slot] = i + 1;
+            work.push_back({Op::BindTexture, stage, slot, i + 1, {}});
+            work.push_back(Bind(i + 10));
+            work.push_back(draw);
+            expected.push_back(current);
+        }
+        dense.PrebuildPrograms(MakeFrame(work));
+        assert(dense.build_tables == expected);
+        for (u64 i = 0; i < expected.size(); ++i) assert(dense.builds[i].first == i + 10);
     }
 }

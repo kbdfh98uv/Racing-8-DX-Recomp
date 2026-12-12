@@ -1,0 +1,44 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3951,6 +3951,11 @@
+         std::set<std::vector<u64>> queued;
+         // One owner for each shader key until it enters the program cache.
+-        std::vector<std::pair<decltype(queued)::iterator, size_t>> jobs;
+-        std::vector<TextureTable> texture_snapshots;
++        std::vector<std::pair<decltype(queued)::iterator, const TextureTable*>> jobs;
++        // Allocate tables in small blocks so a new snapshot never copies old ones.
++        // Job pointers stay valid through worker completion.
++        std::vector<std::unique_ptr<TextureTable[]>> texture_blocks;
++        TextureTable* latest_snapshot = nullptr;
++        size_t table_capacity = 0, block_left = 0;
++        TextureTable* next_snapshot = nullptr;
+         // Membership only: discovery order is kept in tex_jobs, never in these sets.
+         TextureIdSet seen_ids;
+@@ -3992,7 +3997,16 @@
+                     // same texture bindings. Compare only on a new job,
+                     // not on every binding change in a warm frame.
+-                    if (texture_snapshots.empty() || texture_snapshots.back() != textures)
+-                        texture_snapshots.push_back(textures);
+-                    jobs.emplace_back(key, texture_snapshots.size() - 1);
++                    if (!latest_snapshot || *latest_snapshot != textures) {
++                        if (block_left == 0) {
++                            block_left = std::clamp<size_t>(table_capacity, 1, 16);
++                            texture_blocks.push_back(std::make_unique_for_overwrite<TextureTable[]>(block_left));
++                            next_snapshot = texture_blocks.back().get();
++                            table_capacity += block_left;
++                        }
++                        --block_left;
++                        latest_snapshot = next_snapshot++;
++                        *latest_snapshot = textures;
++                    }
++                    jobs.emplace_back(key, latest_snapshot);
+                 }
+                 break;
+@@ -4015,5 +4029,5 @@
+         std::vector<ProgramEntry> results(jobs.size());
+         LowSpec::RunJobs(jobs.size(), workers, [&](size_t i) {
+-            results[i] = BuildProgram(*jobs[i].first, texture_snapshots[jobs[i].second]);
++            results[i] = BuildProgram(*jobs[i].first, *jobs[i].second);
+         });
+         for (size_t i = 0; i < jobs.size(); ++i) {
