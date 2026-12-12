@@ -169,7 +169,7 @@ def capture_resources(pid, output, seconds, interval, proc=Path('/proc')):
                 break  # Never keep a row that spans exit or PID reuse.
             end = time.monotonic()
             row = dict(elapsed_s=round(begin-started, 3), sample_ms=round((end-begin)*1000, 3),
-                       monotonic_ns=monotonic_ns, memory=memory, gpu=gpu,
+                       monotonic_ns=monotonic_ns, sampler_sleep_s=interval, memory=memory, gpu=gpu,
                        engine_cpu=dict(pid=pid, start_ticks=identity, ticks=stat[1],
                                        ticks_per_second=ticks_per_second))
             stream.write(json.dumps(row) + '\n')
@@ -372,6 +372,9 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
     pss, swap, available, sample_ms = [], [], [], []
+    sample_gaps = []
+    sleeps = set()
+    missing_sleep = False
     previous, covered_until = None, start
     cpu_identity = None
     first_cpu = last_cpu = None
@@ -400,6 +403,17 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     continue
                 if t - covered_until > max_gap:
                     raise ValueError('gap in capture window')
+                if pss:
+                    sample_gaps.append(t - covered_until)
+                if 'sampler_sleep_s' in row:
+                    sleep = row['sampler_sleep_s']
+                    if type(sleep) not in (int, float) or not math.isfinite(sleep) or sleep <= 0:
+                        raise ValueError('invalid sampler sleep interval')
+                    sleeps.add(sleep)
+                    if len(sleeps) > 1:
+                        raise ValueError('sampler sleep interval changes inside the capture window')
+                else:
+                    missing_sleep = True
                 if 'sample_ms' in row:
                     cost = row['sample_ms']
                     if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
@@ -442,6 +456,11 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         raise ValueError(f'{path}: insufficient samples or incomplete capture window')
     result = dict(samples=len(pss), median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
                   peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    if sleeps and missing_sleep:
+        raise ValueError(f'{path}: incomplete sampler sleep metadata inside the capture window')
+    result['sampling_cadence'] = dict(requested_sleep_s=next(iter(sleeps), None),
+                                      observed_median_gap_s=statistics.median(sample_gaps),
+                                      observed_max_gap_s=max(sample_gaps))
     if len(sample_ms) == len(pss):
         ranked = sorted(sample_ms)
         result['sampler'] = dict(median_ms=statistics.median(ranked),
@@ -511,6 +530,13 @@ def resource_deltas(a, b, *, cpu, drm=False):
     return metrics
 
 
+def comparable_sampling(left, right):
+    sleeps = {run['sampling_cadence']['requested_sleep_s'] for run in left + right}
+    sleeps.discard(None)  # Existing captures did not record the sleep interval.
+    if len(sleeps) > 1:
+        raise ValueError('sampler sleep interval differs between runs; use the same --interval')
+
+
 def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     if min(len(baseline), len(candidate)) < 3:
         raise ValueError('at least three independent repetitions per configuration required')
@@ -518,9 +544,12 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     require_independent_files(paths)
     a = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in baseline]
     b = [resource_stats(path, start, end, max_gap, cpu=cpu) for path in candidate]
+    comparable_sampling(a, b)
     metrics = resource_deltas(a, b, cpu=cpu)
     result = dict(window_s=[start, end], max_gap_s=max_gap, baseline_samples=[r['samples'] for r in a],
                   candidate_samples=[r['samples'] for r in b], metrics=metrics,
+                  baseline_cadence=[r['sampling_cadence'] for r in a],
+                  candidate_cadence=[r['sampling_cadence'] for r in b],
                   note='Match capture start, interval, game phase and host load; CPU excludes child processes.')
     if cpu:
         result['baseline_cpu_sampled_s'] = [r['engine_cpu_sampled_s'] for r in a]
@@ -567,6 +596,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
     pacing = compare_runs(frames[:len(a)], frames[len(a):])
     left = [run['resources'] for run in a]
     right = [run['resources'] for run in b]
+    comparable_sampling(left, right)
     if drm and len({run['drm_memory']['device'] for run in left + right}) != 1:
         raise ValueError('DRM device differs between runs; compare the same hardware')
     metadata = {}
@@ -577,6 +607,7 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
                                 texture_batch_activity=run['present'].get('texture_batch_activity'),
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
+                                sampling_cadence=run['resources']['sampling_cadence'],
                                 sampler=run['resources']['sampler'],
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
                            for run in runs]

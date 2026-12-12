@@ -202,7 +202,12 @@ the gate and show unknown sampler cost. These durations are wall-clock
 read times, not sampler CPU usage or proof that it did not affect pacing.
 Run a sampler-off pacing control if the margin is small. A window needs at
 least three complete samples. Do not compare a faster-sampled peak to a
-slower-sampled one.
+slower-sampled one. The report shows the requested sampler sleep interval
+and the median/maximum observed gap between samples within each window.
+`--interval` is a sleep after a sample, not a guarantee of exact spacing.
+Both RAM-only and timeline A/B reject different recorded sleep intervals.
+Legacy captures show an unknown requested interval; check their observed gaps
+and recapture before drawing conclusions about peak RAM if cadence is uncertain.
 
 If the same two replay markers land on different native present IDs, use a
 separate inclusive frame range per run. Replace these example IDs with the

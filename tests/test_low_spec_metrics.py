@@ -106,6 +106,7 @@ class MetricsTests(unittest.TestCase):
             scan.assert_called_once_with(10, proc)
             row = json.loads(output.read_text())
             self.assertEqual((row['elapsed_s'], row['sample_ms']), (.1, 5))
+            self.assertEqual(row['sampler_sleep_s'], 1)
             self.assertEqual(row['memory']['pss_kib'], 200)
             self.assertEqual(row['engine_cpu'], dict(pid=10, start_ticks=123, ticks=23,
                                                     ticks_per_second=os.sysconf('SC_CLK_TCK')))
@@ -232,6 +233,52 @@ class MetricsTests(unittest.TestCase):
             if cost is not None:
                 row['sample_ms'] = cost
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    @staticmethod
+    def write_sampler_sleep(path, values):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row, value in zip(rows, values):
+            if value is not None:
+                row['sampler_sleep_s'] = value
+            else:
+                row.pop('sampler_sleep_s', None)
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_timeline_reports_requested_and_observed_cadence_in_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            usage = metrics.timeline(present, resources, 10, 210, .75)['resources']
+            self.assertIsNone(usage['sampling_cadence']['requested_sleep_s'])
+            self.write_sampler_sleep(resources, [99] + [.25]*8 + [99, 99])
+            cadence = metrics.timeline(present, resources, 10, 210, .75)['resources']['sampling_cadence']
+            self.assertEqual(cadence['requested_sleep_s'], .25)
+            self.assertAlmostEqual(cadence['observed_median_gap_s'], .5)
+            self.assertAlmostEqual(cadence['observed_max_gap_s'], .5)
+            for values, error in (([.25, .25, .5] + [.25]*8, 'changes inside'),
+                                  ([.25, .25, None] + [.25]*8, 'incomplete'),
+                                  ([.25, .25, False] + [.25]*8, 'invalid sampler sleep')):
+                self.write_sampler_sleep(resources, values)
+                with self.assertRaisesRegex(ValueError, error):
+                    metrics.timeline(present, resources, 10, 210, .75)
+
+    def test_ab_rejects_mismatched_sampling_even_with_valid_timestamp_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=i >= 3) for i in range(6)]
+            left, right = pairs[:3], pairs[3:]
+            logs = [pair[1] for pair in pairs]
+            for path in logs[:-1]:
+                self.write_sampler_sleep(path, [.25]*11)
+            legacy = metrics.compare_timeline(left, right, 10, 210, .75)
+            self.assertIsNone(legacy['runs']['candidate'][-1]['sampling_cadence']['requested_sleep_s'])
+            self.write_sampler_sleep(logs[-1], [.5]*11)
+            with self.assertRaisesRegex(ValueError, 'differs between runs'):
+                metrics.compare_timeline(left, right, 10, 210, .75)
+            with self.assertRaisesRegex(ValueError, 'differs between runs'):
+                metrics.compare_resources(logs[:3], logs[3:], 0, 3, .75)
+            self.write_sampler_sleep(logs[-1], [.25]*11)
+            result = metrics.compare_resources(logs[:3], logs[3:], 0, 3, .75)
+            self.assertEqual(result['candidate_cadence'][-1]['requested_sleep_s'], .25)
 
     def test_sampler_durations_are_local_to_the_replay_window(self):
         with tempfile.TemporaryDirectory() as tmp:
