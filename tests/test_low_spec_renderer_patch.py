@@ -80,6 +80,7 @@ def main():
         apply('program-prebuild-keys.patch', (patches / '0078-share-program-prebuild-keys.patch').read_text())
         apply('program-texture-blocks.patch', (patches / '0079-block-program-texture-snapshots.patch').read_text())
         apply('deferred-textures.patch', (patches / '0080-store-deferred-texture-keys-contiguously.patch').read_text())
+        apply('pipeline-vertex-slices.patch', (patches / '0081-pack-pipeline-prebuild-vertex-inputs.patch').read_text())
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),
@@ -297,7 +298,7 @@ int main(){
                 subprocess.run([str(scan_exe)], env=scan_env, check=True, timeout=120)
         print('Prebuild program scan: first draw, speculation and texture order PASS')
         settle_begin = source.index('    static u32 RemainingPrebuildFrames(')
-        settle_end = source.index('    bool PrebuildPipelines(', settle_begin)
+        settle_end = source.index('    // Keep each worker', settle_begin)
         fixture = (ROOT / 'tests/layout_prebuild_fixture.cpp').read_text()
         fixture = fixture.replace('/* EXACT_LAYOUT */', source[layout_begin:layout_end])
         fixture = fixture.replace('/* EXACT_BITMAP */', source[bitmap_begin:bitmap_end])
@@ -1107,7 +1108,7 @@ int main() {
         assert source.count('ProgramKeyInto(') == 3
         assert 'programs.find(ProgramKey(' not in source
         assert 'std::string key = PipelineKey(' not in source
-        assert 'jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});' in source
+        assert 'queued_attrs.Keep(layout.attrs), queued_binds.Keep(layout.binds)' in source
         # Compile the actual shared key generator, without the Vulkan dependencies.
         begin = source.index('    static void ProgramKeyInto(')
         end = source.index('\n    }', begin) + len('\n    }')
@@ -1244,13 +1245,18 @@ int main() {
         queue_types = queue_types.replace('        std::vector<u64> program_key;\n', '')
         discover = queue.index('                if (pipelines.contains(key)')
         discover_end = queue.index('                break;', discover)
+        worker = queue.index('            const Job& j = jobs[i];')
+        worker_end = queue.index('        });', worker)
         publication = queue.index('        for (size_t i = 0; i < jobs.size(); ++i)')
         publication_end = queue.index('        return true;', publication)
         queue_fixture = (ROOT / 'tests/pipeline_queue_fixture.cpp').read_text()
         queue_test = root / 'pipeline_queue_test.cpp'
-        queue_test.write_text(queue_fixture.replace('/* EXACT_QUEUE_TYPES */', queue_types)
+        arena = exact_block('    template <class T>\n    class PipelineVertexArena', '\n    };')
+        queue_test.write_text(queue_fixture.replace('/* EXACT_ARENA */', arena)
+                              .replace('/* EXACT_QUEUE_TYPES */', queue_types)
                               .replace('/* EXACT_QUEUE_DISCOVERY */',
                                        queue[discover:discover_end].replace(' break;', ' continue;'))
+                              .replace('/* EXACT_QUEUE_WORKER */', queue[worker:worker_end])
                               .replace('/* EXACT_QUEUE_PUBLICATION */', queue[publication:publication_end]))
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(queue_test), '-o', str(root / 'pipeline_queue_test')], check=True)

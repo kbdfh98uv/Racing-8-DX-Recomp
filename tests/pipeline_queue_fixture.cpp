@@ -3,6 +3,8 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,6 +20,8 @@ using VkVertexInputAttributeDescription = unsigned;
 using VkVertexInputBindingDescription = unsigned;
 struct Layout { std::vector<unsigned> attrs, binds; };
 
+/* EXACT_ARENA */
+
 template <typename Map>
 static bool Prebuild(Map& live, const std::vector<std::string>& input, bool no_parallel,
                      std::vector<std::size_t>& scheduled, unsigned& pipeline_failures) {
@@ -25,22 +29,31 @@ static bool Prebuild(Map& live, const std::vector<std::string>& input, bool no_p
     const auto it = p.begin();
     const int st = 3;
     const auto topology = &it->first;
-    const Layout layout{{0, 1, 2, 3, 4}, {0, 2, 3}};
+    std::vector<Layout> layouts;
     Map pipelines;
     pipelines.swap(live);
     /* EXACT_QUEUE_TYPES */
     for (std::size_t i = 0; i < input.size(); ++i) {
         key = input[i];
+        Layout layout;
+        for (unsigned j = 0; j < i % 33; ++j) layout.attrs.push_back(i * 33 + j);
+        for (unsigned j = 0; j < i % 18; ++j) layout.binds.push_back(i * 18 + j);
         /* EXACT_QUEUE_DISCOVERY */
+        layouts.push_back(std::move(layout));
         scheduled.push_back(i);
     }
     if (jobs.size() < 2 || no_parallel) { pipelines.swap(live); return !jobs.empty(); }
     std::vector<VkPipeline> results(jobs.size());
     for (std::size_t i = 0; i < results.size(); ++i) {
-        assert(jobs[i].prog == &it->second && jobs[i].st.state == 3 && jobs[i].topology == 1);
-        assert(jobs[i].attrs == layout.attrs && jobs[i].binds == layout.binds);
-        // Null is an attempted-but-failed pipeline, not a lookup miss.
-        results[i] = i % 7 == 0 ? VK_NULL_HANDLE : i + 100;
+        const auto CreatePipeline = [&](const ProgramEntry& prog, PipelineState s, VkPrimitiveTopology prim,
+                                        std::span<const unsigned> attrs, std::span<const unsigned> binds) {
+            assert(&prog == &it->second && s.state == 3 && prim == 1);
+            assert(std::equal(attrs.begin(), attrs.end(), layouts[i].attrs.begin(), layouts[i].attrs.end()));
+            assert(std::equal(binds.begin(), binds.end(), layouts[i].binds.begin(), layouts[i].binds.end()));
+            // Null is an attempted-but-failed pipeline, not a lookup miss.
+            return i % 7 == 0 ? VK_NULL_HANDLE : i + 100;
+        };
+        /* EXACT_QUEUE_WORKER */
     }
     /* EXACT_QUEUE_PUBLICATION */
     pipelines.swap(live);

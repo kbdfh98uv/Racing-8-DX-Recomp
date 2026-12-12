@@ -1,0 +1,75 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -57,4 +57,5 @@
+ #include <optional>
+ #include <set>
++#include <span>
+ #include <string>
+ #include <thread>
+@@ -4049,4 +4050,26 @@
+     }
+
++    // Keep each worker's vertex input contiguous without reallocating older inputs.
++    template <class T>
++    class PipelineVertexArena {
++        std::vector<std::unique_ptr<T[]>> blocks;
++        std::span<T> tail;
++        size_t next = 0;
++    public:
++        std::span<const T> Keep(std::span<const T> input) {
++            if (input.empty()) return {};
++            if (input.size() > tail.size()) {
++                const size_t size = std::max(next, input.size());
++                blocks.push_back(std::make_unique_for_overwrite<T[]>(size));
++                tail = {blocks.back().get(), size};
++                next = 2 * std::min(size, size_t{2048 / sizeof(T)});
++            }
++            auto copy = tail.first(input.size());
++            std::copy(input.begin(), input.end(), copy.begin());
++            tail = tail.subspan(input.size());
++            return copy;
++        }
++    };
++
+     bool PrebuildPipelines(const Frame& frame) {
+         struct Job {
+@@ -4055,8 +4078,10 @@
+             PipelineState st;
+             VkPrimitiveTopology topology;
+-            std::vector<VkVertexInputAttributeDescription> attrs;
+-            std::vector<VkVertexInputBindingDescription> binds;
++            std::span<const VkVertexInputAttributeDescription> attrs;
++            std::span<const VkVertexInputBindingDescription> binds;
+         };
+         std::vector<Job> jobs;
++        PipelineVertexArena<VkVertexInputAttributeDescription> queued_attrs;
++        PipelineVertexArena<VkVertexInputBindingDescription> queued_binds;
+         // Each pipeline key is owned by one map node until it joins the cache.
+         // Rehashing queued preserves references to its elements.
+@@ -4116,5 +4141,6 @@
+                 // Only misses own vertex descriptions. Stream indices are needed
+                 // for Draw's buffer binding, not for pipeline creation.
+-                jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology, layout.attrs, layout.binds});
++                jobs.push_back({&pending->second, &it->second, PipelineState{st}, *topology,
++                                queued_attrs.Keep(layout.attrs), queued_binds.Keep(layout.binds)});
+                 break;
+             }
+@@ -4905,6 +4931,6 @@
+     template <class State>
+     static void RecordPipeline(const ProgramEntry& prog, const State& st, VkPrimitiveTopology topology,
+-                               const std::vector<VkVertexInputAttributeDescription>& attrs,
+-                               const std::vector<VkVertexInputBindingDescription>& binds, bool motion) {
++                               std::span<const VkVertexInputAttributeDescription> attrs,
++                               std::span<const VkVertexInputBindingDescription> binds, bool motion) {
+         std::string line = fmt::format("P {} topo {} uint {:x} st {}", motion ? 1 : 0, static_cast<int>(topology),
+                                        prog.uint_outputs, prog.stages.size());
+@@ -4953,6 +4979,6 @@
+     template <class State>
+     VkPipeline CreatePipeline(const ProgramEntry& prog, const State& st, VkPrimitiveTopology topology,
+-                              const std::vector<VkVertexInputAttributeDescription>& attrs,
+-                              const std::vector<VkVertexInputBindingDescription>& binds, bool motion = false) const {
++                              std::span<const VkVertexInputAttributeDescription> attrs,
++                              std::span<const VkVertexInputBindingDescription> binds, bool motion = false) const {
+         if (!RecordPipelinesPath().empty()) RecordPipeline(prog, st, topology, attrs, binds, motion);
+         const VkFormat depth_format = motion ? VK_FORMAT_UNDEFINED : st.depth ? st.depth->info.format : VK_FORMAT_UNDEFINED;
