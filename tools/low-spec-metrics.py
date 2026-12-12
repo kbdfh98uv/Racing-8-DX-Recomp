@@ -205,14 +205,18 @@ def present_counter(row, key, path):
     return int(raw)
 
 
-def present_stats(path, first, last, *, clock=False):
+def present_stats(path, first, last, *, clock=False, inside_markers=False):
     """Analyse an explicitly selected contiguous renderer frame range.
 
     These are native queue-present return intervals, not scanout timestamps.
     Reject gaps: missing samples may hide failed presents or frame generation.
+    For marker-aligned reports, the first row anchors the window but its
+    duration began before it; validate its counters without using that duration.
     """
     if first < 0 or last < first:
         raise ValueError('invalid inclusive frame range')
+    if inside_markers and first == last:
+        raise ValueError('need at least two frames to measure intervals inside the selected markers')
     values = []
     peak_used = 0
     capacity = None
@@ -236,7 +240,8 @@ def present_stats(path, first, last, *, clock=False):
             if frame != expected:
                 raise ValueError(f'non-contiguous native frame range: expected {expected}, got {frame}')
             expected += 1
-            values.append(float(row['interval_ms']))
+            if not inside_markers or frame != first:
+                values.append(float(row['interval_ms']))
             if tracks_texture_batch:
                 batch = present_counter(row, 'texture_batch_mib', path)
                 if not 0 <= batch <= 512:
@@ -289,6 +294,8 @@ def present_stats(path, first, last, *, clock=False):
     if counters:
         result['texture_batch_activity'] = {key.removeprefix('texture_batch_'):
             dict(at_first_frame=start, additional=end-start) for key, (start, end) in counters.items()}
+    if inside_markers:
+        result.update(selected_frame_count=last - first + 1, interval_scope='between_selected_markers')
     if clock:
         result.update(first_monotonic_ns=monotonic_first, last_monotonic_ns=monotonic_last, pid=pid)
     return result
@@ -482,7 +489,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
 
 def timeline(present, resources, first, last, max_gap, *, drm=None, max_sampler_p95_ms=None):
     """Pair queue pacing and resources from one Linux process and capture."""
-    frames = present_stats(present, first, last, clock=True)
+    frames = present_stats(present, first, last, clock=True, inside_markers=True)
     begin, end = frames['first_monotonic_ns'], frames['last_monotonic_ns']
     span = (end - begin) / 1_000_000_000
     if span <= 0:
@@ -500,6 +507,7 @@ def timeline(present, resources, first, last, max_gap, *, drm=None, max_sampler_
             raise ValueError(f'{resources}: sampler p95 {p95:g} ms exceeds {max_sampler_p95_ms:g} ms')
     return dict(present=frames, resources=usage, resource_window_s=span,
                 note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames. '
+                     'Frame timings exclude the interval that ends at the first marker. '
                      'Sampler duration is wall time per resource read, not CPU load or proven observer effect.')
 
 
@@ -602,7 +610,8 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
     metadata = {}
     for label, runs in (('baseline', a), ('candidate', b)):
         metadata[label] = [dict(frame_range=[run['present']['first_frame'], run['present']['last_frame']],
-                                frame_count=run['present']['frames'],
+                                frame_count=run['present']['selected_frame_count'],
+                                pacing_interval_count=run['present']['frames'],
                                 texture_batch_mib=run['present'].get('texture_batch_mib'),
                                 texture_batch_activity=run['present'].get('texture_batch_activity'),
                                 resource_window_s=run['resource_window_s'],
@@ -614,7 +623,8 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
     return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,
                 resources=resource_deltas(left, right, cpu=True, drm=drm is not None), runs=metadata,
                 drm_memory_counter=drm[2] if drm else None,
-                note='Verify matching race markers, settings and fidelity. CPU excludes children. '
+                note='Pacing intervals lie between the first and last selected markers. '
+                     'Verify matching race markers, settings and fidelity. CPU excludes children. '
                      'Resource peaks are sampled; do not add DRM memory to PSS.')
 
 

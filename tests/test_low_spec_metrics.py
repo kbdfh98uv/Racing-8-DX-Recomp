@@ -343,6 +343,34 @@ class MetricsTests(unittest.TestCase):
             self.assertEqual(report['runs']['baseline'][0]['resource_samples'], 8)
             self.assertEqual(report['runs']['candidate'][0]['resource_samples'], 6)
 
+    def test_timeline_excludes_only_the_interval_that_precedes_first_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            present, resources = self.matched_capture(Path(tmp), 0, fast=False)
+            rows = present.read_text().splitlines()
+            for offset, value in ((1, '500'), (2, '45'), (201, '250')):
+                row = rows[offset].split(',')
+                row[1] = value
+                rows[offset] = ','.join(row)
+            present.write_text('\n'.join(rows) + '\n')
+            # Standalone per-row analysis keeps its original meaning.
+            standalone = metrics.present_stats(present, 10, 210)
+            self.assertEqual((standalone['frames'], standalone['worst_ms'], standalone['over_200ms']),
+                             (201, 500, 2))
+            paired = metrics.timeline(present, resources, 10, 210, .75)['present']
+            self.assertEqual((paired['selected_frame_count'], paired['frames']), (201, 200))
+            self.assertEqual((paired['worst_ms'], paired['over_200ms']), (250, 1))
+            self.assertEqual(paired['interval_scope'], 'between_selected_markers')
+            with self.assertRaisesRegex(ValueError, 'at least two frames'):
+                metrics.timeline(present, resources, 10, 10, .75)
+            # The first marker is still mandatory and its ring counters still apply.
+            invalid = rows.copy()
+            row = invalid[1].split(',')
+            row[4] = '1'
+            invalid[1] = ','.join(row)
+            present.write_text('\n'.join(invalid) + '\n')
+            with self.assertRaisesRegex(ValueError, 'ring counters changed or reset'):
+                metrics.timeline(present, resources, 10, 210, .75)
+
     def test_compare_timeline_cli_accepts_independent_replay_marker_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -350,11 +378,12 @@ class MetricsTests(unittest.TestCase):
             ranges = [(20, 130), (30, 140), (45, 155), (31, 170), (38, 177), (51, 190)]
             cmd = [sys.executable, str(script), 'compare-timeline', '--max-gap', '.75']
             for i, ((present, resources), (first, last)) in enumerate(zip(paths, ranges)):
-                # A spike outside the marker range must not enter the pacing report.
+                # A prior spike on the first marker row is outside the measured intervals.
                 rows = present.read_text().splitlines()
-                cells = rows[1].split(',')
+                first_row = first - 10 + 1
+                cells = rows[first_row].split(',')
                 cells[1] = '550'
-                rows[1] = ','.join(cells)
+                rows[first_row] = ','.join(cells)
                 present.write_text('\n'.join(rows) + '\n')
                 flag = '--candidate-window' if i >= 3 else '--baseline-window'
                 cmd += [flag, str(present), str(resources), str(first), str(last)]
@@ -363,6 +392,7 @@ class MetricsTests(unittest.TestCase):
             runs = report['runs']['baseline'] + report['runs']['candidate']
             self.assertEqual([r['frame_range'] for r in runs], [list(row) for row in ranges])
             self.assertEqual([r['frame_count'] for r in runs], [111]*3 + [140]*3)
+            self.assertEqual([r['pacing_interval_count'] for r in runs], [110]*3 + [139]*3)
             self.assertEqual(report['pacing']['metrics']['worst_ms']['baseline_median'], 20)
             self.assertEqual(report['pacing']['metrics']['p99_ms']['candidate_median'], 16)
             self.assertEqual(report['resources']['peak_pss_kib']['delta_kib'], -1000)

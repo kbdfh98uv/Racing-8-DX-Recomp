@@ -225,7 +225,11 @@ python3 tools/low-spec-metrics.py compare-timeline --max-gap 0.45 --expect-textu
 ```
 
 Do not combine these options with the single shared range. The report records
-each run's selected range, frame count and sampling coverage. Different frame
+each run's selected range, frame count, internal pacing interval count and
+sampling coverage. The first selected present is a time anchor: the interval
+ending there began before the window and does not enter these timing metrics.
+To include the stall going into a course, put the first marker before the load.
+The standalone `present` command still summarizes all selected CSV rows. Different frame
 counts are normal when pacing differs; manually verify that they represent the
 same gameplay, compare runs from the same host and boot, and check texture
 visibility independently.
