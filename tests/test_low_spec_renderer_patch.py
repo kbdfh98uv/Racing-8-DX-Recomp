@@ -88,7 +88,17 @@ def main():
         apply('native-cpu-profile.patch', (patches / '0086-opt-in-native-cpu-profile.patch').read_text())
         apply('native-sampler-lod.patch', (patches / '0087-quantize-native-sampler-lod-once.patch').read_text())
         apply('native-draw-scissor.patch', (patches / '0088-skip-rounding-at-native-scissor-scale.patch').read_text())
+        apply('native-texture-cadence.patch', (patches / '0089-guard-native-texture-cadence-work.patch').read_text())
         source = (root / RENDERER).read_text()
+        cadence_start = source.index('    static bool TextureCheckDue(')
+        cadence_end = source.index('    /// View of a guest texture', cadence_start)
+        (root / 'native_texture_cadence.inc').write_text(source[cadence_start:cadence_end])
+        cadence_exe = root / 'native_texture_cadence_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root),
+                        str(ROOT / 'tests/native_texture_cadence_fixture.cpp'), '-o', str(cadence_exe)], check=True)
+        for backoff in ('0', '1'):
+            subprocess.run([str(cadence_exe)], env=dict(os.environ, KARTRECOMP_TEXCHECK_BACKOFF=backoff), check=True)
         scissor_start = source.index('    static u32 ScaleDim(')
         scissor_end = source.index('    /// Ultra quality: shadow maps', scissor_start)
         (root / 'native_draw_scissor.inc').write_text(source[scissor_start:scissor_end])
@@ -626,7 +636,7 @@ int main() {
         subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
                         '-Werror', str(hash_test), '-o', str(hash_exe)], check=True)
         subprocess.run([str(hash_exe)], check=True)
-        assert 'it->second.ok && RechecksSampledTexture(it->second.guest_size)' in source
+        assert '!RechecksSampledTexture(tex.guest_size)' in source
         assert 'd.content_hash = TextureContentHash(wide_input.get(), d.guest_size, false);' in source
         reader_begin = second.index('+bool ReadGpu(State&')
         reader_end = second.index('\n+}', reader_begin) + 3

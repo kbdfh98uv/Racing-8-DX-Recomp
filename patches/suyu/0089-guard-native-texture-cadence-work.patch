@@ -1,0 +1,53 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -6289,6 +6289,24 @@
+         return w[0] * 0x9E3779B97F4A7C15ULL ^ w[1] * 0xC2B2AE3D27D4EB4FULL ^ w[2] * 31 ^ w[3];
+     }
+
++    static bool TextureCheckDue(const SampledTexture& tex, u64 key, u64 frame) {
++        // CPU-updated textures are re-hashed: small ones every frame, larger ones
++        // every 8th frame (staggered by key), which keeps the cost bounded. A texture
++        // whose bytes stayed the same over 4 checks is checked half as often, after 8
++        // a quarter (small: every 4th frame, large: every 32nd); one that changes
++        // goes back to the full rate. KARTRECOMP_TEXCHECK_BACKOFF=0: no back-off.
++        if (!tex.ok || tex.checked_frame == frame || !RechecksSampledTexture(tex.guest_size)) {
++            return false;
++        }
++        static const bool backoff = [] {
++            const char* v = std::getenv("KARTRECOMP_TEXCHECK_BACKOFF");
++            return !(v && v[0] == '0');
++        }();
++        const u32 base = tex.guest_size <= (16u << 10) ? 1u : 8u;
++        const u32 interval = base << (backoff ? std::min<u32>(tex.unchanged / 4, 2) : 0);
++        return ((frame + (key >> 7)) & (interval - 1)) == 0;
++    }
++
+     /// View of a guest texture for a sampler of the given type; uploads on first
+     /// use. Null when the texture cannot be uploaded yet (falls back to a stand-in).
+     VkImageView GetSampledView(u32 id, Shader::TextureType type) {
+@@ -6345,22 +6363,8 @@
+             }
+         }
+         Profile::Scope ps_tex{prof, Profile::TexCheck};
+-        // CPU-updated textures are re-hashed: small ones every frame, larger ones
+-        // every 8th frame (staggered by key), which keeps the cost bounded. A texture
+-        // whose bytes stayed the same over 4 checks is checked half as often, after 8
+-        // a quarter (small: every 4th frame, large: every 32nd); one that changes
+-        // goes back to the full rate. KARTRECOMP_TEXCHECK_BACKOFF=0: no back-off.
+-        static const bool backoff = [] {
+-            const char* v = std::getenv("KARTRECOMP_TEXCHECK_BACKOFF");
+-            return !(v && v[0] == '0');
+-        }();
+-        const u32 check_base = it->second.guest_size <= (16u << 10) ? 1u : 8u;
+-        const u32 check_every = check_base << (backoff ? std::min<u32>(it->second.unchanged / 4, 2) : 0);
+-        const bool check_now = ((frames + (key >> 7)) & (check_every - 1)) == 0;
+-        // Up to 4 MB: video frames (640x360 RGBA8, written by the video decoder) are
+-        // the large case. Lightmaps and other big static textures are never rechecked.
+-        if (it->second.ok && RechecksSampledTexture(it->second.guest_size) && it->second.checked_frame != frames &&
+-            check_now) {
++        // The size limit excludes large lightmaps; the remaining checks still run at their original cadence.
++        if (TextureCheckDue(it->second, key, frames)) {
+             it->second.checked_frame = frames;
+             // The reader writes the full prefix (including zero-filling
+             // holes). Keep uninitialized scratch, not the previous contents.
