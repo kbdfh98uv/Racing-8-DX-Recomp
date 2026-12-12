@@ -14,6 +14,11 @@
 #include <sstream>
 #include <string>
 
+#ifdef __linux__
+#include <csignal>
+#include <sys/resource.h>
+#endif
+
 using u64 = std::uint64_t;
 constexpr int VK_SUCCESS = 0;
 struct MockVulkan {
@@ -101,6 +106,37 @@ int main(int argc, char** argv) {
         auto saved = Backend::ReadPipelineCacheBlob(file);
         assert(saved.size == 4 && std::memcmp(saved.data.get(), "abcd", 4) == 0);
     }
+#ifdef __linux__
+    {
+        // A tiny stream write may succeed in memory but fail when close flushes it.
+        // Restrict only this fixture process and restore the limit immediately.
+        rlimit saved_limit{};
+        assert(getrlimit(RLIMIT_FSIZE, &saved_limit) == 0);
+        const rlimit short_limit{1, saved_limit.rlim_max};
+        const auto previous_handler = std::signal(SIGXFSZ, SIG_IGN);
+        assert(previous_handler != SIG_ERR);
+        assert(setrlimit(RLIMIT_FSIZE, &short_limit) == 0);
+        b.vk.reported = 3; // Different payload forces a buffered temporary write.
+        b.WritePipelineCache();
+        assert(setrlimit(RLIMIT_FSIZE, &saved_limit) == 0);
+        assert(std::signal(SIGXFSZ, previous_handler) != SIG_ERR);
+        const auto temp = Backend::cache_path.string() + ".tmp";
+        assert(!std::filesystem::exists(temp));
+        {
+            std::ifstream file(Backend::cache_path, std::ios::binary);
+            auto saved = Backend::ReadPipelineCacheBlob(file);
+            assert(saved.size == 4 && std::memcmp(saved.data.get(), "abcd", 4) == 0);
+        }
+        b.WritePipelineCache();
+        {
+            std::ifstream file(Backend::cache_path, std::ios::binary);
+            auto saved = Backend::ReadPipelineCacheBlob(file);
+            assert(saved.size == 3 && std::memcmp(saved.data.get(), "abc", 3) == 0);
+        }
+        b.vk.reported = 4;
+        b.WritePipelineCache();
+    }
+#endif
     const auto old_time=std::filesystem::file_time_type::clock::now()-std::chrono::hours(24);
     std::filesystem::last_write_time(Backend::cache_path, old_time);
     const auto recorded_time=std::filesystem::last_write_time(Backend::cache_path);

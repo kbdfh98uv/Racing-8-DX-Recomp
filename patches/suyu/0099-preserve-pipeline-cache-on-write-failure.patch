@@ -1,0 +1,20 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -11286,13 +11286,15 @@
+             }
+             std::error_code ec;
+             std::filesystem::create_directories(PipelineCachePath().parent_path(), ec);
+-            // Replaced in one step, so a crash or a closed window mid-write cannot leave half a file.
++            // Keep the previous cache until the temporary file has been written and closed.
+             auto temp = PipelineCachePath();
+             temp += ".tmp";
+             bool written = false;
+             {
+                 std::ofstream out{temp, std::ios::binary | std::ios::trunc};
+                 out.write(blob.get(), static_cast<std::streamsize>(size));
++                // Buffered I/O can fail only when close flushes it.
++                out.close();
+                 written = out.good();
+             }
+             if (written) {
