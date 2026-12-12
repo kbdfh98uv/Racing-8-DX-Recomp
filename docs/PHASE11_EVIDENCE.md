@@ -223,3 +223,17 @@ and address mismatch (32 scenarios), plus four separate alignment fault boots
 for halfword exclusives and word acquire/release. Parser tests check that wrong
 faults, duplicate evidence and fallback cannot pass. Engine execution and
 the final linked certificate require separate evidence. Phase 11 stays open.
+
+### Direct atomic probes in the linked candidate certificate
+
+The native certificate now visits each recognized scalar exclusive, ordered,
+CLREX and DMB site in the actual libraries. A one-instruction probe verifies
+the complete register state, callback count, address, width, data and status.
+Memory instructions also exercise SE1 permission faults. Exclusive stores
+add a lost-reservation case. The separate alignment checks remain in place.
+The probe uses a synthetic cell, so it cannot measure concurrent ordering,
+device visibility or the performance of the production backend.
+
+Local two-module regression passed with 12 sites and 25 comparisons per
+module, including SP, WZR, aliases, halfword, byte, word and doubleword forms.
+Only the verification host and tools changed in this increment.
