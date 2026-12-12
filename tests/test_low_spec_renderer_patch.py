@@ -92,7 +92,16 @@ def main():
         apply('serial-snapshot-batches.patch', (patches / '0090-skip-sizing-serial-snapshot-batches.patch').read_text())
         apply('native-submit-profiling.patch', (patches / '0091-gate-native-submit-profiling.patch').read_text())
         apply('native-prebuilt-program-nodes.patch', (patches / '0092-transfer-prebuilt-program-nodes.patch').read_text())
+        apply('native-program-bindings.patch', (patches / '0093-reserve-native-program-descriptors.patch').read_text())
         source = (root / RENDERER).read_text()
+        bindings_begin = source.index('    static size_t ProgramBindingCount(')
+        bindings_end = source.index('    /// Translates one NVN program', bindings_begin)
+        (root / 'native_program_bindings.inc').write_text(source[bindings_begin:bindings_end])
+        bindings_exe = root / 'native_program_bindings_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-I', str(root),
+                        str(ROOT / 'tests/native_program_bindings_fixture.cpp'), '-o', str(bindings_exe)], check=True)
+        subprocess.run([str(bindings_exe)], check=True)
         programs_begin = source.index('    void PrebuildPrograms(')
         programs_end = source.index('    /// Compiles the frame', programs_begin)
         (root / 'native_prebuilt_program_nodes.inc').write_text(source[programs_begin:programs_end])
