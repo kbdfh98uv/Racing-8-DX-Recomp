@@ -91,7 +91,20 @@ def main():
         apply('native-texture-cadence.patch', (patches / '0089-guard-native-texture-cadence-work.patch').read_text())
         apply('serial-snapshot-batches.patch', (patches / '0090-skip-sizing-serial-snapshot-batches.patch').read_text())
         apply('native-submit-profiling.patch', (patches / '0091-gate-native-submit-profiling.patch').read_text())
+        apply('native-prebuilt-program-nodes.patch', (patches / '0092-transfer-prebuilt-program-nodes.patch').read_text())
         source = (root / RENDERER).read_text()
+        programs_begin = source.index('    void PrebuildPrograms(')
+        programs_end = source.index('    /// Compiles the frame', programs_begin)
+        (root / 'native_prebuilt_program_nodes.inc').write_text(source[programs_begin:programs_end])
+        programs_exe = root / 'native_prebuilt_program_nodes_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', '-I', str(root),
+                        str(ROOT / 'tests/native_prebuilt_program_nodes_fixture.cpp'), '-o', str(programs_exe)], check=True)
+        program_env = os.environ.copy()
+        program_env.pop('KARTRECOMP_NATIVE_NOPARALLEL', None)
+        for args in (('1', '0', '1'), ('1', '1', '1'), ('1', '32', '1'), ('1', '513', '4')):
+            subprocess.run([str(programs_exe), *args], env=program_env, check=True)
+        subprocess.run([str(programs_exe)], env=dict(program_env, KARTRECOMP_NATIVE_NOPARALLEL='1'), check=True)
         cadence_start = source.index('    static bool TextureCheckDue(')
         cadence_end = source.index('    /// View of a guest texture', cadence_start)
         (root / 'native_texture_cadence.inc').write_text(source[cadence_start:cadence_end])

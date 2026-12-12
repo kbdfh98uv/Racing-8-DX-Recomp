@@ -1,0 +1,45 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -3987,8 +3987,9 @@
+         // draws with the same binding don't need another program lookup.
+         bool program_checked = false;
+         static const bool no_parallel = std::getenv("KARTRECOMP_NATIVE_NOPARALLEL") != nullptr;
+-        std::set<std::vector<u64>> queued;
+-        // One owner for each shader key until it enters the program cache.
++        // Keep each key and its eventual result in a cache-compatible node.
++        // Publish only after every worker has joined.
++        decltype(programs) queued;
+         std::vector<std::pair<decltype(queued)::iterator, const TextureTable*>> jobs;
+         // Allocate tables in small blocks so a new snapshot never copies old ones.
+         // Job pointers stay valid through worker completion.
+@@ -4031,7 +4032,7 @@
+                     }
+                 }
+                 if (no_parallel || it != programs.end()) break;
+-                if (const auto [key, fresh] = queued.insert(bound); fresh) {
++                if (const auto [key, fresh] = queued.try_emplace(bound); fresh) {
+                     // A burst often compiles several programs under the
+                     // same texture bindings. Compare only on a new job,
+                     // not on every binding change in a warm frame.
+@@ -4065,14 +4066,13 @@
+         const u32 workers = BoundedMemorySetting(
+             std::getenv("KARTRECOMP_NATIVE_PIPELINE_WORKERS"),
+             std::clamp<u32>(std::thread::hardware_concurrency() / 2, 1, 8), 8);
+-        std::vector<ProgramEntry> results(jobs.size());
+         LowSpec::RunJobs(jobs.size(), workers, [&](size_t i) {
+-            results[i] = BuildProgram(*jobs[i].first, *jobs[i].second);
++            // Each job writes a different mapped value. No worker mutates the maps.
++            const auto [node, texture_table] = jobs[i];
++            node->second = BuildProgram(node->first, *texture_table);
+         });
+-        for (size_t i = 0; i < jobs.size(); ++i) {
+-            if (!results[i].ok) ++program_failures;
+-            // Workers have joined; extracting moves the key without copying.
+-            auto key = queued.extract(jobs[i].first);
+-            programs.emplace(std::move(key.value()), std::move(results[i]));
++        for (const auto& [node, texture_table] : jobs) {
++            if (!node->second.ok) ++program_failures;
++            programs.insert(queued.extract(node));
+         }
+     }
