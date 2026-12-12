@@ -194,8 +194,15 @@ gain as a win if it causes visible regressions or worse stutter.
 For the first seconds at course entry, start both captures before the marker.
 Use the same sampling cadence in every run: for example, `250 ms`
 (`--interval 0.25`, `--max-gap 0.45`) if the sampler's `sample_ms` cost
-stays small. A window needs at least three complete samples. Do not compare a
-faster-sampled peak to a slower-sampled one.
+stays small. Each matched window reports median, p95 and maximum sampler
+read time; use the optional `--max-sampler-p95-ms` with a budget chosen
+before the A/B. With that limit, the tool rejects any repetition above
+budget or missing duration data. Old captures can still be compared without
+the gate and show unknown sampler cost. These durations are wall-clock
+read times, not sampler CPU usage or proof that it did not affect pacing.
+Run a sampler-off pacing control if the margin is small. A window needs at
+least three complete samples. Do not compare a faster-sampled peak to a
+slower-sampled one.
 
 If the same two replay markers land on different native present IDs, use a
 separate inclusive frame range per run. Replace these example IDs with the

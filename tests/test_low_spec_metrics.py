@@ -226,6 +226,56 @@ class MetricsTests(unittest.TestCase):
         resources.write_text(''.join(json.dumps(row)+'\n' for row in rows))
         return present, resources
 
+    def write_sampler_cost(self, path, costs):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for row, cost in zip(rows, costs):
+            if cost is not None:
+                row['sample_ms'] = cost
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+    def test_sampler_durations_are_local_to_the_replay_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            present, resources = self.matched_capture(root, 0, fast=False)
+            self.assertIsNone(metrics.timeline(present, resources, 10, 210, .75)['resources']['sampler'])
+            self.write_sampler_cost(resources, [999, 2, 3, 4, 4, 4, 4, 6, 8, 999, 999])
+            sampler = metrics.timeline(present, resources, 10, 210, .75,
+                                       max_sampler_p95_ms=8)['resources']['sampler']
+            self.assertEqual(sampler, dict(median_ms=4, p95_ms=8, max_ms=8))
+            with self.assertRaisesRegex(ValueError, 'sampler p95 8 ms exceeds 7'):
+                metrics.timeline(present, resources, 10, 210, .75, max_sampler_p95_ms=7)
+
+    def test_sampler_gate_rejects_incomplete_costs_and_applies_to_each_repetition(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pairs = [self.matched_capture(root, i, fast=i >= 3) for i in range(6)]
+            cmd = [sys.executable, str(script), 'compare-timeline', '--first', '10', '--last', '210',
+                   '--max-gap', '.75', '--max-sampler-p95-ms', '6']
+            for i, (present, resources) in enumerate(pairs):
+                if i != 5:
+                    self.write_sampler_cost(resources, [4] * 11)
+                cmd += ['--candidate' if i >= 3 else '--baseline', str(present), str(resources)]
+            bad = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('sampler durations are incomplete', bad.stderr)
+            self.write_sampler_cost(pairs[5][1], [10] * 11)
+            bad = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('sampler p95 10 ms exceeds 6', bad.stderr)
+            self.write_sampler_cost(pairs[5][1], [5] * 11)
+            report = json.loads(subprocess.check_output(cmd, text=True))
+            self.assertEqual(report['runs']['candidate'][2]['sampler']['p95_ms'], 5)
+            self.assertEqual(report['max_sampler_p95_ms'], 6)
+
+    def test_bad_sampler_duration_is_not_treated_as_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for invalid in (True, -1, float('nan'), '4'):
+                present, resources = self.matched_capture(root, 0, fast=False)
+                self.write_sampler_cost(resources, [invalid] * 11)
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'invalid sampler duration'):
+                    metrics.timeline(present, resources, 10, 210, .75)
+
     def test_compare_timeline_cli_keeps_frame_and_resource_deltas_separate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

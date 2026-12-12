@@ -371,7 +371,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     """Summarize complete resource samples within a matched capture window."""
     if not all(map(math.isfinite, (start, end, max_gap))) or not (0 <= start < end and max_gap > 0):
         raise ValueError('invalid capture window or maximum gap')
-    pss, swap, available = [], [], []
+    pss, swap, available, sample_ms = [], [], [], []
     previous, covered_until = None, start
     cpu_identity = None
     first_cpu = last_cpu = None
@@ -400,6 +400,11 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
                     continue
                 if t - covered_until > max_gap:
                     raise ValueError('gap in capture window')
+                if 'sample_ms' in row:
+                    cost = row['sample_ms']
+                    if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+                        raise ValueError('invalid sampler duration')
+                    sample_ms.append(cost)
                 memory = row['memory']
                 keys = ('processes', 'missing', 'pss_kib', 'swap_pss_kib', 'mem_available_kib')
                 if any(type(memory[k]) is not int or memory[k] < 0 for k in keys):
@@ -437,6 +442,13 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
         raise ValueError(f'{path}: insufficient samples or incomplete capture window')
     result = dict(samples=len(pss), median_pss_kib=statistics.median(pss), peak_pss_kib=max(pss),
                   peak_swap_pss_kib=max(swap), min_host_available_kib=min(available))
+    if len(sample_ms) == len(pss):
+        ranked = sorted(sample_ms)
+        result['sampler'] = dict(median_ms=statistics.median(ranked),
+                                 p95_ms=ranked[math.ceil(.95 * len(ranked)) - 1],
+                                 max_ms=ranked[-1])
+    else:
+        result['sampler'] = None  # legacy/partial capture, not zero overhead
     if cpu:
         span = last_cpu[0] - first_cpu[0]
         result['engine_cpu_avg_cores'] = (last_cpu[1] - first_cpu[1]) / cpu_identity[2] / span
@@ -449,7 +461,7 @@ def resource_stats(path, start, end, max_gap, *, cpu=False, frame_clock=None, dr
     return result
 
 
-def timeline(present, resources, first, last, max_gap, *, drm=None):
+def timeline(present, resources, first, last, max_gap, *, drm=None, max_sampler_p95_ms=None):
     """Pair queue pacing and resources from one Linux process and capture."""
     frames = present_stats(present, first, last, clock=True)
     begin, end = frames['first_monotonic_ns'], frames['last_monotonic_ns']
@@ -459,8 +471,17 @@ def timeline(present, resources, first, last, max_gap, *, drm=None):
     # Sample intervals are much slower than individual presents. Do not label
     # samples as per-frame or infer values between observations.
     usage = resource_stats(resources, 0, span, max_gap, cpu=True, frame_clock=(frames['pid'], begin), drm=drm)
+    if max_sampler_p95_ms is not None:
+        if not math.isfinite(max_sampler_p95_ms) or max_sampler_p95_ms <= 0:
+            raise ValueError('maximum sampler p95 must be positive and finite')
+        if usage['sampler'] is None:
+            raise ValueError(f'{resources}: sampler durations are incomplete; recapture to apply the overhead limit')
+        p95 = usage['sampler']['p95_ms']
+        if p95 > max_sampler_p95_ms:
+            raise ValueError(f'{resources}: sampler p95 {p95:g} ms exceeds {max_sampler_p95_ms:g} ms')
     return dict(present=frames, resources=usage, resource_window_s=span,
-                note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames.')
+                note='Use logs from the same Linux run. Samples cover the interval after the first present, not individual frames. '
+                     'Sampler duration is wall time per resource read, not CPU load or proven observer effect.')
 
 
 def require_independent_files(paths):
@@ -507,20 +528,24 @@ def compare_resources(baseline, candidate, start, end, max_gap, *, cpu=False):
     return result
 
 
-def compare_timeline(baseline, candidate, first, last, max_gap, *, drm=None, texture_batch_mib=None):
+def compare_timeline(baseline, candidate, first, last, max_gap, *, drm=None, texture_batch_mib=None,
+                     max_sampler_p95_ms=None):
     """Compare captures that share one native present range."""
     a = [(*pair, first, last) for pair in baseline]
     b = [(*pair, first, last) for pair in candidate]
-    return dict(frame_range=[first, last], **compare_timeline_windows(a, b, max_gap, drm=drm, texture_batch_mib=texture_batch_mib))
+    return dict(frame_range=[first, last], **compare_timeline_windows(
+        a, b, max_gap, drm=drm, texture_batch_mib=texture_batch_mib,
+        max_sampler_p95_ms=max_sampler_p95_ms))
 
 
-def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_batch_mib=None):
+def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_batch_mib=None,
+                             max_sampler_p95_ms=None):
     """Compare equivalent gameplay windows after the caller aligns replay markers."""
     if min(len(baseline), len(candidate)) < 3:
         raise ValueError('at least three independent repetitions per configuration required')
     require_independent_files([path for row in baseline + candidate for path in row[:2]])
-    a = [timeline(*row, max_gap, drm=drm) for row in baseline]
-    b = [timeline(*row, max_gap, drm=drm) for row in candidate]
+    a = [timeline(*row, max_gap, drm=drm, max_sampler_p95_ms=max_sampler_p95_ms) for row in baseline]
+    b = [timeline(*row, max_gap, drm=drm, max_sampler_p95_ms=max_sampler_p95_ms) for row in candidate]
     frames = [run['present'] for run in a + b]
     if texture_batch_mib is not None:
         if not 1 <= texture_batch_mib <= 512:
@@ -552,9 +577,10 @@ def compare_timeline_windows(baseline, candidate, max_gap, *, drm=None, texture_
                                 texture_batch_activity=run['present'].get('texture_batch_activity'),
                                 resource_window_s=run['resource_window_s'],
                                 resource_samples=run['resources']['samples'],
+                                sampler=run['resources']['sampler'],
                                 engine_cpu_sampled_s=run['resources']['engine_cpu_sampled_s'])
                            for run in runs]
-    return dict(max_gap_s=max_gap, pacing=pacing,
+    return dict(max_gap_s=max_gap, max_sampler_p95_ms=max_sampler_p95_ms, pacing=pacing,
                 resources=resource_deltas(left, right, cpu=True, drm=drm is not None), runs=metadata,
                 drm_memory_counter=drm[2] if drm else None,
                 note='Verify matching race markers, settings and fidelity. CPU excludes children. '
@@ -565,6 +591,8 @@ def timeline_args(command, *, common_range_required=True):
     command.add_argument('--first', type=int, required=common_range_required)
     command.add_argument('--last', type=int, required=common_range_required)
     command.add_argument('--max-gap', type=float, required=True)
+    command.add_argument('--max-sampler-p95-ms', type=float, metavar='MS',
+                         help='reject windows with missing sampler durations or p95 above MS')
     command.add_argument('--drm-driver', help='select GPU memory for one DRM client (e.g. i915)')
     command.add_argument('--drm-counter', help='exact reported memory field (e.g. drm-resident-memory)')
     command.add_argument('--drm-device', help='optional DRM PCI device address from the resource log')
@@ -647,7 +675,8 @@ def main():
         drm = (args.drm_driver, args.drm_device, args.drm_counter) if args.drm_driver else None
         try:
             if args.mode == 'timeline':
-                data = timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap, drm=drm)
+                data = timeline(args.present_csv, args.resources_jsonl, args.first, args.last, args.max_gap,
+                                drm=drm, max_sampler_p95_ms=args.max_sampler_p95_ms)
             elif args.baseline_window or args.candidate_window:
                 if not (args.baseline_window and args.candidate_window) or (
                         args.baseline or args.candidate or args.first is not None or args.last is not None):
@@ -657,12 +686,14 @@ def main():
                             for present, resources, first, last in rows]
                 data = compare_timeline_windows(windows(args.baseline_window), windows(args.candidate_window),
                                                 args.max_gap, drm=drm,
-                                                texture_batch_mib=args.expect_texture_batch_mib)
+                                                texture_batch_mib=args.expect_texture_batch_mib,
+                                                max_sampler_p95_ms=args.max_sampler_p95_ms)
             else:
                 if not args.baseline or not args.candidate or args.first is None or args.last is None:
                     timeline_cmp.error('the shared range requires --baseline, --candidate, --first and --last')
                 data = compare_timeline(args.baseline, args.candidate, args.first, args.last, args.max_gap, drm=drm,
-                                        texture_batch_mib=args.expect_texture_batch_mib)
+                                        texture_batch_mib=args.expect_texture_batch_mib,
+                                        max_sampler_p95_ms=args.max_sampler_p95_ms)
             print(json.dumps(data, indent=2))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             parser.exit(1, f'{exc}\n')
