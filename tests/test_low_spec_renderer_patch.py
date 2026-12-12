@@ -99,6 +99,7 @@ def main():
         apply('native-graphics-diagnostic-keys.patch', (patches / '0097-skip-disabled-renderer-diagnostic-key-sets.patch').read_text())
         apply('native-pipeline-cache-retry.patch', (patches / '0098-retry-busy-native-pipeline-cache-save.patch').read_text())
         apply('native-pipeline-cache-close.patch', (patches / '0099-preserve-pipeline-cache-on-write-failure.patch').read_text())
+        apply('native-upscale-pass-classification.patch', (patches / '0100-coalesce-upscale-pass-classification.patch').read_text())
         source = (root / RENDERER).read_text()
         diagnostics_begin = source.index('    static bool FirstGraphicsDiagnostic(')
         diagnostics_end = source.index('    /// Bump allocation', diagnostics_begin)

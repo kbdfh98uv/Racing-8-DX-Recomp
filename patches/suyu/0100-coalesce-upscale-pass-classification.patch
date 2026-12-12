@@ -1,0 +1,79 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -7730,11 +7730,8 @@
+     /// the next pass that draws into T again (or, with no HUD, the pass that reads T into the window image).
+     void FindUpscalePoint(const Frame& frame) {
+         using Pass = UpscalePass;
+-        const auto key_of = [&](const TextureDesc& t) -> std::optional<ImageKey> {
+-            if (!t.valid || t.width == 0) return std::nullopt;
+-            const auto info = MapFormat(t.format);
+-            if (!info) return std::nullopt;
+-            return ImageKey{t.pool, t.offset, TexelClass(info->format), t.width, t.height};
++        const auto key_of = [](const TextureDesc& t, const FormatInfo& info) {
++            return ImageKey{t.pool, t.offset, TexelClass(info.format), t.width, t.height};
+         };
+         auto& passes = upscale_pass_scratch;
+         // Only this render-thread scan uses these records. Keep a small
+@@ -7747,6 +7744,7 @@
+                 if (list.capacity() > 128) std::vector<Pass>{}.swap(list);
+             }
+         } recycle_passes{passes};
++        size_t first_depth = SIZE_MAX;
+         size_t last_depth = SIZE_MAX;
+         size_t last_any_depth = SIZE_MAX;
+         for (const FrameCommand& fc : frame.commands) {
+@@ -7754,11 +7752,13 @@
+             if (fc.cmd->op != Op::SetRenderTargets) continue;
+             const Command& c = *fc.cmd;
+             Pass p{&c, std::nullopt, c.Ex().depth.valid, false};
++            if (p.depth && first_depth == SIZE_MAX) first_depth = passes.size();
+             if (!c.Ex().colors.empty() && c.Ex().colors[0].valid) {
+-                p.key = key_of(c.Ex().colors[0]);
+-                const auto info = MapFormat(c.Ex().colors[0].format);
++                const TextureDesc& color = c.Ex().colors[0];
++                const auto info = MapFormat(color.format);
++                if (info && color.width != 0) p.key = key_of(color, *info);
+                 p.tonemap_format = info && info->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+-                                   (c.Ex().colors[0].width == frame.present.width || c.Ex().colors[0].width == PictureWidth(frame));
++                                   (color.width == frame.present.width || color.width == PictureWidth(frame));
+                 // A 3D pass: colour and depth. The tonemap may run with the scene's depth target still bound (a "dt" pass): that
+                 // is the tonemap, not the scene, or the split lands after the HUD (HUD, results and menus at the scene scale, and
+                 // the full-screen tonemap draw jittered).
+@@ -7854,21 +7854,14 @@
+         // image is upscaled (right before the composite), and the final image, board included, is drawn at the output size.
+         // Race frames only clear the final image before the 3D, so they keep the usual split.
+         ui_key.reset();
+-        {
+-            size_t first_depth = SIZE_MAX;
+-            for (size_t i = 0; i < passes.size(); ++i) {
+-                if (passes[i].depth) {
+-                    first_depth = i;
+-                    break;
+-                }
+-            }
++        if (last_depth != SIZE_MAX) {
+             std::vector<ImageKey> early;
+-            for (size_t i = 0; i < first_depth && i < passes.size(); ++i) {
++            for (size_t i = 0; i < first_depth; ++i) {
+                 const Pass& p = passes[i];
+                 if (p.tonemap_format && p.key && p.draws > 0 && std::find(early.begin(), early.end(), *p.key) == early.end())
+                     early.push_back(*p.key);
+             }
+-            if (!early.empty() && last_depth != SIZE_MAX) {
++            if (!early.empty()) {
+                 const auto is_early = [&](const std::optional<ImageKey>& k) {
+                     return k && std::find(early.begin(), early.end(), *k) != early.end();
+                 };
+@@ -7919,7 +7912,10 @@
+             }
+         }
+         if (t) {
+-            const auto present_key = key_of(frame.present);
++            std::optional<ImageKey> present_key;
++            if (frame.present.valid && frame.present.width != 0) {
++                if (const auto info = MapFormat(frame.present.format)) present_key = key_of(frame.present, *info);
++            }
+             for (size_t i = t_index + 1; i < passes.size(); ++i) {
+                 if (passes[i].key && passes[i].key == present_key) {
+                     hud_cmd = passes[i].cmd;

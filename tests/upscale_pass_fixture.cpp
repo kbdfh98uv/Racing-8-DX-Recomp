@@ -16,7 +16,9 @@ using ImageKey = std::tuple<u64, u64, u32, u32, u32>;
 enum class Op { Draw, SetRenderTargets, Other };
 enum { VK_FORMAT_A2B10G10R10_UNORM_PACK32 = 61 };
 struct FormatInfo { u32 format; };
+static size_t format_lookups = 0;
 static std::optional<FormatInfo> MapFormat(u32 f) {
+    ++format_lookups;
     if (!f) return std::nullopt;
     return FormatInfo{f};
 }
@@ -101,7 +103,13 @@ int main() {
         const std::vector<Command> commands{Pass(scene, true), draw, Pass(tm), draw, Pass(tm), draw, Pass(screen)};
         const auto frame = MakeFrame(commands, screen);
         s.scene_ratio = 1.5f;
+        const size_t before = format_lookups;
         s.FindUpscalePoint(frame);
+#ifdef REFERENCE
+        assert(format_lookups - before == 8);
+#else
+        assert(format_lookups - before == 4);
+#endif
         assert(s.frame_has_scene && s.hud_cmd == &commands[4] && s.tm_cmd == &commands[2] && s.ss_cmd == &commands[2]);
         const std::string debug = debug_row;
 #ifndef REFERENCE
@@ -131,6 +139,18 @@ int main() {
         s.FindUpscalePoint(MakeFrame(commands, screen));
         assert(!s.frame_has_scene && s.multi_view && s.ui_key && std::get<1>(*s.ui_key) == tm.offset);
         CheckScratch(s);
+    }
+    {
+        const auto zero_width = Tex(0, 61, 501);
+        const auto unknown_format = Tex(1920, 0, 502);
+        const std::vector<Command> commands{
+            Pass(zero_width), draw, Pass(unknown_format), draw,
+            Pass(scene, true), Pass(tm), draw, Pass(screen)};
+        Scanner special;
+        special.FindUpscalePoint(MakeFrame(commands, screen));
+        assert(special.frame_has_scene && !special.ui_key
+            && special.hud_cmd == &commands[7] && special.tm_cmd == &commands[5]);
+        CheckScratch(special);
     }
     {
         const std::vector<Command> commands(257, Pass(tm));
