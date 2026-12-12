@@ -224,3 +224,11 @@ each run's selected range, frame count and sampling coverage. Different frame
 counts are normal when pacing differs; manually verify that they represent the
 same gameplay, compare runs from the same host and boot, and check texture
 visibility independently.
+
+### Detailed renderer CPU timings
+
+The per-draw CPU profiler is off by default to avoid clock reads in the render loop.
+Use `KARTRECOMP_NATIVE_CPU_PROFILE=1` for the periodic CPU section timings and
+slow-record diagnostics. Native-present CSV and resource collection do not
+require this flag. Keep it off for the ordinary A/B comparison, or use the same
+setting in both runs when diagnosing a bottleneck.

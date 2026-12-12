@@ -85,6 +85,21 @@ def main():
         apply('gate-renderer-diagnostics.patch', (patches / '0083-gate-renderer-log-only-work.patch').read_text())
         apply('large-texture-hash.patch', (patches / '0084-skip-unused-large-texture-hashes.patch').read_text())
         apply('pending-pipeline-results.patch', (patches / '0085-write-pipeline-results-into-pending-nodes.patch').read_text())
+        apply('native-cpu-profile.patch', (patches / '0086-opt-in-native-cpu-profile.patch').read_text())
+        source = (root / RENDERER).read_text()
+        profile_start = source.index('struct Profile {')
+        profile_end = source.index('\n};', profile_start) + len('\n};')
+        (root / 'native_cpu_profile.inc').write_text(source[profile_start:profile_end])
+        profile_exe = root / 'native_cpu_profile_test'
+        subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O2', '-Wall', '-Wextra',
+                        '-Werror', '-pthread', '-I', str(root),
+                        str(ROOT / 'tests/native_cpu_profile_fixture.cpp'), '-o', str(profile_exe)], check=True)
+        for value, expected in ((None, 'off'), ('0', 'off'), ('10', 'off'), ('1', 'on')):
+            env = os.environ.copy()
+            env.pop('KARTRECOMP_NATIVE_CPU_PROFILE', None)
+            if value is not None:
+                env['KARTRECOMP_NATIVE_CPU_PROFILE'] = value
+            subprocess.run([str(profile_exe), expected], env=env, check=True)
         for cxx in ('g++', 'clang++'):
             exe = root / ('effects-' + cxx)
             subprocess.run([cxx, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(root / 'src'),

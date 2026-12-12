@@ -1,0 +1,100 @@
+diff --git a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+--- a/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
++++ b/src/suyu_cmd/native_gpu/vk_shadow_backend.cpp
+@@ -1272,6 +1272,11 @@
+     enum Slot { Wait, Record, TexCheck, Upload, Descriptors, Pipelines, Submit, DrawTotal, IndexScan,
+                 PreDescriptors, Prebuild, PrebuildTextures, PrebuildPipelines, Count };
+     std::array<u64, Count> ns{};
++    // Keep detailed CPU clocks out of ordinary draws. Present telemetry is independent.
++    static inline const bool enabled = [] {
++        const char* value = std::getenv("KARTRECOMP_NATIVE_CPU_PROFILE");
++        return value && value[0] == '1' && value[1] == '\0';
++    }();
+ #if defined(__x86_64__) || (defined(_MSC_VER) && defined(_M_X64))
+     /// Nanoseconds per TSC tick, measured once.
+     static double NsPerTick() {
+@@ -1292,12 +1297,15 @@
+ #if defined(__x86_64__) || (defined(_MSC_VER) && defined(_M_X64))
+         // Scopes run about ten times per draw: read the TSC rather than QueryPerformanceCounter / clock_gettime (on Linux the clock
+         // reads were 8% of the render thread).
+-        u64 start = __rdtsc();
++        u64 start = enabled ? __rdtsc() : 0;
+         ~Scope() {
++            if (!enabled) return;
+             p.ns[slot] += static_cast<u64>(static_cast<double>(__rdtsc() - start) * NsPerTick());
+ #else
+-        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
++        std::chrono::steady_clock::time_point start =
++            enabled ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+         ~Scope() {
++            if (!enabled) return;
+             p.ns[slot] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - start)
+                                                .count());
+@@ -10362,9 +10370,10 @@
+             if (frames_in_flight < 2) WaitPrevFrame();
+             acq = AcquireNext(flights[next_flight].acquired, &index);
+         }
+-        const auto record_start = std::chrono::steady_clock::now();
++        const auto record_start = Profile::enabled ? std::chrono::steady_clock::now()
++                                                   : std::chrono::steady_clock::time_point{};
+         const size_t programs_at_start = programs.size(), pipelines_at_start = pipelines.size();
+-        const Profile prof_at_start = prof;
++        const Profile prof_at_start = Profile::enabled ? prof : Profile{};
+         if (SwapchainStale(acq)) {
+             resize_pending = true;
+             if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
+@@ -10870,9 +10879,9 @@
+         flights[flight].ts_pending = true;
+         flights[flight].ts_up_done = gpu_ts_upscale;
+         vk.vkEndCommandBuffer(cmd);
+-        {
+-            const double rec_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+-                                                                             record_start).count();
++        if (Profile::enabled) {
++            const auto elapsed = std::chrono::steady_clock::now() - record_start;
++            const double rec_ms = std::chrono::duration<double, std::milli>(elapsed).count();
+             if (rec_ms > 20.0 && slow_logs < 200) {
+                 ++slow_logs;
+                 const auto d = [&](Profile::Slot sl) { return (prof.ns[sl] - prof_at_start.ns[sl]) / 1e6; };
+@@ -10883,10 +10892,9 @@
+                          pipelines.size() - pipelines_at_start, d(Profile::Pipelines), d(Profile::TexCheck),
+                          d(Profile::Upload));
+             }
+-        }
+-        prof.ns[Profile::Record] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+-                                                         std::chrono::steady_clock::now() - record_start)
+-                                                         .count());
++            prof.ns[Profile::Record] += static_cast<u64>(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
++        }
+         FlushUploads();
+         Profile::Scope ps_submit{prof, Profile::Submit};
+
+@@ -11035,15 +11043,17 @@
+             SavePipelineCacheInBackground();
+         }
+         if (++frames % 300 == 0) {
+-            const auto ms = [this](Profile::Slot sl) { return prof.ns[sl] / 300.0 / 1e6; };
+-            LOG_INFO(Frontend,
+-                     "nvn-host vulkan profile (ms/frame): wait {:.2f} record {:.2f} [tex-check {:.2f} "
+-                     "upload {:.2f} ({:.1f} MB/frame) descriptors+textures {:.2f} pipelines {:.2f} draws {:.2f} "
+-                     "(index-scan {:.2f}, index+vertex setup {:.2f})] submit {:.2f}",
+-                     ms(Profile::Wait), ms(Profile::Record), ms(Profile::TexCheck), ms(Profile::Upload),
+-                     upload_bytes / 300.0 / 1e6, ms(Profile::Descriptors), ms(Profile::Pipelines),
+-                     ms(Profile::DrawTotal), ms(Profile::IndexScan), ms(Profile::PreDescriptors),
+-                     ms(Profile::Submit));
++            if (Profile::enabled) {
++                const auto ms = [this](Profile::Slot sl) { return prof.ns[sl] / 300.0 / 1e6; };
++                LOG_INFO(Frontend,
++                         "nvn-host vulkan profile (ms/frame): wait {:.2f} record {:.2f} [tex-check {:.2f} "
++                         "upload {:.2f} ({:.1f} MB/frame) descriptors+textures {:.2f} pipelines {:.2f} draws {:.2f} "
++                         "(index-scan {:.2f}, index+vertex setup {:.2f})] submit {:.2f}",
++                         ms(Profile::Wait), ms(Profile::Record), ms(Profile::TexCheck), ms(Profile::Upload),
++                         upload_bytes / 300.0 / 1e6, ms(Profile::Descriptors), ms(Profile::Pipelines),
++                         ms(Profile::DrawTotal), ms(Profile::IndexScan), ms(Profile::PreDescriptors),
++                         ms(Profile::Submit));
++            }
+             LOG_INFO(Frontend, "nvn-host vulkan: per frame: upload reuse {:.0f}, descriptor set reuse {:.0f}, "
+                      "game waited on renderer {:.2f} ms, commands {:.0f}, texture check {:.1f} MB, refreshed {:.1f}",
+                      upload_cache_hits / 300.0, descriptor_cache_hits / 300.0, throttle_ns.exchange(0) / 300.0 / 1e6,
